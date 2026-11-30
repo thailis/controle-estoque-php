@@ -587,6 +587,45 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'excluir
     exit;
 }
 
+// Ação em massa: MUDAR A PLANTA das linhas da BOM. Precisa de pelo menos um filtro
+// (projeto e/ou componentes) pra nunca trocar a BOM inteira sem querer.
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'mudar_planta_bomnova') {
+    exigirComprador();
+    $projetoPlanta = trim((string) ($_POST['projeto_planta'] ?? ''));
+    $plantaDe = trim((string) ($_POST['planta_de'] ?? ''));
+    $plantaPara = trim((string) ($_POST['planta_para'] ?? ''));
+    $componentesPlanta = array_values(array_filter(array_map('trim', preg_split('/[;,\s]+/', (string) ($_POST['componentes_planta'] ?? '')))));
+    $qtdPlanta = 0;
+    $erroPlanta = '';
+    if ($plantaPara === '') {
+        $erroPlanta = 'sem_nova';
+    } elseif ($projetoPlanta === '' && empty($componentesPlanta)) {
+        $erroPlanta = 'sem_filtro';
+    } else {
+        $condPlanta = [];
+        $tiposPlanta = 's';
+        $paramsPlanta = [$plantaPara];
+        if ($projetoPlanta !== '') { $condPlanta[] = 'TRIM(projeto) = ?'; $tiposPlanta .= 's'; $paramsPlanta[] = $projetoPlanta; }
+        if (!empty($componentesPlanta)) {
+            $condPlanta[] = 'TRIM(codigo_componente) IN (' . implode(',', array_fill(0, count($componentesPlanta), '?')) . ')';
+            $tiposPlanta .= str_repeat('s', count($componentesPlanta));
+            array_push($paramsPlanta, ...$componentesPlanta);
+        }
+        if ($plantaDe === '(vazia)') {
+            $condPlanta[] = "(planta IS NULL OR TRIM(planta) = '')";
+        } elseif ($plantaDe !== '') {
+            $condPlanta[] = 'TRIM(planta) = ?'; $tiposPlanta .= 's'; $paramsPlanta[] = $plantaDe;
+        }
+        $stmtPlanta = mysqli_prepare($conn, 'UPDATE bomnova SET planta = ? WHERE ' . implode(' AND ', $condPlanta));
+        mysqli_stmt_bind_param($stmtPlanta, $tiposPlanta, ...$paramsPlanta);
+        mysqli_stmt_execute($stmtPlanta);
+        $qtdPlanta = mysqli_stmt_affected_rows($stmtPlanta);
+        mysqli_stmt_close($stmtPlanta);
+    }
+    header('Location: bomnova.php?' . ($erroPlanta !== '' ? 'planta_erro=' . $erroPlanta : 'planta_alterada=' . (int) $qtdPlanta . '&planta_para=' . urlencode($plantaPara)));
+    exit;
+}
+
 // (Mantidos como fallback caso o JS não carregue — recarregam a página normalmente.)
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'toggle_mrp') {
     exigirComprador();
@@ -1417,6 +1456,16 @@ if ($codigosPaginaBom) {
                 ✅ <?php echo (int) $_GET['projeto_excluido']; ?> linha(s) do projeto excluída(s) da BOM.
                 <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Fechar"></button>
             </div>
+        <?php elseif (isset($_GET['planta_alterada'])): ?>
+            <div class="alert alert-success alert-dismissible fade show" role="alert">
+                ✅ Planta alterada para <strong><?php echo htmlspecialchars((string) ($_GET['planta_para'] ?? '')); ?></strong> em <?php echo (int) $_GET['planta_alterada']; ?> linha(s) da BOM.
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Fechar"></button>
+            </div>
+        <?php elseif (isset($_GET['planta_erro'])): ?>
+            <div class="alert alert-warning alert-dismissible fade show" role="alert">
+                ⚠️ <?php echo ($_GET['planta_erro'] ?? '') === 'sem_nova' ? 'Informe a nova planta.' : 'Escolha um projeto e/ou informe os componentes — a planta não é trocada na BOM inteira.'; ?>
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Fechar"></button>
+            </div>
         <?php elseif (isset($_GET['projeto_excluir_erro'])): ?>
             <div class="alert alert-warning alert-dismissible fade show" role="alert">
                 ⚠️ Não encontrei nenhuma linha desse projeto pra excluir.
@@ -1440,11 +1489,11 @@ if ($codigosPaginaBom) {
         <?php endif; ?>
 
         <!-- Barra de ações compacta: um botão abre cada painel logo abaixo (um de cada vez) -->
-        <div class="card p-2 mb-3 barra-acoes-bom" data-aberto="<?php echo isset($_GET['inserir_erro']) ? 'novo' : (!empty($mensagens) ? 'importar' : ((isset($_GET['projeto_excluido']) || isset($_GET['projeto_excluir_erro'])) ? 'excluir' : '')); ?>">
+        <div class="card p-2 mb-3 barra-acoes-bom" data-aberto="<?php echo isset($_GET['inserir_erro']) ? 'novo' : (!empty($mensagens) ? 'importar' : ((isset($_GET['projeto_excluido']) || isset($_GET['projeto_excluir_erro']) || isset($_GET['planta_alterada']) || isset($_GET['planta_erro'])) ? 'excluir' : '')); ?>">
             <div class="d-flex flex-wrap align-items-center gap-2">
                 <button type="button" class="btn btn-sm btn-outline-primary btn-painel" data-painel="importar">📥 Importar CSV</button>
                 <button type="button" class="btn btn-sm btn-outline-secondary btn-painel" data-painel="novo">➕ Nova linha</button>
-                <button type="button" class="btn btn-sm btn-outline-danger btn-painel" data-painel="excluir">🗑️ Excluir projeto</button>
+                <button type="button" class="btn btn-sm btn-outline-warning btn-painel" data-painel="excluir">⚡ Ações em massa</button>
                 <div class="ms-auto">
                 <form method="POST" class="m-0" title="Net Price e Moeda = preço (net) do pedido com a data mais futura na Programação. Preço vazio ou 0 é ignorado." onsubmit="return confirm('Puxar da Programação o preço do pedido mais futuro de cada componente e gravar no Net Price e na Moeda da BOM? Componentes sem preço na Programação não são alterados.');">
                     <input type="hidden" name="acao" value="sincronizar_precos_programacao">
@@ -1599,7 +1648,57 @@ if ($codigosPaginaBom) {
                 </script>
             </div>
             <div class="painel-bom px-2 pb-2" data-painel="excluir" hidden>
-                <div class="small fw-bold text-danger mt-2">⚠️ Excluir projeto inteiro da BOM</div>
+                <div class="small fw-bold text-warning-emphasis mt-2">🏭 Mudar a planta</div>
+                <form method="POST" class="row g-2 align-items-end mt-1" id="form-mudar-planta">
+                    <input type="hidden" name="acao" value="mudar_planta_bomnova">
+                    <div class="col-12 col-md-3">
+                        <label class="form-label small mb-1">Projeto</label>
+                        <select name="projeto_planta" class="form-select form-select-sm">
+                            <option value="">— qualquer projeto —</option>
+                            <?php foreach ($projetosDisponiveis as $opcaoProjetoPlanta): ?>
+                                <option value="<?php echo htmlspecialchars($opcaoProjetoPlanta); ?>"><?php echo htmlspecialchars($opcaoProjetoPlanta); ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="col-12 col-md-3">
+                        <label class="form-label small mb-1">Componente(s) <small class="text-muted">(opcional, separe com ;)</small></label>
+                        <input type="text" name="componentes_planta" class="form-control form-control-sm" placeholder="Ex.: 12010877;12054352">
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="form-label small mb-1">Planta atual</label>
+                        <select name="planta_de" class="form-select form-select-sm">
+                            <option value="">— qualquer —</option>
+                            <option value="(vazia)">(vazia)</option>
+                            <?php foreach ($plantasDisponiveis as $opcaoPlantaDe): ?>
+                                <option value="<?php echo htmlspecialchars($opcaoPlantaDe); ?>"><?php echo htmlspecialchars($opcaoPlantaDe); ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="form-label small mb-1">Nova planta <span class="text-danger">*</span></label>
+                        <input type="text" name="planta_para" class="form-control form-control-sm" list="lista_bom_plantas" placeholder="Ex.: 2401" required>
+                    </div>
+                    <div class="col-12 col-md-auto">
+                        <button type="submit" class="btn btn-warning btn-sm">🏭 Mudar planta</button>
+                    </div>
+                    <div class="col-12">
+                        <small class="text-muted">Troca a planta de todas as linhas que batem com os filtros (projeto, componentes e planta atual). Precisa de pelo menos um projeto ou componente.</small>
+                    </div>
+                </form>
+                <script>
+                    document.getElementById('form-mudar-planta').addEventListener('submit', function (e) {
+                        const f = e.target;
+                        if (!f.projeto_planta.value && !f.componentes_planta.value.trim()) {
+                            e.preventDefault();
+                            alert('Escolha um projeto e/ou informe os componentes.');
+                            return;
+                        }
+                        const alvo = [f.projeto_planta.value ? 'projeto ' + f.projeto_planta.value : '', f.componentes_planta.value.trim() ? 'componentes ' + f.componentes_planta.value.trim() : '', f.planta_de.value ? 'planta atual ' + f.planta_de.value : ''].filter(Boolean).join(', ');
+                        if (!confirm('Mudar a planta para "' + f.planta_para.value + '" nas linhas da BOM de: ' + alvo + '?')) { e.preventDefault(); }
+                    });
+                </script>
+                <hr class="my-3">
+                <div class="small fw-bold text-danger">⚠️ Excluir projeto inteiro da BOM</div>
 
                 <div class="mt-3">
                     <form method="POST" class="row g-2 align-items-end" id="form-excluir-projeto">
