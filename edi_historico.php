@@ -88,8 +88,16 @@ $ultimo = $versoesRel[0] ?? null;
 $selB = $ultimo ? [$ultimo, 'depois'] : null;
 // "Comparar (anterior)": as importações anteriores, só pela data; padrão = a anterior
 // mais recente. Se só existe uma importação, compara com o EDI de antes dela.
+// Uma versão por dia (a última importação do dia, horário de Brasília); o dia
+// da "atual" não entra, então a anterior padrão é a última do dia anterior.
 $opcoesA = [];
-foreach (array_slice($versoesRel, 1) as $vidA) { $opcoesA[] = [$vidA, 'depois']; }
+$diasUsados = $ultimo ? [horaBr($versoes[$ultimo]['criado_em'], 'Y-m-d') => true] : [];
+foreach (array_slice($versoesRel, 1) as $vidA) {
+    $diaA = horaBr($versoes[$vidA]['criado_em'], 'Y-m-d');
+    if (isset($diasUsados[$diaA])) { continue; }
+    $diasUsados[$diaA] = true;
+    $opcoesA[] = [$vidA, 'depois'];
+}
 if (empty($opcoesA) && $ultimo) { $opcoesA[] = [$ultimo, 'antes']; }
 $selA = $opcoesA[0] ?? null;
 if (preg_match('/^(\d+):(antes|depois)$/', (string) ($_GET['a'] ?? ''), $mA) && in_array([(int) $mA[1], $mA[2]], $opcoesA, true)) {
@@ -332,6 +340,13 @@ if ($disponivel && $graficoMaterial !== '') {
     }
     mysqli_stmt_close($stmt);
     krsort($porVersao);
+    // Uma por dia (a última importação do dia), últimos 8 dias com planilha
+    $diasG = [];
+    foreach (array_keys($porVersao) as $vidG) {
+        $diaG = horaBr($versoes[$vidG]['criado_em'] ?? null, 'Y-m-d');
+        if (isset($diasG[$diaG])) { unset($porVersao[$vidG]); continue; }
+        $diasG[$diaG] = true;
+    }
     $porVersao = array_slice($porVersao, 0, 8, true); // últimas 8 planilhas
     ksort($porVersao);
     $mesesG = array_keys($mesesG);
@@ -554,7 +569,7 @@ $valorQtd = function ($v) {
         </div>
         <div class="row g-3">
             <div class="col-12 col-lg-8 col-grafico"><div class="caixa-grafico" style="height:300px"><canvas id="grafico-linhas"></canvas></div>
-                <small class="text-muted">Uma linha por planilha importada (últimas 8) — a mais recente em destaque.</small></div>
+                <small class="text-muted">Uma linha por dia com planilha importada (a última do dia, últimos 8 dias) — a mais recente em destaque.</small></div>
             <div class="col-12 col-lg-4 col-grafico"><div class="caixa-grafico" style="height:300px"><canvas id="grafico-delta"></canvas></div>
                 <small class="text-muted">Δ por mês entre as duas versões comparadas.</small></div>
         </div>
