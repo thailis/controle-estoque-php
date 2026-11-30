@@ -884,6 +884,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'excluir
         'projeto'  => $_POST['projeto_atual'] ?? '',
         'modelo'   => $_POST['modelo_atual'] ?? '',
         'evento'  => $_POST['evento_atual'] ?? '',
+        'planta'  => $_POST['planta_atual'] ?? '',
         'filtro'   => $_POST['filtro_atual'] ?? '',
         'excluido' => 1,
     ]));
@@ -933,6 +934,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'alterna
         'projeto' => $_POST['projeto_atual'] ?? '',
         'modelo'  => $_POST['modelo_atual'] ?? '',
         'evento'  => $_POST['evento_atual'] ?? '',
+        'planta'  => $_POST['planta_atual'] ?? '',
         'filtro'  => $_POST['filtro_atual'] ?? '',
     ]) . '#linha-' . $idAlternar);
     exit;
@@ -1020,6 +1022,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'inserir
         'projeto' => $_POST['projeto_atual'] ?? '',
         'modelo'  => $_POST['modelo_atual'] ?? '',
         'evento'  => $_POST['evento_atual'] ?? '',
+        'planta'  => $_POST['planta_atual'] ?? '',
         'filtro'  => $_POST['filtro_atual'] ?? '',
         'flash'   => $flash,
     ]));
@@ -1220,6 +1223,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'editar_
         'projeto' => $_POST['projeto_atual'] ?? '',
         'modelo'  => $_POST['modelo_atual'] ?? '',
         'evento'  => $_POST['evento_atual'] ?? '',
+        'planta'  => $_POST['planta_atual'] ?? '',
         'filtro'  => $_POST['filtro_atual'] ?? '',
         'flash'   => $flash,
     ]) . '#linha-' . $idEditar);
@@ -1253,7 +1257,7 @@ function projetoExibidoPorMaterialEdi(mysqli $conn): array
 // Monta o WHERE da tabela edi a partir dos filtros da tela. Usado tanto na
 // listagem quanto nas ações em massa — assim a ação em massa pega exatamente
 // as mesmas linhas que aparecem filtradas na tela.
-function montarFiltroEdi(string $busca, string $filtro, string $anoFiltro, string $projetoFiltro, string $modeloFiltro, string $eventoFiltro): array
+function montarFiltroEdi(string $busca, string $filtro, string $anoFiltro, string $projetoFiltro, string $modeloFiltro, string $eventoFiltro, string $plantaFiltro = ''): array
 {
     $condicoes = [];
     $params = [];
@@ -1313,6 +1317,16 @@ function montarFiltroEdi(string $busca, string $filtro, string $anoFiltro, strin
         $tipos .= 's';
     }
 
+    if ($plantaFiltro !== '' && ($GLOBALS['ediTemPlanta'] ?? false)) {
+        if ($plantaFiltro === '__SEM__') {
+            $condicoes[] = "(planta IS NULL OR TRIM(planta) = '')";
+        } else {
+            $condicoes[] = "TRIM(planta) = ?";
+            $params[] = $plantaFiltro;
+            $tipos .= 's';
+        }
+    }
+
     $where = $condicoes ? ('WHERE ' . implode(' AND ', $condicoes)) : '';
     return [$where, $params, $tipos];
 }
@@ -1329,6 +1343,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'acao_ma
     $mProjeto = trim((string) ($_POST['projeto_atual'] ?? ''));
     $mModelo  = trim((string) ($_POST['modelo_atual'] ?? ''));
     $mEvento  = trim((string) ($_POST['evento_atual'] ?? ''));
+    $mPlanta  = trim((string) ($_POST['planta_atual'] ?? ''));
     $operacao = (string) ($_POST['operacao'] ?? '');
     $valorMassa = trim((string) ($_POST['valor_massa'] ?? ''));
 
@@ -1338,6 +1353,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'acao_ma
         'projeto' => $mProjeto,
         'modelo'  => $mModelo,
         'evento'  => $mEvento,
+        'planta'  => $mPlanta,
         'filtro'  => $mFiltro,
     ];
     $redirecionar = function (array $extra) use (&$voltar) {
@@ -1375,7 +1391,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'acao_ma
     }
 
     // Pega as linhas que batem com o filtro
-    [$mWhere, $mParams, $mTipos] = montarFiltroEdi($mBusca, $mFiltro, $mAno, $mProjeto, $mModelo, $mEvento);
+    [$mWhere, $mParams, $mTipos] = montarFiltroEdi($mBusca, $mFiltro, $mAno, $mProjeto, $mModelo, $mEvento, $mPlanta);
     $stmtSel = mysqli_prepare($conn, "SELECT _tidb_rowid AS id, material, quantidade, atendido FROM edi $mWhere");
     if (!empty($mParams)) {
         mysqli_stmt_bind_param($stmtSel, $mTipos, ...$mParams);
@@ -1496,6 +1512,7 @@ $anoFiltro = isset($_GET['ano']) ? trim($_GET['ano']) : ''; // '', ou um ano esp
 $projetoFiltro = isset($_GET['projeto']) ? trim($_GET['projeto']) : ''; // '', ou um projeto específico
 $modeloFiltro = isset($_GET['modelo']) ? trim($_GET['modelo']) : ''; // '', ou um modelo específico
 $eventoFiltro = isset($_GET['evento']) ? trim($_GET['evento']) : ''; // '', ou um evento específico
+$plantaFiltro = isset($_GET['planta']) ? trim($_GET['planta']) : ''; // '', '__SEM__' ou uma planta
 $editando = isset($_GET['editar']) ? (int) $_GET['editar'] : 0;
 $flash = isset($_GET['flash']) ? trim($_GET['flash']) : '';
 
@@ -1525,7 +1542,7 @@ if ($resMat) {
     }
 }
 
-[$where, $params, $tipos] = montarFiltroEdi($busca, $filtro, $anoFiltro, $projetoFiltro, $modeloFiltro, $eventoFiltro);
+[$where, $params, $tipos] = montarFiltroEdi($busca, $filtro, $anoFiltro, $projetoFiltro, $modeloFiltro, $eventoFiltro, $plantaFiltro);
 
 // Anos disponíveis na base, pra montar o combo de filtro dinamicamente
 $anosDisponiveis = [];
@@ -1545,7 +1562,30 @@ while ($resProjBomImp && ($lpb = mysqli_fetch_assoc($resProjBomImp))) {
 
 // Projetos e modelos disponíveis na base, pra montar os combos de filtro dinamicamente
 // Projetos do combo = os que aparecem na tabela (da BOM; nome antigo gravado no EDI não entra mais)
-$projetosDisponiveis = array_values(array_unique(array_filter(projetoExibidoPorMaterialEdi($conn), fn($pj) => $pj !== '')));
+// Só projetos/modelos que estão lançados no EDI com o filtro atual de status,
+// ano, planta e evento (ex.: abrindo em Pendentes, só aparecem os que têm pendente).
+[$wOpc, $pOpc, $tOpc] = montarFiltroEdi('', $filtro, $anoFiltro, '', '', $eventoFiltro, $plantaFiltro);
+$materiaisOpcoes = [];
+$modelosDisponiveis = [];
+$stmtOpc = mysqli_prepare($conn, "SELECT DISTINCT TRIM(material) AS material, TRIM(modelo) AS modelo FROM edi $wOpc");
+if (!empty($pOpc)) {
+    mysqli_stmt_bind_param($stmtOpc, $tOpc, ...$pOpc);
+}
+mysqli_stmt_execute($stmtOpc);
+foreach (mysqli_fetch_all(mysqli_stmt_get_result($stmtOpc), MYSQLI_ASSOC) as $lOpc) {
+    if ((string) $lOpc['material'] !== '') { $materiaisOpcoes[(string) $lOpc['material']] = true; }
+    if ((string) $lOpc['modelo'] !== '') { $modelosDisponiveis[(string) $lOpc['modelo']] = true; }
+}
+mysqli_stmt_close($stmtOpc);
+$modelosDisponiveis = array_map('strval', array_keys($modelosDisponiveis));
+sort($modelosDisponiveis, SORT_NATURAL | SORT_FLAG_CASE);
+if ($modeloFiltro !== '' && !in_array($modeloFiltro, $modelosDisponiveis, true)) {
+    $modelosDisponiveis[] = $modeloFiltro;
+}
+$projetosDisponiveis = array_values(array_unique(array_filter(
+    array_intersect_key(projetoExibidoPorMaterialEdi($conn), $materiaisOpcoes),
+    fn($pj) => $pj !== ''
+)));
 sort($projetosDisponiveis, SORT_NATURAL | SORT_FLAG_CASE);
 if ($projetoFiltro !== '' && !in_array($projetoFiltro, $projetosDisponiveis, true)) {
     $projetosDisponiveis[] = $projetoFiltro;
@@ -1565,13 +1605,6 @@ if ($eventoFiltro !== '' && !in_array($eventoFiltro, $eventosDisponiveis, true))
     $eventosDisponiveis[] = $eventoFiltro;
 }
 
-$modelosDisponiveis = [];
-$resModelos = mysqli_query($conn, "SELECT DISTINCT TRIM(modelo) AS modelo FROM edi WHERE modelo IS NOT NULL AND TRIM(modelo) <> '' ORDER BY modelo");
-if ($resModelos) {
-    while ($linhaModelo = mysqli_fetch_assoc($resModelos)) {
-        $modelosDisponiveis[] = $linhaModelo['modelo'];
-    }
-}
 
 // Total de registros (para calcular número de páginas)
 $sqlTotal = "SELECT COUNT(*) AS total FROM edi $where";
@@ -1590,7 +1623,7 @@ $totalPaginas = max(1, ceil($total / $porPagina));
 $totalPendentesMassa = 0;
 if ($projetoFiltro !== '' || $eventoFiltro !== '') {
     if ($filtro !== 'atendido') {
-        [$wPend, $pPend, $tPend] = montarFiltroEdi($busca, 'pendente', $anoFiltro, $projetoFiltro, $modeloFiltro, $eventoFiltro);
+        [$wPend, $pPend, $tPend] = montarFiltroEdi($busca, 'pendente', $anoFiltro, $projetoFiltro, $modeloFiltro, $eventoFiltro, $plantaFiltro);
         $stmtPend = mysqli_prepare($conn, "SELECT COUNT(*) AS n FROM edi $wPend");
         if (!empty($pPend)) { mysqli_stmt_bind_param($stmtPend, $tPend, ...$pPend); }
         mysqli_stmt_execute($stmtPend);
@@ -1905,6 +1938,7 @@ unset($r);
                         <input type="hidden" name="projeto_atual" value="<?php echo htmlspecialchars($projetoFiltro); ?>">
                         <input type="hidden" name="modelo_atual" value="<?php echo htmlspecialchars($modeloFiltro); ?>">
                         <input type="hidden" name="evento_atual" value="<?php echo htmlspecialchars($eventoFiltro); ?>">
+                        <input type="hidden" name="planta_atual" value="<?php echo htmlspecialchars($plantaFiltro); ?>">
                         <input type="hidden" name="filtro_atual" value="<?php echo htmlspecialchars($filtro); ?>">
                         <div class="col-12">
                             <small class="text-muted">
@@ -1976,6 +2010,7 @@ unset($r);
                     <input type="hidden" name="projeto_atual" value="<?php echo htmlspecialchars($projetoFiltro); ?>">
                     <input type="hidden" name="modelo_atual" value="<?php echo htmlspecialchars($modeloFiltro); ?>">
                     <input type="hidden" name="evento_atual" value="<?php echo htmlspecialchars($eventoFiltro); ?>">
+                    <input type="hidden" name="planta_atual" value="<?php echo htmlspecialchars($plantaFiltro); ?>">
                     <input type="hidden" name="filtro_atual" value="<?php echo htmlspecialchars($filtro); ?>">
                     <div class="col-auto">
                         <label class="form-label small mb-1">Material *</label>
@@ -2048,6 +2083,17 @@ unset($r);
                         <?php endforeach; ?>
                     </select>
                 </div>
+                <?php if ($ediTemPlanta): ?>
+                <div class="col-auto">
+                    <select name="planta" class="form-select" onchange="this.form.submit()">
+                        <option value="">Todas as plantas</option>
+                        <?php foreach ($plantasEdiOpcoes as $codPlantaF => $nomePlantaF): ?>
+                            <option value="<?php echo htmlspecialchars($codPlantaF); ?>" <?php echo $plantaFiltro === (string) $codPlantaF ? 'selected' : ''; ?>><?php echo htmlspecialchars($nomePlantaF); ?></option>
+                        <?php endforeach; ?>
+                        <option value="__SEM__" <?php echo $plantaFiltro === '__SEM__' ? 'selected' : ''; ?>>Sem planta</option>
+                    </select>
+                </div>
+                <?php endif; ?>
                 <div class="col-auto">
                     <select name="modelo" class="form-select" onchange="this.form.submit()">
                         <option value="">Todos os modelos</option>
@@ -2066,15 +2112,15 @@ unset($r);
                 </div>
                 <div class="col-auto">
                     <div class="btn-group" role="group">
-                        <a href="?busca=<?php echo urlencode($busca); ?>&ano=<?php echo urlencode($anoFiltro); ?>&projeto=<?php echo urlencode($projetoFiltro); ?>&modelo=<?php echo urlencode($modeloFiltro); ?>&evento=<?php echo urlencode($eventoFiltro); ?>&filtro=" class="btn btn-outline-secondary btn-sm <?php echo $filtro === '' ? 'active' : ''; ?>">Todos</a>
-                        <a href="?busca=<?php echo urlencode($busca); ?>&ano=<?php echo urlencode($anoFiltro); ?>&projeto=<?php echo urlencode($projetoFiltro); ?>&modelo=<?php echo urlencode($modeloFiltro); ?>&evento=<?php echo urlencode($eventoFiltro); ?>&filtro=pendente" class="btn btn-outline-secondary btn-sm <?php echo $filtro === 'pendente' ? 'active' : ''; ?>">Pendentes</a>
-                        <a href="?busca=<?php echo urlencode($busca); ?>&ano=<?php echo urlencode($anoFiltro); ?>&projeto=<?php echo urlencode($projetoFiltro); ?>&modelo=<?php echo urlencode($modeloFiltro); ?>&evento=<?php echo urlencode($eventoFiltro); ?>&filtro=atendido" class="btn btn-outline-secondary btn-sm <?php echo $filtro === 'atendido' ? 'active' : ''; ?>">Atendidos</a>
+                        <a href="?busca=<?php echo urlencode($busca); ?>&ano=<?php echo urlencode($anoFiltro); ?>&projeto=<?php echo urlencode($projetoFiltro); ?>&modelo=<?php echo urlencode($modeloFiltro); ?>&evento=<?php echo urlencode($eventoFiltro); ?>&planta=<?php echo urlencode($plantaFiltro); ?>&filtro=" class="btn btn-outline-secondary btn-sm <?php echo $filtro === '' ? 'active' : ''; ?>">Todos</a>
+                        <a href="?busca=<?php echo urlencode($busca); ?>&ano=<?php echo urlencode($anoFiltro); ?>&projeto=<?php echo urlencode($projetoFiltro); ?>&modelo=<?php echo urlencode($modeloFiltro); ?>&evento=<?php echo urlencode($eventoFiltro); ?>&planta=<?php echo urlencode($plantaFiltro); ?>&filtro=pendente" class="btn btn-outline-secondary btn-sm <?php echo $filtro === 'pendente' ? 'active' : ''; ?>">Pendentes</a>
+                        <a href="?busca=<?php echo urlencode($busca); ?>&ano=<?php echo urlencode($anoFiltro); ?>&projeto=<?php echo urlencode($projetoFiltro); ?>&modelo=<?php echo urlencode($modeloFiltro); ?>&evento=<?php echo urlencode($eventoFiltro); ?>&planta=<?php echo urlencode($plantaFiltro); ?>&filtro=atendido" class="btn btn-outline-secondary btn-sm <?php echo $filtro === 'atendido' ? 'active' : ''; ?>">Atendidos</a>
                     </div>
                 </div>
                 <div class="col-auto">
                     <button type="submit" class="btn btn-primary">Buscar</button>
                     <a href="edi.php" class="btn btn-outline-secondary">Limpar</a>
-                    <a href="?busca=<?php echo urlencode($busca); ?>&ano=<?php echo urlencode($anoFiltro); ?>&projeto=<?php echo urlencode($projetoFiltro); ?>&modelo=<?php echo urlencode($modeloFiltro); ?>&evento=<?php echo urlencode($eventoFiltro); ?>&filtro=<?php echo urlencode($filtro); ?>&exportar=csv" class="btn btn-outline-primary">Exportar CSV</a>
+                    <a href="?busca=<?php echo urlencode($busca); ?>&ano=<?php echo urlencode($anoFiltro); ?>&projeto=<?php echo urlencode($projetoFiltro); ?>&modelo=<?php echo urlencode($modeloFiltro); ?>&evento=<?php echo urlencode($eventoFiltro); ?>&planta=<?php echo urlencode($plantaFiltro); ?>&filtro=<?php echo urlencode($filtro); ?>&exportar=csv" class="btn btn-outline-primary">Exportar CSV</a>
                 </div>
             </form>
         </div>
@@ -2133,7 +2179,7 @@ unset($r);
                                 $estaAtendido = (int) ($row['atendido'] ?? 0) === 1;
                                 $idLinha = (int) $row['id'];
                                 $emEdicao = ($editando === $idLinha);
-                                $linkVoltar = '?pagina=' . $pagina . '&busca=' . urlencode($busca) . '&ano=' . urlencode($anoFiltro) . '&projeto=' . urlencode($projetoFiltro) . '&modelo=' . urlencode($modeloFiltro) . '&evento=' . urlencode($eventoFiltro) . '&filtro=' . urlencode($filtro);
+                                $linkVoltar = '?pagina=' . $pagina . '&busca=' . urlencode($busca) . '&ano=' . urlencode($anoFiltro) . '&projeto=' . urlencode($projetoFiltro) . '&modelo=' . urlencode($modeloFiltro) . '&evento=' . urlencode($eventoFiltro) . '&planta=' . urlencode($plantaFiltro) . '&filtro=' . urlencode($filtro);
                                 ?>
                                 <tr id="linha-<?php echo $idLinha; ?>">
                                     <td>
@@ -2146,6 +2192,7 @@ unset($r);
                                             <input type="hidden" name="projeto_atual" value="<?php echo htmlspecialchars($projetoFiltro); ?>">
                                             <input type="hidden" name="modelo_atual" value="<?php echo htmlspecialchars($modeloFiltro); ?>">
                     <input type="hidden" name="evento_atual" value="<?php echo htmlspecialchars($eventoFiltro); ?>">
+                    <input type="hidden" name="planta_atual" value="<?php echo htmlspecialchars($plantaFiltro); ?>">
                                             <input type="hidden" name="filtro_atual" value="<?php echo htmlspecialchars($filtro); ?>">
                                             <button type="submit"
                                                     class="situacao-toggle <?php echo $estaAtendido ? 'is-atendido' : 'is-pendente'; ?>"
@@ -2177,6 +2224,7 @@ unset($r);
                                             <input type="hidden" name="projeto_atual" value="<?php echo htmlspecialchars($projetoFiltro); ?>">
                                             <input type="hidden" name="modelo_atual" value="<?php echo htmlspecialchars($modeloFiltro); ?>">
                     <input type="hidden" name="evento_atual" value="<?php echo htmlspecialchars($eventoFiltro); ?>">
+                    <input type="hidden" name="planta_atual" value="<?php echo htmlspecialchars($plantaFiltro); ?>">
                                             <input type="hidden" name="filtro_atual" value="<?php echo htmlspecialchars($filtro); ?>">
                                             <button type="submit" class="btn-remover-linha" title="Excluir">✕</button>
                                         </form>
@@ -2192,13 +2240,13 @@ unset($r);
         <div class="d-flex justify-content-between align-items-center mt-3">
             <div>
                 <?php if ($pagina > 1): ?>
-                    <a href="?pagina=<?php echo $pagina - 1; ?>&busca=<?php echo urlencode($busca); ?>&ano=<?php echo urlencode($anoFiltro); ?>&projeto=<?php echo urlencode($projetoFiltro); ?>&modelo=<?php echo urlencode($modeloFiltro); ?>&evento=<?php echo urlencode($eventoFiltro); ?>&filtro=<?php echo urlencode($filtro); ?>" class="btn btn-outline-primary btn-sm">← Anterior</a>
+                    <a href="?pagina=<?php echo $pagina - 1; ?>&busca=<?php echo urlencode($busca); ?>&ano=<?php echo urlencode($anoFiltro); ?>&projeto=<?php echo urlencode($projetoFiltro); ?>&modelo=<?php echo urlencode($modeloFiltro); ?>&evento=<?php echo urlencode($eventoFiltro); ?>&planta=<?php echo urlencode($plantaFiltro); ?>&filtro=<?php echo urlencode($filtro); ?>" class="btn btn-outline-primary btn-sm">← Anterior</a>
                 <?php endif; ?>
             </div>
             <div class="text-muted">Página <?php echo $pagina; ?> de <?php echo $totalPaginas; ?></div>
             <div>
                 <?php if ($pagina < $totalPaginas): ?>
-                    <a href="?pagina=<?php echo $pagina + 1; ?>&busca=<?php echo urlencode($busca); ?>&ano=<?php echo urlencode($anoFiltro); ?>&projeto=<?php echo urlencode($projetoFiltro); ?>&modelo=<?php echo urlencode($modeloFiltro); ?>&evento=<?php echo urlencode($eventoFiltro); ?>&filtro=<?php echo urlencode($filtro); ?>" class="btn btn-outline-primary btn-sm">Próxima →</a>
+                    <a href="?pagina=<?php echo $pagina + 1; ?>&busca=<?php echo urlencode($busca); ?>&ano=<?php echo urlencode($anoFiltro); ?>&projeto=<?php echo urlencode($projetoFiltro); ?>&modelo=<?php echo urlencode($modeloFiltro); ?>&evento=<?php echo urlencode($eventoFiltro); ?>&planta=<?php echo urlencode($plantaFiltro); ?>&filtro=<?php echo urlencode($filtro); ?>" class="btn btn-outline-primary btn-sm">Próxima →</a>
                 <?php endif; ?>
             </div>
         </div>
