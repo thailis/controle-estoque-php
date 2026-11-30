@@ -154,11 +154,13 @@ try {
         $placeholders = implode(',', array_fill(0, count($codigos), '?'));
         $tiposCodigos = str_repeat('s', count($codigos));
 
-        // Planejamento usa o ESTOQUE GERAL: uma linha por componente, somando estoque,
-        // programação e demanda de todas as plantas. As plantas da BOM só são
-        // mostradas na coluna Planta.
-        // (Pra voltar à sugestão por planta, troque $sugestaoPorPlanta para true.)
-        $sugestaoPorPlanta = false;
+        // Sugestão POR PLANTA: componente em 2+ plantas na BOM vira uma linha por
+        // planta, cada uma com o estoque, a programação e o EDI só daquela planta.
+        // O que não tem planta (ajustes, programação ou baixa de EDI sem planta)
+        // entra na planta de menor código. Componente de uma planta só (ou sem
+        // planta na BOM) continua numa linha, com o estoque geral.
+        // (Pra voltar ao estoque geral pra todos, troque $sugestaoPorPlanta para false.)
+        $sugestaoPorPlanta = true;
         $plantasPorComponente = [];
         $sqlPlantasBom = tabelaTemColunaMrp($conn, 'bomnova', 'planta')
             ? "SELECT DISTINCT TRIM(codigo_componente) AS codigo_componente, TRIM(planta) AS planta
@@ -588,7 +590,7 @@ try {
                     <thead>
                         <tr>
                             <th title="Urgente: hoje (data da consulta). Planejar: data de entrega − Lead Time − Transit Time">Enviar pedido até</th>
-                            <th class="text-center" title="Plantas da BOM do componente (o cálculo usa o estoque geral, somando todas as plantas)">Planta</th>
+                            <th class="text-center" title="Componente em 2+ plantas: uma linha por planta, com estoque, programação e EDI só daquela planta">Planta</th>
                             <th>Código</th>
                             <th>Descrição</th>
                             <th>Fornecedor</th>
@@ -623,7 +625,7 @@ try {
                                         <strong class="<?php echo $r['status'] === 'urgente' ? 'text-danger' : ''; ?>"><?php echo h($r['data_pedido']->format('d/m/Y')); ?></strong>
                                         <?php if ($r['status'] === 'urgente'): ?><small class="d-block text-danger">enviar hoje</small><?php endif; ?>
                                     </td>
-                                    <td class="text-center" title="<?php echo $r['planta'] === '' ? 'Sem planta na BOM' : ($r['por_planta'] ? 'Sugestão desta planta: estoque, programação e EDI só da planta ' . h($r['planta']) : 'Planta(s) da BOM — cálculo com estoque geral'); ?>">
+                                    <td class="text-center" title="<?php echo $r['planta'] === '' ? 'Sem planta na BOM' : ($r['por_planta'] ? 'Sugestão desta planta: estoque, programação e EDI só da planta ' . h($r['planta']) . ' (o que está sem planta entra na de menor código)' : 'Planta(s) da BOM — cálculo com estoque geral'); ?>">
                                         <?php if ($r['planta'] !== ''): ?><strong><?php echo h($r['planta']); ?></strong><?php else: ?><span class="text-muted">—</span><?php endif; ?>
                                     </td>
                                     <td>
