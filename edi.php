@@ -259,16 +259,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
     //  - Histórico: guarda uma "foto" desses materiais ANTES (com os ajustes
     //    manuais) e DEPOIS da importação, pra janela Histórico EDI comparar.
     $substituirPendentes = isset($_POST['substituir_pendentes']);
-    // Projeto escolhido: só as linhas desse projeto (pela BOM) entram — dá pra
-    // subir a mesma planilha do cliente um projeto de cada vez.
-    $projetoImportacao = trim((string) ($_POST['projeto_importacao'] ?? ''));
-    // Modelos escolhidos (vários: separados por ;): só as linhas deles entram e só
-    // os pendentes deles são substituídos — o resto do EDI fica como está.
+    // Campos "Só estes modelos" e "Projeto" removidos da tela: entra o arquivo
+    // inteiro e só os pendentes dos materiais/plantas do arquivo são substituídos.
+    $projetoImportacao = '';
     $modelosImportacao = [];
-    foreach (preg_split('/[;,\n]+/', (string) ($_POST['modelos_importacao'] ?? '')) as $mi) {
-        $mi = normalizarModeloImportacaoEdi($mi);
-        if ($mi !== '') { $modelosImportacao[$mi] = true; }
-    }
     $nomeArquivo = (string) ($_FILES['arquivo_csv']['name'] ?? '');
     // Planta vem SEMPRE da coluna "Planta" do arquivo (não há mais seleção na tela)
     $plantaImportacao = '';
@@ -1875,23 +1869,6 @@ unset($r);
                             <input type="file" name="arquivo_csv" accept=".csv,.xlsx" class="form-control" required>
                         </div>
 
-                        <div class="row g-2 mb-1">
-                        <div class="col-12 col-md-6 mb-2">
-                            <label class="form-label">Só estes modelos <small class="text-muted">(opcional — vários: separe com ;)</small></label>
-                            <input type="text" name="modelos_importacao" class="form-control" placeholder="Ex.: 52183855">
-                            <small class="text-muted">Preenchido, só as linhas desses modelos entram e só os pendentes deles são substituídos. O resto do EDI não muda.</small>
-                        </div>
-                        <div class="col-12 col-md-6 mb-2">
-                            <label class="form-label">Projeto <small class="text-muted">(opcional)</small></label>
-                            <select name="projeto_importacao" class="form-select">
-                                <option value="">Todos os projetos do arquivo</option>
-                                <?php foreach ($projetosBomImportacao as $projetoOpcaoImp): ?>
-                                    <option value="<?php echo htmlspecialchars($projetoOpcaoImp); ?>"><?php echo htmlspecialchars($projetoOpcaoImp); ?></option>
-                                <?php endforeach; ?>
-                            </select>
-                            <small class="text-muted">Escolhendo um projeto, só as linhas dele entram (e só os pendentes dele são substituídos).</small>
-                        </div>
-                        </div>
                         <div class="form-check">
                             <input class="form-check-input" type="checkbox" name="substituir_pendentes" id="substituir_pendentes" checked>
                             <label class="form-check-label" for="substituir_pendentes">
