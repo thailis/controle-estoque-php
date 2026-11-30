@@ -367,8 +367,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                             continue;
                         }
                         if ($achado === null) {
+                            // Modelo fora da BOM: só ignora a linha (aviso), NÃO bloqueia a importação
                             $modelosNaoAchados[trim($modeloArquivo)] = true;
-                            $erros++;
                             continue;
                         }
                         $material = $achado['material'];
