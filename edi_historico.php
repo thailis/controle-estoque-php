@@ -55,29 +55,10 @@ if ($disponivel) {
     }
 }
 
-// Eventos de cada versão (ex.: "EDI 30/11/2026"), pra nomear as opções dos filtros
-$eventosVersao = []; // versao_id => momento => "EDI 30/11/2026, ..."
-if ($disponivel) {
-    $resEv = mysqli_query($conn, "
-        SELECT versao_id, momento, GROUP_CONCAT(DISTINCT NULLIF(TRIM(evento), '') ORDER BY evento DESC SEPARATOR '||') AS eventos
-        FROM edi_snapshot GROUP BY versao_id, momento
-    ");
-    while ($resEv && ($le = mysqli_fetch_assoc($resEv))) {
-        $lista = array_values(array_filter(explode('||', (string) $le['eventos'])));
-        $texto = implode(', ', array_slice($lista, 0, 3)) . (count($lista) > 3 ? ' +' . (count($lista) - 3) : '');
-        $eventosVersao[(int) $le['versao_id']][$le['momento']] = $texto;
-    }
-}
-
 function rotuloVersao(array $v, string $momento): string
 {
-    global $eventosVersao;
-    $quando = horaBr($v['criado_em'], 'd/m H:i');
-    $evento = $eventosVersao[(int) ($v['id'] ?? 0)][$momento] ?? '';
-    if ($momento === 'antes') {
-        return ($evento !== '' ? $evento : 'EDI anterior') . ' — antes da importação de ' . $quando . ' (com ajustes)';
-    }
-    return ($evento !== '' ? $evento : 'Planilha') . ' — importada ' . $quando;
+    $data = horaBr($v['criado_em'], 'd/m/Y H:i');
+    return $momento === 'antes' ? "Antes de $data (com ajustes)" : $data;
 }
 
 function rotuloCurto(array $v, string $momento): string
@@ -86,19 +67,34 @@ function rotuloCurto(array $v, string $momento): string
     return $momento === 'antes' ? "Antes $ger" : $ger;
 }
 
-// Seleção das duas versões comparadas (padrão: antes × depois da última importação)
-$ultimo = array_key_first($versoes);
-$parseSel = function (string $valor) use ($versoes): ?array {
-    if (!preg_match('/^(\d+):(antes|depois)$/', $valor, $m) || !isset($versoes[(int) $m[1]])) {
-        return null;
-    }
-    return [(int) $m[1], $m[2]];
-};
-$selA = $parseSel((string) ($_GET['a'] ?? '')) ?? ($ultimo ? [$ultimo, 'antes'] : null);
-$selB = $parseSel((string) ($_GET['b'] ?? '')) ?? ($ultimo ? [$ultimo, 'depois'] : null);
-
 $busca = trim((string) ($_GET['busca'] ?? ''));
 $projetoFiltro = trim((string) ($_GET['projeto'] ?? ''));
+
+// Versões que entram nos filtros: com projeto escolhido, só as importações que
+// trouxeram esse projeto (a mais recente delas é a "atual"); sem projeto, todas.
+$versoesRel = array_keys($versoes); // id desc
+if ($disponivel && $projetoFiltro !== '') {
+    $stmtRel = mysqli_prepare($conn, "SELECT DISTINCT versao_id FROM edi_snapshot WHERE momento = 'depois' AND TRIM(projeto) = ? ORDER BY versao_id DESC");
+    mysqli_stmt_bind_param($stmtRel, 's', $projetoFiltro);
+    mysqli_stmt_execute($stmtRel);
+    $versoesRel = array_values(array_filter(
+        array_map(fn($r) => (int) $r['versao_id'], mysqli_fetch_all(mysqli_stmt_get_result($stmtRel), MYSQLI_ASSOC)),
+        fn($id) => isset($versoes[$id])
+    ));
+    mysqli_stmt_close($stmtRel);
+}
+// "com (nova)": sempre a última importação (do projeto, se filtrado)
+$ultimo = $versoesRel[0] ?? null;
+$selB = $ultimo ? [$ultimo, 'depois'] : null;
+// "Comparar (anterior)": as importações anteriores, só pela data; padrão = a anterior
+// mais recente. Se só existe uma importação, compara com o EDI de antes dela.
+$opcoesA = [];
+foreach (array_slice($versoesRel, 1) as $vidA) { $opcoesA[] = [$vidA, 'depois']; }
+if (empty($opcoesA) && $ultimo) { $opcoesA[] = [$ultimo, 'antes']; }
+$selA = $opcoesA[0] ?? null;
+if (preg_match('/^(\d+):(antes|depois)$/', (string) ($_GET['a'] ?? ''), $mA) && in_array([(int) $mA[1], $mA[2]], $opcoesA, true)) {
+    $selA = [(int) $mA[1], $mA[2]];
+}
 $soAlteracoes = !isset($_GET['filtrar']) || isset($_GET['so_alteracoes']); // padrão: só o que mudou
 
 $mapaMat = $disponivel ? mapaMaterialModeloBom($conn) : [];
@@ -167,8 +163,10 @@ if ($disponivel && $selA && $selB) {
         }
     }
     usort($linhas, fn($x, $y) => [$x['modelo'], $x['material'], $x['mes']] <=> [$y['modelo'], $y['material'], $y['mes']]);
-    // Lista do filtro Projeto: TODOS os projetos que já vieram em alguma planilha
-    // importada (antes só apareciam os da planilha escolhida em "com (nova)").
+}
+
+// Lista do filtro Projeto: TODOS os projetos que já vieram em alguma planilha importada
+if ($disponivel) {
     $resProj = mysqli_query($conn, "SELECT DISTINCT TRIM(projeto) AS p FROM edi_snapshot WHERE projeto IS NOT NULL AND TRIM(projeto) <> ''");
     while ($resProj && ($lp = mysqli_fetch_assoc($resProj))) { $projetos[$lp['p']] = true; }
     if ($projetoFiltro !== '') { $projetos[$projetoFiltro] = true; }
@@ -493,25 +491,15 @@ $valorQtd = function ($v) {
             <div class="col-12 col-md-3">
                 <label class="form-label small mb-1">Comparar (anterior)</label>
                 <select name="a" class="form-select form-select-sm">
-                    <?php foreach ($versoes as $vid => $v): ?>
-                        <optgroup label="<?php echo hh('Importação ' . horaBr($v['criado_em'], 'd/m/Y H:i') . ' · ' . ($v['arquivo'] ?: '—')); ?>">
-                        <?php foreach (['depois', 'antes'] as $mom): $val = "$vid:$mom"; ?>
-                            <option value="<?php echo $val; ?>" <?php echo $selA && $selA === [$vid, $mom] ? 'selected' : ''; ?>><?php echo hh(rotuloVersao($v, $mom)); ?></option>
-                        <?php endforeach; ?>
-                        </optgroup>
+                    <?php foreach ($opcoesA as $opA): $val = $opA[0] . ':' . $opA[1]; ?>
+                        <option value="<?php echo $val; ?>" <?php echo $selA === $opA ? 'selected' : ''; ?>><?php echo hh(rotuloVersao($versoes[$opA[0]], $opA[1])); ?></option>
                     <?php endforeach; ?>
                 </select>
             </div>
             <div class="col-12 col-md-3">
-                <label class="form-label small mb-1">com (nova)</label>
-                <select name="b" class="form-select form-select-sm">
-                    <?php foreach ($versoes as $vid => $v): ?>
-                        <optgroup label="<?php echo hh('Importação ' . horaBr($v['criado_em'], 'd/m/Y H:i') . ' · ' . ($v['arquivo'] ?: '—')); ?>">
-                        <?php foreach (['depois', 'antes'] as $mom): $val = "$vid:$mom"; ?>
-                            <option value="<?php echo $val; ?>" <?php echo $selB && $selB === [$vid, $mom] ? 'selected' : ''; ?>><?php echo hh(rotuloVersao($v, $mom)); ?></option>
-                        <?php endforeach; ?>
-                        </optgroup>
-                    <?php endforeach; ?>
+                <label class="form-label small mb-1">com (atual)</label>
+                <select class="form-select form-select-sm" disabled>
+                    <option><?php echo $selB ? hh(rotuloVersao($versoes[$selB[0]], 'depois')) . ' (última importação' . ($projetoFiltro !== '' ? ' de ' . hh($projetoFiltro) : '') . ')' : '—'; ?></option>
                 </select>
             </div>
             <div class="col-12 col-md-2">
@@ -520,7 +508,7 @@ $valorQtd = function ($v) {
             </div>
             <div class="col-6 col-md-1">
                 <label class="form-label small mb-1">Projeto</label>
-                <select name="projeto" class="form-select form-select-sm">
+                <select name="projeto" class="form-select form-select-sm" onchange="this.form.a.value=''; this.form.submit();">
                     <option value="">Todos</option>
                     <?php foreach (array_keys($projetos) as $p): ?>
                         <option value="<?php echo hh($p); ?>" <?php echo $p === $projetoFiltro ? 'selected' : ''; ?>><?php echo hh($p); ?></option>
