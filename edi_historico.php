@@ -33,6 +33,18 @@ function dataBrHist(?string $d): string
     return $o ? $o->format('d/m/Y') : $d;
 }
 
+// O banco grava criado_em em UTC — na tela sempre no horário de Brasília
+function horaBr(?string $dt, string $formato = 'd/m/Y H:i'): string
+{
+    if (!$dt) { return ''; }
+    try {
+        return (new DateTimeImmutable($dt, new DateTimeZone('UTC')))
+            ->setTimezone(new DateTimeZone('America/Sao_Paulo'))->format($formato);
+    } catch (Throwable $e) {
+        return $dt;
+    }
+}
+
 $disponivel = historicoEdiDisponivel($conn);
 
 $versoes = [];
@@ -43,18 +55,34 @@ if ($disponivel) {
     }
 }
 
+// Eventos de cada versão (ex.: "EDI 30/11/2026"), pra nomear as opções dos filtros
+$eventosVersao = []; // versao_id => momento => "EDI 30/11/2026, ..."
+if ($disponivel) {
+    $resEv = mysqli_query($conn, "
+        SELECT versao_id, momento, GROUP_CONCAT(DISTINCT NULLIF(TRIM(evento), '') ORDER BY evento DESC SEPARATOR '||') AS eventos
+        FROM edi_snapshot GROUP BY versao_id, momento
+    ");
+    while ($resEv && ($le = mysqli_fetch_assoc($resEv))) {
+        $lista = array_values(array_filter(explode('||', (string) $le['eventos'])));
+        $texto = implode(', ', array_slice($lista, 0, 3)) . (count($lista) > 3 ? ' +' . (count($lista) - 3) : '');
+        $eventosVersao[(int) $le['versao_id']][$le['momento']] = $texto;
+    }
+}
+
 function rotuloVersao(array $v, string $momento): string
 {
-    $ger = $v['geracao'] ? dataBrHist($v['geracao']) : dataBrHist(substr((string) $v['criado_em'], 0, 10));
-    $quando = $v['criado_em'] ? (new DateTimeImmutable($v['criado_em']))->format('d/m H:i') : '';
-    return $momento === 'antes'
-        ? "Antes da planilha $ger (EDI com ajustes)"
-        : "Planilha $ger (importada $quando)";
+    global $eventosVersao;
+    $quando = horaBr($v['criado_em'], 'd/m H:i');
+    $evento = $eventosVersao[(int) ($v['id'] ?? 0)][$momento] ?? '';
+    if ($momento === 'antes') {
+        return ($evento !== '' ? $evento : 'EDI anterior') . ' — antes da importação de ' . $quando . ' (com ajustes)';
+    }
+    return ($evento !== '' ? $evento : 'Planilha') . ' — importada ' . $quando;
 }
 
 function rotuloCurto(array $v, string $momento): string
 {
-    $ger = $v['geracao'] ? dataBrHist($v['geracao']) : dataBrHist(substr((string) $v['criado_em'], 0, 10));
+    $ger = $v['geracao'] ? dataBrHist($v['geracao']) : horaBr($v['criado_em'], 'd/m/Y');
     return $momento === 'antes' ? "Antes $ger" : $ger;
 }
 
@@ -139,6 +167,11 @@ if ($disponivel && $selA && $selB) {
         }
     }
     usort($linhas, fn($x, $y) => [$x['modelo'], $x['material'], $x['mes']] <=> [$y['modelo'], $y['material'], $y['mes']]);
+    // Lista do filtro Projeto: TODOS os projetos que já vieram em alguma planilha
+    // importada (antes só apareciam os da planilha escolhida em "com (nova)").
+    $resProj = mysqli_query($conn, "SELECT DISTINCT TRIM(projeto) AS p FROM edi_snapshot WHERE projeto IS NOT NULL AND TRIM(projeto) <> ''");
+    while ($resProj && ($lp = mysqli_fetch_assoc($resProj))) { $projetos[$lp['p']] = true; }
+    if ($projetoFiltro !== '') { $projetos[$projetoFiltro] = true; }
     ksort($projetos);
 }
 
@@ -157,7 +190,7 @@ function dataInclusaoEdi(mysqli $conn, array $versoes, array $sel, string $mater
     if (isset($cache[$chave])) {
         return $cache[$chave];
     }
-    $paraData = fn($dt) => $dt ? (new DateTimeImmutable($dt))->format('d/m/Y') : '';
+    $paraData = fn($dt) => horaBr($dt, 'd/m/Y');
     if ($mom === 'depois') {
         return $cache[$chave] = $paraData($versoes[$vid]['criado_em'] ?? null);
     }
@@ -227,7 +260,7 @@ if (($_GET['exportar'] ?? '') === 'evolucao' && $disponivel) {
         }
         foreach ($porVersao as $vid => $momentos) {
             if (!isset($momentos['depois']) || !isset($versoes[$vid])) { continue; }
-            $iso = substr((string) $versoes[$vid]['criado_em'], 0, 10);
+            $iso = horaBr($versoes[$vid]['criado_em'], 'Y-m-d');
             $serie[$material][$iso] = $momentos['depois']; // mais de uma no mesmo dia: vale a última
             $datas[$iso] = true;
         }
@@ -460,17 +493,25 @@ $valorQtd = function ($v) {
             <div class="col-12 col-md-3">
                 <label class="form-label small mb-1">Comparar (anterior)</label>
                 <select name="a" class="form-select form-select-sm">
-                    <?php foreach ($versoes as $vid => $v): foreach (['depois', 'antes'] as $mom): $val = "$vid:$mom"; ?>
-                        <option value="<?php echo $val; ?>" <?php echo $selA && $selA === [$vid, $mom] ? 'selected' : ''; ?>><?php echo hh(rotuloVersao($v, $mom)); ?></option>
-                    <?php endforeach; endforeach; ?>
+                    <?php foreach ($versoes as $vid => $v): ?>
+                        <optgroup label="<?php echo hh('Importação ' . horaBr($v['criado_em'], 'd/m/Y H:i') . ' · ' . ($v['arquivo'] ?: '—')); ?>">
+                        <?php foreach (['depois', 'antes'] as $mom): $val = "$vid:$mom"; ?>
+                            <option value="<?php echo $val; ?>" <?php echo $selA && $selA === [$vid, $mom] ? 'selected' : ''; ?>><?php echo hh(rotuloVersao($v, $mom)); ?></option>
+                        <?php endforeach; ?>
+                        </optgroup>
+                    <?php endforeach; ?>
                 </select>
             </div>
             <div class="col-12 col-md-3">
                 <label class="form-label small mb-1">com (nova)</label>
                 <select name="b" class="form-select form-select-sm">
-                    <?php foreach ($versoes as $vid => $v): foreach (['depois', 'antes'] as $mom): $val = "$vid:$mom"; ?>
-                        <option value="<?php echo $val; ?>" <?php echo $selB && $selB === [$vid, $mom] ? 'selected' : ''; ?>><?php echo hh(rotuloVersao($v, $mom)); ?></option>
-                    <?php endforeach; endforeach; ?>
+                    <?php foreach ($versoes as $vid => $v): ?>
+                        <optgroup label="<?php echo hh('Importação ' . horaBr($v['criado_em'], 'd/m/Y H:i') . ' · ' . ($v['arquivo'] ?: '—')); ?>">
+                        <?php foreach (['depois', 'antes'] as $mom): $val = "$vid:$mom"; ?>
+                            <option value="<?php echo $val; ?>" <?php echo $selB && $selB === [$vid, $mom] ? 'selected' : ''; ?>><?php echo hh(rotuloVersao($v, $mom)); ?></option>
+                        <?php endforeach; ?>
+                        </optgroup>
+                    <?php endforeach; ?>
                 </select>
             </div>
             <div class="col-12 col-md-2">
@@ -594,7 +635,7 @@ $valorQtd = function ($v) {
                     <tbody>
                     <?php foreach ($detalhe['ajustes'] as $aj): ?>
                         <tr>
-                            <td><?php echo hh((new DateTimeImmutable($aj['criado_em']))->format('d/m H:i')); ?></td>
+                            <td><?php echo hh(horaBr($aj['criado_em'], 'd/m H:i')); ?></td>
                             <td><?php echo hh($aj['usuario'] ?: '—'); ?></td>
                             <td><?php echo hh(ucfirst($aj['acao']) . ' · ' . $aj['campo']); ?></td>
                             <td><?php echo dataBrHist($aj['data']); ?></td>
@@ -619,7 +660,7 @@ $valorQtd = function ($v) {
                     <tr><td colspan="8" class="text-muted">Nenhum ajuste manual registrado ainda.</td></tr>
                 <?php else: foreach ($ajustes as $aj): ?>
                     <tr>
-                        <td><?php echo hh((new DateTimeImmutable($aj['criado_em']))->format('d/m/Y H:i')); ?></td>
+                        <td><?php echo hh(horaBr($aj['criado_em'])); ?></td>
                         <td><?php echo hh($aj['usuario'] ?: '—'); ?></td>
                         <td><?php echo hh($aj['modelo_exib'] ?: '—'); ?></td>
                         <td><?php echo hh($aj['material']); ?></td>
@@ -636,14 +677,14 @@ $valorQtd = function ($v) {
 
     <div class="card p-3 mb-4 no-print">
         <h2 class="h6 mb-2">Planilhas importadas</h2>
-        <table class="table table-sm mb-0">
-            <thead><tr><th>Geração</th><th>Importada em</th><th>Arquivo</th><th>Quem</th></tr></thead>
+        <table class="table table-sm mb-0" style="table-layout: fixed; width: 100%;">
+            <colgroup><col style="width:25%"><col style="width:50%"><col style="width:25%"></colgroup>
+            <thead><tr><th>Importada em</th><th>Arquivo</th><th>Quem</th></tr></thead>
             <tbody>
             <?php foreach ($versoes as $v): ?>
                 <tr>
-                    <td><?php echo dataBrHist($v['geracao']); ?></td>
-                    <td><?php echo hh($v['criado_em'] ? (new DateTimeImmutable($v['criado_em']))->format('d/m/Y H:i') : '—'); ?></td>
-                    <td><?php echo hh($v['arquivo'] ?: '—'); ?></td>
+                    <td><?php echo hh(horaBr($v['criado_em']) ?: '—'); ?></td>
+                    <td style="overflow:hidden; text-overflow:ellipsis;" title="<?php echo hh($v['arquivo'] ?: ''); ?>"><?php echo hh($v['arquivo'] ?: '—'); ?></td>
                     <td><?php echo hh($v['usuario'] ?: '—'); ?></td>
                 </tr>
             <?php endforeach; ?>
