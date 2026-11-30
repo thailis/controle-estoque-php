@@ -266,7 +266,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
         if (isset($planilha['erro'])) {
             $mensagens[] = '❌ ' . $planilha['erro'];
         } else {
-            $cab = array_map(fn($c) => normalizarCabecalhoEdi((string) $c), $planilha['cabecalho']);
+            // Ignora espaçamento "estranho" da planilha: espaço não separável (Alt+0160, comum
+            // em células copiadas do SAP/Excel), tab, espaços duplos e caracteres invisíveis.
+            // Tudo vira espaço normal e é aparado nas pontas — no modelo/item os espaços
+            // nem contam (normalizarModeloEdi tira todos).
+            $limparCelulaEdi = function ($v): string {
+                $v = (string) $v;
+                if ($v !== '' && !mb_check_encoding($v, 'UTF-8')) {
+                    $v = mb_convert_encoding($v, 'UTF-8', 'Windows-1252');
+                }
+                $v = preg_replace('/[\x{00A0}\x{1680}\x{2000}-\x{200A}\x{202F}\x{205F}\x{3000}\t\r\n]/u', ' ', $v) ?? $v;
+                $v = preg_replace('/[\x{200B}-\x{200D}\x{2060}\x{FEFF}\x{00AD}]/u', '', $v) ?? $v;
+                return trim(preg_replace('/ {2,}/', ' ', $v) ?? $v);
+            };
+            $cab = array_map(fn($c) => normalizarCabecalhoEdi($limparCelulaEdi($c)), $planilha['cabecalho']);
             $acharColuna = function (array $nomes) use ($cab): ?int {
                 foreach ($nomes as $n) {
                     $pos = array_search($n, $cab, true);
@@ -297,7 +310,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                         $mapaMateriaisBom[normalizarModeloEdi((string) $matBom)] = ['material' => (string) $matBom, 'modelo' => $infoMat['modelo'] !== '' ? $infoMat['modelo'] : null];
                     }
                 }
-                $valor = fn(array $l, ?int $c) => $c === null ? '' : trim((string) ($l[$c] ?? ''));
+                $valor = fn(array $l, ?int $c) => $c === null ? '' : $limparCelulaEdi($l[$c] ?? '');
 
                 // Data de geração da planilha (vira a data da versão no histórico)
                 $geracaoObj = null;
@@ -1769,8 +1782,7 @@ unset($r);
                                         <th>Evento</th>
                                         <th>Semana</th>
                                         <th>Ano</th>
-                                        <th>Data inicial</th>
-                                        <th>Data final</th>
+                                        <th>Data</th>
                                         <th class="text-end">Quantidade</th>
                                     </tr>
                                 </thead>
@@ -1793,7 +1805,6 @@ unset($r);
                                             <td><?php echo htmlspecialchars($linhaProcessada['semana']); ?></td>
                                             <td><?php echo htmlspecialchars($linhaProcessada['ano']); ?></td>
                                             <td><?php echo htmlspecialchars(formatarDataBr($linhaProcessada['data_inicio'])); ?></td>
-                                            <td><?php echo htmlspecialchars(formatarDataBr($linhaProcessada['data_fim'])); ?></td>
                                             <td class="text-end"><?php echo htmlspecialchars($linhaProcessada['quantidade']); ?></td>
                                         </tr>
                                     <?php endforeach; ?>
