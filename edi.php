@@ -5,6 +5,21 @@ require_once 'auth.php';
 require_once __DIR__ . '/edi_historico_lib.php';
 require_once __DIR__ . '/mrp_calculo.php'; // normalizarPlantaMrp(), tabelaTemColunaMrp()
 
+// Normaliza modelo/item pra comparar (filtro "Só estes modelos" x planilha x BOM):
+// tira TODO tipo de espaço (normal, duplo, não separável do Excel/SAP, tab,
+// invisíveis), maiúsculas e zeros à esquerda. Ex.: " 2GX  201021E " = "2GX201021E".
+function normalizarModeloImportacaoEdi(?string $modelo): string
+{
+    $m = (string) $modelo;
+    if ($m !== '' && !mb_check_encoding($m, 'UTF-8')) {
+        $m = mb_convert_encoding($m, 'UTF-8', 'Windows-1252');
+    }
+    $m = preg_replace('/[\s\x{00A0}\x{1680}\x{2000}-\x{200D}\x{202F}\x{205F}\x{2060}\x{3000}\x{FEFF}\x{00AD}]+/u', '', $m) ?? $m;
+    $m = mb_strtoupper($m, 'UTF-8');
+    $semZeros = ltrim($m, '0');
+    return $semZeros === '' ? $m : $semZeros;
+}
+
 // EDI por planta (2401 GVT / 2402 GUA). Funciona antes do ALTER TABLE: sem a
 // coluna "planta" na tabela edi, tudo continua como era (sem planta).
 $ediTemPlanta = tabelaTemColunaMrp($conn, 'edi', 'planta');
@@ -251,7 +266,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
     // os pendentes deles são substituídos — o resto do EDI fica como está.
     $modelosImportacao = [];
     foreach (preg_split('/[;,\n]+/', (string) ($_POST['modelos_importacao'] ?? '')) as $mi) {
-        $mi = normalizarModeloEdi($mi);
+        $mi = normalizarModeloImportacaoEdi($mi);
         if ($mi !== '') { $modelosImportacao[$mi] = true; }
     }
     $nomeArquivo = (string) ($_FILES['arquivo_csv']['name'] ?? '');
@@ -302,12 +317,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                 $mensagens[] = "❌ Colunas obrigatórias: modelo (ou item), quantidade (ou qtde) e data (ou data coleta / data entrega).";
             } else {
                 $mapaModelos = $cModelo !== null ? mapaModeloMaterialBom($conn) : [];
+                // Mesma normalização da planilha (ignora qualquer tipo de espaço)
+                $mapaModelosNorm = [];
+                foreach ($mapaModelos as $infoModelo) {
+                    $chaveM = normalizarModeloImportacaoEdi((string) $infoModelo['modelo']);
+                    if ($chaveM !== '' && !isset($mapaModelosNorm[$chaveM])) { $mapaModelosNorm[$chaveM] = $infoModelo; }
+                }
+                $mapaModelos = $mapaModelosNorm + $mapaModelos;
                 // Se o código da coluna Modelo não for um modelo da BOM, tenta como
                 // MATERIAL (planilha que traz o código do material na coluna "modelo")
                 $mapaMateriaisBom = [];
                 if ($cModelo !== null) {
                     foreach (mapaMaterialModeloBom($conn) as $matBom => $infoMat) {
-                        $mapaMateriaisBom[normalizarModeloEdi((string) $matBom)] = ['material' => (string) $matBom, 'modelo' => $infoMat['modelo'] !== '' ? $infoMat['modelo'] : null];
+                        $mapaMateriaisBom[normalizarModeloImportacaoEdi((string) $matBom)] = ['material' => (string) $matBom, 'modelo' => $infoMat['modelo'] !== '' ? $infoMat['modelo'] : null];
                     }
                 }
                 $valor = fn(array $l, ?int $c) => $c === null ? '' : $limparCelulaEdi($l[$c] ?? '');
@@ -337,8 +359,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                     $material = $valor($l, $cMaterial);
                     $modeloBom = null;
                     if ($modeloArquivo !== '') {
-                        $achado = $mapaModelos[normalizarModeloEdi($modeloArquivo)] ?? $mapaMateriaisBom[normalizarModeloEdi($modeloArquivo)] ?? null;
-                        if ($achado === null && !empty($modelosImportacao) && !isset($modelosImportacao[normalizarModeloEdi($modeloArquivo)])) {
+                        $chaveModeloArquivo = normalizarModeloImportacaoEdi($modeloArquivo);
+                        $achado = $mapaModelos[$chaveModeloArquivo] ?? $mapaMateriaisBom[$chaveModeloArquivo] ?? null;
+                        if ($achado === null && !empty($modelosImportacao) && !isset($modelosImportacao[$chaveModeloArquivo])) {
                             $foraDoProjeto++;
                             continue;
                         }
@@ -364,7 +387,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                         continue;
                     }
                     if (!empty($modelosImportacao)) {
-                        $modeloLinha = normalizarModeloEdi($modeloArquivo !== '' ? $modeloArquivo : (string) ($modeloBom ?? $bom['modelo'] ?? ''));
+                        $modeloLinha = normalizarModeloImportacaoEdi($modeloArquivo !== '' ? $modeloArquivo : (string) ($modeloBom ?? $bom['modelo'] ?? ''));
                         if (!isset($modelosImportacao[$modeloLinha])) {
                             $foraDoProjeto++;
                             continue;
