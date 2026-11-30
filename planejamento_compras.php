@@ -651,7 +651,7 @@ try {
                                         <?php echo h($r['data']->format('d/m/Y')); ?>
                                     </td>
                                     <td class="text-center"><span class="status-badge status-<?php echo h($r['status']); ?>" <?php if ($r['estoque_seguranca_qtd'] > 0): ?>title="Estoque de segurança calculado: <?php echo numeroBr($r['estoque_seguranca_qtd'], 0); ?> unidades"<?php endif; ?>><?php echo $r['status'] === 'urgente' ? 'Urgente' : 'Planejar'; ?></span></td>
-                                    <td><a class="btn btn-outline-primary btn-sm" href="detalhe_componente.php?codigo=<?php echo urlencode($r['codigo_componente']); ?>">Ver evolução</a></td>
+                                    <td><a class="btn btn-outline-primary btn-sm" href="detalhe_componente.php?codigo=<?php echo urlencode($r['codigo_componente']); ?><?php echo $r['por_planta'] ? '&amp;planta=' . urlencode($r['planta']) : ''; ?>">Ver evolução</a></td>
                                 </tr>
                             <?php endforeach; ?>
                         <?php endif; ?>

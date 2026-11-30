@@ -19,6 +19,9 @@ function numeroBr($valor, int $decimais = 2): string
 }
 
 $codigo = trim($_GET['codigo'] ?? '');
+// Planta (2401/2402): só o estoque, a programação e o EDI daquela planta.
+// Vazio = todas as plantas somadas.
+$plantaSel = normalizarPlantaMrp((string) ($_GET['planta'] ?? ''));
 
 // Lista de componentes da BOM (MRP ≠ N) pra sugerir no campo de busca
 $componentesLista = [];
@@ -83,6 +86,34 @@ $segurancaQtd = 0.0;
 $estoqueMinQtd = 0.0;
 $estoqueMaxQtd = 0.0;
 
+// Plantas da BOM do componente (2+ plantas = dá pra ver por planta)
+$plantasComp = [];
+if ($codigo !== '' && tabelaTemColunaMrp($conn, 'bomnova', 'planta')) {
+    $stmtPl = mysqli_prepare($conn, "SELECT DISTINCT TRIM(planta) AS planta FROM bomnova
+        WHERE TRIM(codigo_componente) = ? AND NULLIF(TRIM(planta), '') IS NOT NULL
+          AND (mrp IS NULL OR UPPER(TRIM(mrp)) <> 'N') AND (planejamento IS NULL OR UPPER(TRIM(planejamento)) <> 'N')");
+    mysqli_stmt_bind_param($stmtPl, 's', $codigo);
+    mysqli_stmt_execute($stmtPl);
+    foreach (mysqli_fetch_all(mysqli_stmt_get_result($stmtPl), MYSQLI_ASSOC) as $lp) {
+        $pl = normalizarPlantaMrp($lp['planta']);
+        if ($pl !== '') { $plantasComp[$pl] = true; }
+    }
+    mysqli_stmt_close($stmtPl);
+    $plantasComp = array_map('strval', array_keys($plantasComp));
+    sort($plantasComp, SORT_STRING);
+}
+if (count($plantasComp) < 2 || !in_array($plantaSel, $plantasComp, true)) {
+    $plantaSel = '';
+}
+// Mesma regra do Planejamento: valor sem planta (ou de planta fora da BOM)
+// entra na planta de menor código.
+$entraNaPlanta = function (?string $planta) use ($plantaSel, $plantasComp): bool {
+    if ($plantaSel === '') { return true; }
+    $pl = normalizarPlantaMrp($planta);
+    if (!in_array($pl, $plantasComp, true)) { $pl = $plantasComp[0]; }
+    return $pl === $plantaSel;
+};
+
 try {
     $stmtInfo = mysqli_prepare($conn, "
         SELECT
@@ -91,8 +122,13 @@ try {
             GROUP_CONCAT(DISTINCT NULLIF(TRIM(projeto), '') ORDER BY TRIM(projeto) SEPARATOR ', ') AS projetos
         FROM bomnova
         WHERE TRIM(codigo_componente) = ? AND (mrp IS NULL OR UPPER(TRIM(mrp)) <> 'N')
+        " . ($plantaSel !== '' ? "AND TRIM(planta) = ?" : '') . "
     ");
-    mysqli_stmt_bind_param($stmtInfo, 's', $codigo);
+    if ($plantaSel !== '') {
+        mysqli_stmt_bind_param($stmtInfo, 'ss', $codigo, $plantaSel);
+    } else {
+        mysqli_stmt_bind_param($stmtInfo, 's', $codigo);
+    }
     mysqli_stmt_execute($stmtInfo);
     $resInfo = mysqli_stmt_get_result($stmtInfo);
     $linhaInfo = mysqli_fetch_assoc($resInfo);
@@ -106,46 +142,63 @@ try {
     $phGrupo = implode(',', array_fill(0, count($codigosGrupo), '?'));
     $tiposGrupo = str_repeat('s', count($codigosGrupo));
 
+    // Planta do estoque: a da linha; baixa de EDI sem planta usa a planta do evento EDI
+    $temPlantaEdi = tabelaTemColunaMrp($conn, 'edi', 'planta');
+    $exprPlantaEst = $temPlantaEdi
+        ? "COALESCE(NULLIF(TRIM(s.planta), ''), CASE WHEN COALESCE(s.origem, '') IN ('demanda_edi', 'reversao_edi') THEN NULLIF(TRIM(ed.planta), '') END, '')"
+        : "COALESCE(NULLIF(TRIM(s.planta), ''), '')";
+    $joinEdiEst = $temPlantaEdi ? "LEFT JOIN edi ed ON s.origem_edi_id IS NOT NULL AND ed._tidb_rowid = s.origem_edi_id" : '';
     $stmtEstoque = mysqli_prepare($conn, "
-        SELECT TRIM(codigo_componente) AS codigo, SUM(COALESCE(CAST(estoque AS DECIMAL(18,4)), 0)) AS estoque_atual
-        FROM estoque
-        WHERE TRIM(codigo_componente) IN ($phGrupo)
-        GROUP BY TRIM(codigo_componente)
+        SELECT TRIM(s.codigo_componente) AS codigo, $exprPlantaEst AS planta,
+               SUM(COALESCE(CAST(s.estoque AS DECIMAL(18,4)), 0)) AS estoque_atual
+        FROM estoque s
+        $joinEdiEst
+        WHERE TRIM(s.codigo_componente) IN ($phGrupo)
+        GROUP BY TRIM(s.codigo_componente), $exprPlantaEst
     ");
     mysqli_stmt_bind_param($stmtEstoque, $tiposGrupo, ...$codigosGrupo);
     mysqli_stmt_execute($stmtEstoque);
     $resEstoque = mysqli_stmt_get_result($stmtEstoque);
     while ($linhaEst = mysqli_fetch_assoc($resEstoque)) {
+        if (!$entraNaPlanta($linhaEst['planta'])) { continue; }
         $estoqueAtual += (float) $linhaEst['estoque_atual'];
         if ((string) $linhaEst['codigo'] !== $codigo) {
-            $estoquePorAntigo[(string) $linhaEst['codigo']] = (float) $linhaEst['estoque_atual'];
+            $estoquePorAntigo[(string) $linhaEst['codigo']] = ($estoquePorAntigo[(string) $linhaEst['codigo']] ?? 0.0) + (float) $linhaEst['estoque_atual'];
         }
     }
     mysqli_stmt_close($stmtEstoque);
 
     // Programação de entradas futuras (chegadas previstas), somadas por data
+    $exprPlantaProg = tabelaTemColunaMrp($conn, 'programacao', 'planta') ? "COALESCE(NULLIF(TRIM(planta), ''), '')" : "''";
     $stmtProg = mysqli_prepare($conn, "
-        SELECT data,
+        SELECT data, $exprPlantaProg AS planta,
                SUM(CASE WHEN COALESCE(bloqueado, 0) = 0 THEN quantidade ELSE 0 END) AS quantidade,
                SUM(quantidade) AS quantidade_todas
         FROM programacao
         WHERE TRIM(codigo_componente) IN ($phGrupo)
           AND (atendido = 0 OR atendido IS NULL)
-        GROUP BY data
+        GROUP BY data, $exprPlantaProg
     ");
     mysqli_stmt_bind_param($stmtProg, $tiposGrupo, ...$codigosGrupo);
     mysqli_stmt_execute($stmtProg);
     $resProg = mysqli_stmt_get_result($stmtProg);
     while ($linha = mysqli_fetch_assoc($resProg)) {
-        $programacaoPorData[$linha['data']] = (float) $linha['quantidade'];
-        $programacaoTodasPorData[$linha['data']] = (float) $linha['quantidade_todas'];
+        if (!$entraNaPlanta($linha['planta'])) { continue; }
+        $programacaoPorData[$linha['data']] = ($programacaoPorData[$linha['data']] ?? 0.0) + (float) $linha['quantidade'];
+        $programacaoTodasPorData[$linha['data']] = ($programacaoTodasPorData[$linha['data']] ?? 0.0) + (float) $linha['quantidade_todas'];
         $entradasBloqueadas += (float) $linha['quantidade_todas'] - (float) $linha['quantidade'];
     }
+    ksort($programacaoPorData);
+    ksort($programacaoTodasPorData);
     mysqli_stmt_close($stmtProg);
 
     // Demanda do EDI (quantidade EDI × consumo da BOM), na data de início de cada semana
+    // Planta da demanda: a da linha da BOM (sem planta na BOM → a do EDI)
+    $exprPlantaDem = $condPlantaEdi !== ''
+        ? "COALESCE(NULLIF(TRIM(b.planta), ''), NULLIF(TRIM(e.planta), ''), '')"
+        : (tabelaTemColunaMrp($conn, 'bomnova', 'planta') ? "COALESCE(NULLIF(TRIM(b.planta), ''), '')" : "''");
     $stmtDemanda = mysqli_prepare($conn, "
-        SELECT e.data_inicio AS data,
+        SELECT e.data_inicio AS data, $exprPlantaDem AS planta,
                SUM(
                    COALESCE(CAST(e.quantidade AS DECIMAL(18,4)), 0)
                    * COALESCE(CAST(NULLIF(REPLACE(TRIM(b.consumo), ',', '.'), '') AS DECIMAL(18,6)), 0)
@@ -155,14 +208,16 @@ try {
         WHERE TRIM(b.codigo_componente) IN ($phGrupo) AND (b.mrp IS NULL OR UPPER(TRIM(b.mrp)) <> 'N')
           AND (b.planejamento IS NULL OR UPPER(TRIM(b.planejamento)) <> 'N')
           AND (e.atendido = 0 OR e.atendido IS NULL)
-        GROUP BY e.data_inicio
+        GROUP BY e.data_inicio, $exprPlantaDem
     ");
     mysqli_stmt_bind_param($stmtDemanda, $tiposGrupo, ...$codigosGrupo);
     mysqli_stmt_execute($stmtDemanda);
     $resDemanda = mysqli_stmt_get_result($stmtDemanda);
     while ($linha = mysqli_fetch_assoc($resDemanda)) {
-        $demandaPorData[$linha['data']] = (float) $linha['quantidade'];
+        if (!$entraNaPlanta($linha['planta'])) { continue; }
+        $demandaPorData[$linha['data']] = ($demandaPorData[$linha['data']] ?? 0.0) + (float) $linha['quantidade'];
     }
+    ksort($demandaPorData);
     mysqli_stmt_close($stmtDemanda);
 
     // Parâmetros de compra do componente (MOQ, Lead Time, Estoque Mínimo/Máximo, setup) —
@@ -389,7 +444,15 @@ if ($erroDetalhe === null) {
             <div class="d-flex flex-wrap justify-content-between align-items-start gap-3">
                 <div>
                     <span class="eyebrow text-primary">Componente</span>
-                    <h2 class="mb-2"><?php echo h($codigo); ?></h2>
+                    <h2 class="mb-2"><?php echo h($codigo); ?><?php if ($plantaSel !== ''): ?> <span class="badge bg-primary align-middle">Planta <?php echo h($plantaSel); ?></span><?php endif; ?></h2>
+                    <?php if (count($plantasComp) >= 2): ?>
+                        <div class="btn-group btn-group-sm" role="group" aria-label="Planta">
+                            <a class="btn <?php echo $plantaSel === '' ? 'btn-primary' : 'btn-outline-primary'; ?>" href="?codigo=<?php echo urlencode($codigo); ?>" title="Todas as plantas somadas">Todas</a>
+                            <?php foreach ($plantasComp as $plOp): ?>
+                                <a class="btn <?php echo $plantaSel === $plOp ? 'btn-primary' : 'btn-outline-primary'; ?>" href="?codigo=<?php echo urlencode($codigo); ?>&planta=<?php echo urlencode($plOp); ?>" title="Só estoque, programação e EDI da planta <?php echo h($plOp); ?>"><?php echo h($plOp); ?></a>
+                            <?php endforeach; ?>
+                        </div>
+                    <?php endif; ?>
                 </div>
                 <form method="GET" class="d-flex gap-2" style="min-width:320px">
                     <input class="form-control form-control-sm" name="codigo" list="lista-componentes-detalhe" placeholder="Ver outro componente..." autocomplete="off" required>
@@ -402,6 +465,7 @@ if ($erroDetalhe === null) {
             <p class="mb-1"><strong>Descrição:</strong> <?php echo h($infoComponente['descricao'] ?: '—'); ?></p>
             <p class="mb-1"><strong>Fornecedor(es):</strong> <?php echo h($infoComponente['fornecedores'] ?: 'Não informado'); ?></p>
             <p class="mb-1"><strong>Projeto(s):</strong> <?php echo h($infoComponente['projetos'] ?: '—'); ?></p>
+            <?php if ($plantaSel !== ''): ?><p class="mb-1 text-primary"><strong>Visão da planta <?php echo h($plantaSel); ?>:</strong> estoque, programação e EDI só desta planta<?php echo $plantaSel === ($plantasComp[0] ?? '') ? ' (inclui o que está sem planta)' : ''; ?>.</p><?php endif; ?>
             <p class="mb-0"><strong>Estoque físico atual (hoje):</strong> <?php echo numeroBr($estoqueAtual); ?><?php if (!empty($codigosAntigos)): ?> <small class="text-muted">(inclui <?php echo h(implode(', ', $codigosAntigos)); ?>)</small><?php endif; ?></p>
         </section>
 
