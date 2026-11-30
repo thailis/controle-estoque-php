@@ -480,10 +480,10 @@ try {
         .mrp-table { min-width: 1100px; }
         /* Tela larga, igual à Programação (98% da largura da janela) */
         .dashboard-container { max-width: 98vw !important; }
-        .mrp-table td:nth-child(6), .mrp-table th:nth-child(6) { max-width: 160px; overflow: hidden; text-overflow: ellipsis; text-align: center; }
-        .mrp-table td:nth-child(3), .mrp-table th:nth-child(3) { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
-        .mrp-table td:nth-child(4), .mrp-table th:nth-child(4) { max-width: 160px; overflow: hidden; text-overflow: ellipsis; text-align: center; }
-        .mrp-table td:nth-child(5), .mrp-table th:nth-child(5) { max-width: 200px; overflow: hidden; text-overflow: ellipsis; text-align: center; }
+        .mrp-table td:nth-child(7), .mrp-table th:nth-child(7) { max-width: 160px; overflow: hidden; text-overflow: ellipsis; text-align: center; }
+        .mrp-table td:nth-child(4), .mrp-table th:nth-child(4) { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+        .mrp-table td:nth-child(5), .mrp-table th:nth-child(5) { max-width: 160px; overflow: hidden; text-overflow: ellipsis; text-align: center; }
+        .mrp-table td:nth-child(6), .mrp-table th:nth-child(6) { max-width: 200px; overflow: hidden; text-overflow: ellipsis; text-align: center; }
 
         /* Quantidade sugerida: o número precisa ficar sempre na mesma posição, com ou
            sem o badge de setup — senão a coluna centraliza o bloco inteiro (número +
@@ -588,6 +588,7 @@ try {
                     <thead>
                         <tr>
                             <th title="Urgente: hoje (data da consulta). Planejar: data de entrega − Lead Time − Transit Time">Enviar pedido até</th>
+                            <th class="text-center" title="Planta para a qual a compra é sugerida (componente em 2+ plantas = uma linha por planta)">Planta</th>
                             <th>Código</th>
                             <th>Descrição</th>
                             <th>Fornecedor</th>
@@ -604,7 +605,7 @@ try {
                     </thead>
                     <tbody>
                         <?php if (empty($resultados)): ?>
-                            <tr><td colspan="13" class="empty-state">Nenhuma compra necessária no período — ou nenhum componente com parâmetros cadastrados ainda.</td></tr>
+                            <tr><td colspan="14" class="empty-state">Nenhuma compra necessária no período — ou nenhum componente com parâmetros cadastrados ainda.</td></tr>
                         <?php else: ?>
                             <?php $mesAtual = null; ?>
                             <?php foreach ($resultados as $r): ?>
@@ -613,7 +614,7 @@ try {
                                     if ($mesLabel !== $mesAtual):
                                         $mesAtual = $mesLabel;
                                 ?>
-                                    <tr class="mes-divisor"><td colspan="13"><?php echo h($mesLabel); ?></td></tr>
+                                    <tr class="mes-divisor"><td colspan="14"><?php echo h($mesLabel); ?></td></tr>
                                 <?php endif; ?>
                                 <tr>
                                     <?php /* Sempre mostra a data de necessidade, mesmo quando "urgente" — o badge de Status já
@@ -622,11 +623,11 @@ try {
                                         <strong class="<?php echo $r['status'] === 'urgente' ? 'text-danger' : ''; ?>"><?php echo h($r['data_pedido']->format('d/m/Y')); ?></strong>
                                         <?php if ($r['status'] === 'urgente'): ?><small class="d-block text-danger">enviar hoje</small><?php endif; ?>
                                     </td>
+                                    <td class="text-center" title="<?php echo $r['planta'] === '' ? 'Sem planta na BOM' : ($r['por_planta'] ? 'Sugestão desta planta: estoque, programação e EDI só da planta ' . h($r['planta']) . ' (sem planta entra na planta de menor código)' : 'Planta da BOM'); ?>">
+                                        <?php if ($r['planta'] !== ''): ?><strong><?php echo h($r['planta']); ?></strong><?php else: ?><span class="text-muted">—</span><?php endif; ?>
+                                    </td>
                                     <td>
                                         <strong class="component-code"><?php echo h($r['codigo_componente']); ?></strong>
-                                        <?php if ($r['planta'] !== ''): ?>
-                                            <span class="badge <?php echo $r['por_planta'] ? 'bg-primary' : 'bg-light text-secondary border'; ?> ms-1" title="<?php echo $r['por_planta'] ? 'Sugestão desta planta: estoque, programação e EDI só da planta ' . h($r['planta']) . ' (sem planta entra na planta de menor código)' : 'Planta da BOM'; ?>"><?php echo h($r['planta']); ?></span>
-                                        <?php endif; ?>
                                         <?php if (!empty($r['antigos'])): ?>
                                             <span class="badge bg-warning-subtle text-dark border d-table mt-1" title="Substitui <?php echo h(implode(', ', $r['antigos'])); ?>: o estoque e as entradas do código antigo já estão somados aqui e são consumidos primeiro">consome <?php echo h(implode(', ', $r['antigos'])); ?></span>
                                         <?php endif; ?>
