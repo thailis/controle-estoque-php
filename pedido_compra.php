@@ -499,6 +499,16 @@ if ($resProcessosProgramacao) {
                 </tr>
             </table>
             <table class="po-info">
+                <tr class="no-print">
+                    <td class="lbl">Comprador</td>
+                    <td colspan="3">
+                        <select id="comprador_selecionado" class="form-select form-select-sm" onchange="aplicarComprador()">
+                            <option value="">Selecione...</option>
+                            <option value="thailis">Thailis Domingues</option>
+                            <option value="emanoele">Emanoele Costa</option>
+                        </select>
+                    </td>
+                </tr>
                 <tr>
                     <td class="lbl">Buyer</td><td><input type="text" id="cli_buyer" placeholder="Nome do comprador" oninput="document.getElementById('assinatura_nome').value = this.value"></td>
                     <td class="lbl-2">Phone</td><td><input type="text" id="cli_phone" placeholder="+55 00 00000-0000"></td>
@@ -693,6 +703,23 @@ if ($resProcessosProgramacao) {
             document.getElementById('cli_phone').value = filial.telefone || '';
             document.getElementById('rodape_delivery1').value = filial.nome + ' - ' + filial.endereco;
             document.getElementById('rodape_delivery2').value = filial.cep;
+            // Comprador escolhido no dropdown tem prioridade sobre o responsável da filial
+            aplicarComprador();
+        }
+
+        // Compradores: preenchem Buyer, Email, Phone e o nome da assinatura
+        const compradoresMap = {
+            thailis: { nome: 'Thailis Domingues', email: 'thailisdomingues.br@yapp.com', phone: '+55 19 99946-2526' },
+            emanoele: { nome: 'Emanoele Costa', email: 'emanoelecosta.br@yapp.com', phone: '+55 11 96496-8608' },
+        };
+
+        function aplicarComprador() {
+            const c = compradoresMap[document.getElementById('comprador_selecionado').value];
+            if (!c) return;
+            document.getElementById('cli_buyer').value = c.nome;
+            document.getElementById('cli_email').value = c.email;
+            document.getElementById('cli_phone').value = c.phone;
+            document.getElementById('assinatura_nome').value = c.nome;
         }
 
         // Fornecedores indexados pelo código SAP (coluna "SAP" da planilha).
