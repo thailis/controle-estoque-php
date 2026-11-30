@@ -313,8 +313,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
             $cPn = $acharColuna(['pn', 'pn2']);
             $cPlanta = $ediTemPlanta ? $acharColuna(['planta', 'centro', 'plant']) : null;
 
-            if (($cModelo === null && $cMaterial === null) || $cQtd === null || ($cData === null && $cDataEntrega === null)) {
-                $mensagens[] = "❌ Colunas obrigatórias: modelo (ou item), quantidade (ou qtde) e data (ou data coleta / data entrega).";
+            // Campos obrigatórios da importação: data, modelo (ou material), evento e planta
+            // (planta = coluna "Planta" do arquivo OU a escolhida em "Planta do arquivo").
+            $faltandoColunas = [];
+            if ($cModelo === null && $cMaterial === null) { $faltandoColunas[] = 'modelo (ou item / material)'; }
+            if ($cQtd === null) { $faltandoColunas[] = 'quantidade (ou qtde)'; }
+            if ($cData === null && $cDataEntrega === null) { $faltandoColunas[] = 'data (ou data coleta / data entrega)'; }
+            if ($cEvento === null) { $faltandoColunas[] = 'evento'; }
+            if ($ediTemPlanta && $cPlanta === null && $plantaImportacao === '') { $faltandoColunas[] = 'planta (coluna "Planta" no arquivo ou escolha em "Planta do arquivo")'; }
+            if (!empty($faltandoColunas)) {
+                $mensagens[] = "❌ Importação bloqueada — campo(s) obrigatório(s) faltando: " . implode(', ', $faltandoColunas) . ". Nada foi alterado.";
             } else {
                 $mapaModelos = $cModelo !== null ? mapaModeloMaterialBom($conn) : [];
                 // Mesma normalização da planilha (ignora qualquer tipo de espaço)
@@ -408,8 +416,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                     $pnCsv = $valor($l, $cPn);
                     $evento = $valor($l, $cEvento);
                     $dataIso = $dataObj->format('Y-m-d');
-                    $eventoLinha = $evento !== '' ? $evento : $eventoPadrao;
+                    $eventoLinha = $evento;
                     $plantaLinha = $cPlanta !== null && $valor($l, $cPlanta) !== '' ? normalizarPlantaMrp($valor($l, $cPlanta)) : $plantaImportacao;
+                    if ($eventoLinha === '' || ($ediTemPlanta && $plantaLinha === '')) {
+                        $erros++;
+                        $mensagens[] = "⚠️ Linha $linhaNum sem " . ($eventoLinha === '' ? 'evento' : 'planta') . '.';
+                        continue;
+                    }
                     // Várias linhas do mesmo dia (horários diferentes) viram uma só, somando a quantidade
                     $chaveDia = $material . '|' . $plantaLinha . '|' . $dataIso . '|' . $eventoLinha;
                     if (isset($indiceEntrada[$chaveDia])) {
@@ -444,8 +457,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                     $mensagens[] = '⚠️ ' . count($lista) . ' modelo(s) não encontrado(s) na BOM (linhas ignoradas): ' . implode(', ', array_slice($lista, 0, 15)) . (count($lista) > 15 ? '…' : '');
                 }
 
+                // Linha com campo obrigatório faltando/inválido (data, modelo/material, evento,
+                // planta, quantidade): bloqueia a importação inteira — nada é gravado.
+                if ($erros > 0) {
+                    $linhasMsg = array_values(array_filter($mensagens, fn($m) => str_starts_with($m, '⚠️ Linha')));
+                    $outrasMsg = array_values(array_filter($mensagens, fn($m) => !str_starts_with($m, '⚠️ Linha')));
+                    $mensagens = array_merge($outrasMsg, array_slice($linhasMsg, 0, 10));
+                    if (count($linhasMsg) > 10) {
+                        $mensagens[] = '… e mais ' . (count($linhasMsg) - 10) . ' linha(s) com problema.';
+                    }
+                    $mensagens[] = "❌ Importação bloqueada: $erros linha(s) com campo obrigatório faltando ou inválido (data, modelo/material, evento ou planta). Corrija o arquivo e importe de novo — nada foi alterado.";
+                    $entradas = [];
+                    $bloqueadaPorErro = true;
+                }
                 if (empty($entradas)) {
-                    $mensagens[] = '❌ Nenhuma linha válida no arquivo — nada foi alterado.';
+                    if (empty($bloqueadaPorErro)) {
+                        $mensagens[] = '❌ Nenhuma linha válida no arquivo — nada foi alterado.';
+                    }
                 } else {
                     $materiaisArquivo = array_values(array_unique(array_column($entradas, 'material')));
                     $pendentesApagados = 0;
@@ -965,7 +993,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'inserir
     $periodoManual = $dataManualObj !== null ? calcularSemanaEAno($dataManualObj) : null;
 
     $flash = 'erro_dados';
-    if ($materialManual !== '' && $eventoManual !== '' && $quantidadeManual !== null && $periodoManual !== null) {
+    // Planta obrigatória também no lançamento manual
+    if ($materialManual !== '' && $eventoManual !== '' && $quantidadeManual !== null && $periodoManual !== null && (!$ediTemPlanta || $plantaManual !== '')) {
         $dataInicioManual = $dataManualObj->format('Y-m-d');
         if ($ediTemPlanta) {
             $stmtInsManual = mysqli_prepare($conn, "INSERT INTO edi (pn2, material, marca, projeto, modelo, evento, semana, quantidade, ano, data_fim, data_inicio, planta) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''))");
@@ -1075,6 +1104,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_ed
             exit;
         }
         $plantaEditada = mb_substr(normalizarPlantaMrp($valor), 0, 10);
+        if ($plantaEditada === '') {
+            echo json_encode(['ok' => false, 'erro' => 'A planta é obrigatória — informe 2401 (GVT) ou 2402 (GUA).']);
+            exit;
+        }
         $stmt = mysqli_prepare($conn, "UPDATE edi SET planta = NULLIF(?, '') WHERE _tidb_rowid = ?");
         mysqli_stmt_bind_param($stmt, 'si', $plantaEditada, $id);
         mysqli_stmt_execute($stmt);
@@ -1476,7 +1509,7 @@ $flash = isset($_GET['flash']) ? trim($_GET['flash']) : '';
 $flashMap = [
     'inserido'   => ['success', '✅ Evento adicionado com sucesso.'],
     'editado'    => ['success', '✅ Registro atualizado.'],
-    'erro_dados' => ['danger', '❌ Confira material, evento, semana (30-53/2026 ou 1-29/2027) e quantidade.'],
+    'erro_dados' => ['danger', '❌ Confira material, evento, planta, semana (30-53/2026 ou 1-29/2027) e quantidade.'],
     'sync_bom'   => ['success', '🔄 Tipo, Projeto e Modelo atualizados pela BOM — ' . (int) ($_GET['sync_linhas'] ?? 0) . ' linha(s) de EDI alterada(s)' . ((int) ($_GET['sync_sem_bom'] ?? 0) > 0 ? '; ' . (int) $_GET['sync_sem_bom'] . ' material(is) sem dados na BOM (mantidos como estavam).' : '.')],
     'massa_erro' => ['danger', '❌ ' . (string) ($_GET['massa_msg'] ?? 'Não foi possível executar a ação em massa.')],
     'massa_ok'   => ['success', '✅ ' . ([
@@ -1851,7 +1884,7 @@ unset($r);
                         </div>
                         <?php if ($ediTemPlanta): ?>
                         <div class="col-12 col-md-3 mb-2">
-                            <label class="form-label">Planta do arquivo</label>
+                            <label class="form-label">Planta do arquivo <span class="text-danger">*</span></label>
                             <select name="planta_importacao" class="form-select">
                                 <option value="">Sem planta / coluna "Planta" do arquivo</option>
                                 <?php foreach ($plantasEdiOpcoes as $codPlanta => $nomePlanta): ?>
@@ -1886,8 +1919,8 @@ unset($r);
                     <hr>
                     <small class="text-muted">
                         <strong>Colunas</strong> (primeira linha = cabeçalho, qualquer ordem) — dá pra subir a planilha do cliente direto:<br>
-                        <code>modelo</code> (ou <code>Item</code>), <code>quantidade</code> (ou <code>Qtde</code>), <code>data</code> (ou <code>Data Coleta</code>; se vier vazia, usa a <code>Data Entrega</code>); opcionais: <code>evento</code>, <code>Geração</code>, <code>Planta</code>.<br>
-                        Linhas do mesmo modelo no mesmo dia (horários diferentes) viram uma só, com a quantidade somada. O <strong>Material</strong> é encontrado na BOM pelo Modelo (espaços e zeros à esquerda são ignorados) — se o código não for um modelo da BOM, é aceito como código de material; Tipo, Projeto e PN também vêm da BOM. Sem a coluna <code>evento</code>, o evento vira <code>EDI dd/mm/aaaa</code> com a data da coluna Geração. Arquivo antigo com a coluna <code>material</code> continua funcionando.<br>
+                        <strong>Obrigatórias:</strong> <code>modelo</code> (ou <code>Item</code> / <code>material</code>), <code>quantidade</code> (ou <code>Qtde</code>), <code>data</code> (ou <code>Data Coleta</code>; se vier vazia, usa a <code>Data Entrega</code>), <code>evento</code> e <strong>planta</strong> (coluna <code>Planta</code> ou escolhida em "Planta do arquivo"). Se faltar alguma em qualquer linha, a importação é bloqueada inteira. Opcionais: <code>Geração</code>, <code>PN</code>.<br>
+                        Linhas do mesmo modelo no mesmo dia (horários diferentes) viram uma só, com a quantidade somada. O <strong>Material</strong> é encontrado na BOM pelo Modelo (espaços e zeros à esquerda são ignorados) — se o código não for um modelo da BOM, é aceito como código de material; Tipo, Projeto e PN também vêm da BOM. Arquivo antigo com a coluna <code>material</code> continua funcionando.<br>
                         A coluna é <code>data</code> (formato dd/mm/aaaa), não mais "semana" — o site calcula sozinho o número da semana ISO e o "ano" (rótulo de safra: semanas 30–53 = 2026; semanas 1–29 = 2027) a partir da data digitada. Separador: vírgula ou ponto e vírgula.
                     </small>
                 </div>
@@ -1986,8 +2019,8 @@ unset($r);
                     </div>
                     <?php if ($ediTemPlanta): ?>
                     <div class="col-auto">
-                        <label class="form-label small mb-1">Planta</label>
-                        <select name="planta_manual" class="form-select form-select-sm" style="width:130px">
+                        <label class="form-label small mb-1">Planta <span class="text-danger">*</span></label>
+                        <select name="planta_manual" class="form-select form-select-sm" style="width:130px" required>
                             <option value="">—</option>
                             <?php foreach ($plantasEdiOpcoes as $codPlanta => $nomePlanta): ?>
                                 <option value="<?php echo htmlspecialchars($codPlanta); ?>"><?php echo htmlspecialchars($nomePlanta); ?></option>
