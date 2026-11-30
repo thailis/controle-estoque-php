@@ -1362,7 +1362,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'acao_ma
     };
 
     // Ações em massa só mexem em itens PENDENTES (os Atendidos ficam intactos).
-    $operacoesValidas = ['excluir', 'renomear_evento', 'data', 'quantidade', 'atendido'];
+    // Ação em massa liberada: só Renomear evento
+    $operacoesValidas = ['renomear_evento'];
     if (($mProjeto === '' && $mEvento === '') || !in_array($operacao, $operacoesValidas, true)) {
         $redirecionar(['flash' => 'massa_erro', 'massa_msg' => 'Selecione um Projeto e/ou Evento no filtro e escolha a ação.']);
     }
@@ -1957,10 +1958,6 @@ unset($r);
                             <select name="operacao" id="massa-operacao" class="form-select form-select-sm" style="width:220px" required>
                                 <option value="">Escolha...</option>
                                 <option value="renomear_evento">Renomear evento</option>
-                                <option value="data">Alterar data</option>
-                                <option value="quantidade">Alterar quantidade</option>
-                                <option value="atendido">Marcar como Atendido</option>
-                                <option value="excluir">🗑️ Excluir</option>
                             </select>
                         </div>
                         <div class="col-auto" id="massa-valor-box" style="display:none">
