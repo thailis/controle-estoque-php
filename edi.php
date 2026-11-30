@@ -270,9 +270,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
         if ($mi !== '') { $modelosImportacao[$mi] = true; }
     }
     $nomeArquivo = (string) ($_FILES['arquivo_csv']['name'] ?? '');
-    // Planta do arquivo (o EDI vem separado por planta). Se a planilha tiver a
-    // coluna "Planta", ela manda; senão vale a escolhida aqui.
-    $plantaImportacao = $ediTemPlanta ? normalizarPlantaMrp((string) ($_POST['planta_importacao'] ?? '')) : '';
+    // Planta vem SEMPRE da coluna "Planta" do arquivo (não há mais seleção na tela)
+    $plantaImportacao = '';
 
     if ($_FILES['arquivo_csv']['error'] !== UPLOAD_ERR_OK) {
         $mensagens[] = "❌ Erro no upload do arquivo.";
@@ -314,13 +313,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
             $cPlanta = $ediTemPlanta ? $acharColuna(['planta', 'centro', 'plant']) : null;
 
             // Campos obrigatórios da importação: data, modelo (ou material), evento e planta
-            // (planta = coluna "Planta" do arquivo OU a escolhida em "Planta do arquivo").
+            // (planta = coluna "Planta" do arquivo, obrigatória em todas as linhas).
             $faltandoColunas = [];
             if ($cModelo === null && $cMaterial === null) { $faltandoColunas[] = 'modelo (ou item / material)'; }
             if ($cQtd === null) { $faltandoColunas[] = 'quantidade (ou qtde)'; }
             if ($cData === null && $cDataEntrega === null) { $faltandoColunas[] = 'data (ou data coleta / data entrega)'; }
             if ($cEvento === null) { $faltandoColunas[] = 'evento'; }
-            if ($ediTemPlanta && $cPlanta === null && $plantaImportacao === '') { $faltandoColunas[] = 'planta (coluna "Planta" no arquivo ou escolha em "Planta do arquivo")'; }
+            if ($ediTemPlanta && $cPlanta === null) { $faltandoColunas[] = 'planta (coluna "Planta" no arquivo)'; }
             if (!empty($faltandoColunas)) {
                 $mensagens[] = "❌ Importação bloqueada — campo(s) obrigatório(s) faltando: " . implode(', ', $faltandoColunas) . ". Nada foi alterado.";
             } else {
@@ -1877,24 +1876,12 @@ unset($r);
                         </div>
 
                         <div class="row g-2 mb-1">
-                        <div class="col-12 col-md-5 mb-2">
+                        <div class="col-12 col-md-6 mb-2">
                             <label class="form-label">Só estes modelos <small class="text-muted">(opcional — vários: separe com ;)</small></label>
                             <input type="text" name="modelos_importacao" class="form-control" placeholder="Ex.: 52183855">
                             <small class="text-muted">Preenchido, só as linhas desses modelos entram e só os pendentes deles são substituídos. O resto do EDI não muda.</small>
                         </div>
-                        <?php if ($ediTemPlanta): ?>
-                        <div class="col-12 col-md-3 mb-2">
-                            <label class="form-label">Planta do arquivo <span class="text-danger">*</span></label>
-                            <select name="planta_importacao" class="form-select">
-                                <option value="">Sem planta / coluna "Planta" do arquivo</option>
-                                <?php foreach ($plantasEdiOpcoes as $codPlanta => $nomePlanta): ?>
-                                    <option value="<?php echo htmlspecialchars($codPlanta); ?>"><?php echo htmlspecialchars($nomePlanta); ?></option>
-                                <?php endforeach; ?>
-                            </select>
-                            <small class="text-muted">Só os pendentes desta planta (e os antigos sem planta) são substituídos. Se a planilha tiver a coluna <code>Planta</code>, ela vale.</small>
-                        </div>
-                        <?php endif; ?>
-                        <div class="col-12 col-md-4 mb-2">
+                        <div class="col-12 col-md-6 mb-2">
                             <label class="form-label">Projeto <small class="text-muted">(opcional)</small></label>
                             <select name="projeto_importacao" class="form-select">
                                 <option value="">Todos os projetos do arquivo</option>
@@ -1919,7 +1906,7 @@ unset($r);
                     <hr>
                     <small class="text-muted">
                         <strong>Colunas</strong> (primeira linha = cabeçalho, qualquer ordem) — dá pra subir a planilha do cliente direto:<br>
-                        <strong>Obrigatórias:</strong> <code>modelo</code> (ou <code>Item</code> / <code>material</code>), <code>quantidade</code> (ou <code>Qtde</code>), <code>data</code> (ou <code>Data Coleta</code>; se vier vazia, usa a <code>Data Entrega</code>), <code>evento</code> e <strong>planta</strong> (coluna <code>Planta</code> ou escolhida em "Planta do arquivo"). Se faltar alguma em qualquer linha, a importação é bloqueada inteira. Opcionais: <code>Geração</code>, <code>PN</code>.<br>
+                        <strong>Obrigatórias:</strong> <code>modelo</code> (ou <code>Item</code> / <code>material</code>), <code>quantidade</code> (ou <code>Qtde</code>), <code>data</code> (ou <code>Data Coleta</code>; se vier vazia, usa a <code>Data Entrega</code>), <code>evento</code> e <code>Planta</code> (2401 ou 2402, em todas as linhas). Se faltar alguma em qualquer linha, a importação é bloqueada inteira. Opcionais: <code>Geração</code>, <code>PN</code>.<br>
                         Linhas do mesmo modelo no mesmo dia (horários diferentes) viram uma só, com a quantidade somada. O <strong>Material</strong> é encontrado na BOM pelo Modelo (espaços e zeros à esquerda são ignorados) — se o código não for um modelo da BOM, é aceito como código de material; Tipo, Projeto e PN também vêm da BOM. Arquivo antigo com a coluna <code>material</code> continua funcionando.<br>
                         A coluna é <code>data</code> (formato dd/mm/aaaa), não mais "semana" — o site calcula sozinho o número da semana ISO e o "ano" (rótulo de safra: semanas 30–53 = 2026; semanas 1–29 = 2027) a partir da data digitada. Separador: vírgula ou ponto e vírgula.
                     </small>
