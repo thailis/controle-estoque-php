@@ -57,6 +57,9 @@ if ($disponivel) {
 
 function rotuloVersao(array $v, string $momento): string
 {
+    if ($momento === 'planilha') {
+        return 'Planilha de ' . horaBr($v['criado_em'], 'd/m/Y H:i') . ' (sem os ajustes feitos depois)';
+    }
     $data = horaBr($v['criado_em'], 'd/m/Y H:i');
     return $momento === 'antes' ? "Antes de $data (com ajustes)" : $data;
 }
@@ -83,9 +86,10 @@ if ($disponivel && $projetoFiltro !== '') {
     ));
     mysqli_stmt_close($stmtRel);
 }
-// "com (nova)": sempre a última importação (do projeto, se filtrado)
+// "com (atual)": o EDI como está AGORA (última planilha + ajustes manuais
+// feitos depois dela), datado pelo último lançamento.
 $ultimo = $versoesRel[0] ?? null;
-$selB = $ultimo ? [$ultimo, 'depois'] : null;
+$selB = $ultimo ? [0, 'agora'] : null;
 // "Comparar (anterior)": as importações anteriores, só pela data; padrão = a anterior
 // mais recente. Se só existe uma importação, compara com o EDI de antes dela.
 // Uma versão por dia (a última importação do dia, horário de Brasília); o dia
@@ -99,17 +103,43 @@ foreach (array_slice($versoesRel, 1) as $vidA) {
     $opcoesA[] = [$vidA, 'depois'];
 }
 if (empty($opcoesA) && $ultimo) { $opcoesA[] = [$ultimo, 'antes']; }
+// A própria última planilha (como chegou): comparando com o atual, mostra só
+// os ajustes manuais feitos depois da importação.
+if ($ultimo) { $opcoesA[] = [$ultimo, 'planilha']; }
 $selA = $opcoesA[0] ?? null;
-if (preg_match('/^(\d+):(antes|depois)$/', (string) ($_GET['a'] ?? ''), $mA) && in_array([(int) $mA[1], $mA[2]], $opcoesA, true)) {
+if (preg_match('/^(\d+):(antes|depois|planilha)$/', (string) ($_GET['a'] ?? ''), $mA) && in_array([(int) $mA[1], $mA[2]], $opcoesA, true)) {
     $selA = [(int) $mA[1], $mA[2]];
 }
 $soAlteracoes = !isset($_GET['filtrar']) || isset($_GET['so_alteracoes']); // padrão: só o que mudou
 
 $mapaMat = $disponivel ? mapaMaterialModeloBom($conn) : [];
 
+// 'planilha' = a foto 'depois' da importação (o nome só muda o rótulo)
+function momentoSnapshot(string $mom): string
+{
+    return $mom === 'planilha' ? 'depois' : $mom;
+}
+
 function agregadoVersao(mysqli $conn, array $sel): array
 {
     [$vid, $mom] = $sel;
+    if ($mom === 'agora') {
+        // EDI ao vivo (com os ajustes manuais de hoje)
+        $res = mysqli_query($conn, "
+            SELECT TRIM(material) AS material, DATE_FORMAT(data_inicio, '%Y-%m') AS mes,
+                   SUM(CAST(quantidade AS DECIMAL(18,4))) AS q, MAX(projeto) AS projeto, MAX(modelo) AS modelo
+            FROM edi WHERE data_inicio IS NOT NULL AND material IS NOT NULL AND TRIM(material) <> ''
+            GROUP BY TRIM(material), DATE_FORMAT(data_inicio, '%Y-%m')
+        ");
+        $dados = [];
+        $info = [];
+        while ($res && ($l = mysqli_fetch_assoc($res))) {
+            $dados[$l['material']][$l['mes']] = (float) $l['q'];
+            $info[$l['material']] = ['projeto' => $l['projeto'], 'modelo' => $l['modelo']];
+        }
+        return [$dados, $info];
+    }
+    $mom = momentoSnapshot($mom);
     $stmt = mysqli_prepare($conn, "
         SELECT material, DATE_FORMAT(data, '%Y-%m') AS mes, SUM(quantidade) AS q, MAX(projeto) AS projeto, MAX(modelo) AS modelo
         FROM edi_snapshot WHERE versao_id = ? AND momento = ? AND data IS NOT NULL
@@ -128,6 +158,7 @@ function agregadoVersao(mysqli $conn, array $sel): array
 }
 
 $linhas = [];
+$materiaisFiltrados = [];
 $resumo = ['subiu' => 0, 'caiu' => 0, 'igual' => 0, 'novo' => 0, 'delta' => 0.0];
 $projetos = [];
 if ($disponivel && $selA && $selB) {
@@ -135,11 +166,30 @@ if ($disponivel && $selA && $selB) {
     [$aggB, $infoB] = agregadoVersao($conn, $selB);
     $termos = array_values(array_filter(array_map('trim', preg_split('/[;,\n]+/', $busca)), fn($t) => $t !== ''));
 
+    // Atual (ao vivo): entram os materiais que estavam na versão anterior e os que
+    // tiveram ajuste manual depois dela — o resto do EDI não é desta comparação.
+    $materiaisAjustados = [];
+    $criadoA = $versoes[$selA[0]]['criado_em'] ?? null;
+    if ($criadoA !== null) {
+        $stmtAj = mysqli_prepare($conn, "SELECT DISTINCT TRIM(material) AS material FROM edi_ajustes WHERE criado_em >= ?");
+        mysqli_stmt_bind_param($stmtAj, 's', $criadoA);
+        mysqli_stmt_execute($stmtAj);
+        foreach (mysqli_fetch_all(mysqli_stmt_get_result($stmtAj), MYSQLI_ASSOC) as $la) {
+            $materiaisAjustados[$la['material']] = true;
+        }
+        mysqli_stmt_close($stmtAj);
+    }
+    $aggB = array_filter($aggB, fn($mat) => isset($aggA[$mat]) || isset($materiaisAjustados[$mat]), ARRAY_FILTER_USE_KEY);
+    // Material que sumiu do EDI atual (todas as linhas excluídas) aparece zerado
+    foreach (array_keys($aggA) as $matA) {
+        if (!isset($aggB[$matA])) { $aggB[$matA] = []; }
+    }
+
     // Materiais da versão B (os que vieram naquela planilha). Os que só existem
     // em A não foram mexidos em B — ficam de fora pra não parecer que zeraram.
     foreach ($aggB as $material => $mesesB) {
         $modelo = $mapaMat[$material]['modelo'] ?? ($infoB[$material]['modelo'] ?? '');
-        $projeto = $infoB[$material]['projeto'] ?? ($mapaMat[$material]['projeto'] ?? '');
+        $projeto = ($mapaMat[$material]['projeto'] ?? '') !== '' ? $mapaMat[$material]['projeto'] : ($infoB[$material]['projeto'] ?? ($infoA[$material]['projeto'] ?? ''));
         if ($projeto !== '') { $projetos[$projeto] = true; }
         if ($projetoFiltro !== '' && $projeto !== $projetoFiltro) { continue; }
         if (!empty($termos)) {
@@ -152,6 +202,7 @@ if ($disponivel && $selA && $selB) {
             }
             if (!$achou) { continue; }
         }
+        $materiaisFiltrados[] = $material;
         $novo = !isset($aggA[$material]);
         $meses = array_unique(array_merge(array_keys($mesesB), array_keys($aggA[$material] ?? [])));
         sort($meses);
@@ -181,8 +232,29 @@ if ($disponivel) {
     ksort($projetos);
 }
 
+// Último lançamento = a última planilha ou o último ajuste manual (o mais recente)
+$ultimoLancamento = null;
+$ultimoLancamentoTipo = 'planilha';
+if ($ultimo) {
+    $ultimoLancamento = $versoes[$ultimo]['criado_em'];
+    $materiaisComparados = $materiaisFiltrados;
+    if (!empty($materiaisComparados)) {
+        foreach (array_chunk($materiaisComparados, 400) as $blocoUl) {
+            $phUl = implode(',', array_fill(0, count($blocoUl), '?'));
+            $stmtUl = mysqli_prepare($conn, "SELECT MAX(criado_em) AS ult FROM edi_ajustes WHERE TRIM(material) IN ($phUl)");
+            mysqli_stmt_bind_param($stmtUl, str_repeat('s', count($blocoUl)), ...$blocoUl);
+            mysqli_stmt_execute($stmtUl);
+            $ultAj = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtUl))['ult'] ?? null;
+            mysqli_stmt_close($stmtUl);
+            if ($ultAj !== null && $ultAj > $ultimoLancamento) {
+                $ultimoLancamento = $ultAj;
+                $ultimoLancamentoTipo = 'ajuste manual';
+            }
+        }
+    }
+}
 $rotA = $selA ? rotuloVersao($versoes[$selA[0]], $selA[1]) : '';
-$rotB = $selB ? rotuloVersao($versoes[$selB[0]], $selB[1]) : '';
+$rotB = $selB ? 'Atual — ' . horaBr($ultimoLancamento, 'd/m/Y H:i') . ' (último lançamento: ' . $ultimoLancamentoTipo . ')' : '';
 
 // Data em que aquela situação do EDI foi incluída, por material:
 //  - versão "depois" (planilha importada) = dia da importação;
@@ -351,15 +423,34 @@ if ($disponivel && $graficoMaterial !== '') {
     ksort($porVersao);
     $mesesG = array_keys($mesesG);
     sort($mesesG);
+    // Atual (ao vivo, com os ajustes manuais) como última linha, em destaque
+    $stmtVivo = mysqli_prepare($conn, "
+        SELECT DATE_FORMAT(data_inicio, '%Y-%m') AS mes, SUM(CAST(quantidade AS DECIMAL(18,4))) AS q
+        FROM edi WHERE TRIM(material) = ? AND data_inicio IS NOT NULL
+        GROUP BY DATE_FORMAT(data_inicio, '%Y-%m')
+    ");
+    mysqli_stmt_bind_param($stmtVivo, 's', $graficoMaterial);
+    mysqli_stmt_execute($stmtVivo);
+    $vivo = [];
+    foreach (mysqli_fetch_all(mysqli_stmt_get_result($stmtVivo), MYSQLI_ASSOC) as $lv) {
+        $vivo[$lv['mes']] = (float) $lv['q'];
+        if (!in_array($lv['mes'], $mesesG, true)) { $mesesG[] = $lv['mes']; }
+    }
+    mysqli_stmt_close($stmtVivo);
+    sort($mesesG);
     $series = [];
-    $ids = array_keys($porVersao);
     foreach ($porVersao as $vid => $meses) {
         $series[] = [
             'label' => rotuloCurto($versoes[$vid] ?? ['geracao' => null, 'criado_em' => null], 'depois'),
             'data' => array_map(fn($m) => $meses[$m] ?? 0, $mesesG),
-            'ultima' => $vid === end($ids),
+            'ultima' => false,
         ];
     }
+    $series[] = [
+        'label' => 'Atual ' . horaBr($ultimoLancamento, 'd/m H:i'),
+        'data' => array_map(fn($m) => $vivo[$m] ?? 0, $mesesG),
+        'ultima' => true,
+    ];
     // Barras: Δ entre as duas versões comparadas, por mês
     $deltaMes = [];
     foreach ($linhas as $l) {
@@ -381,12 +472,22 @@ $detMes = trim((string) ($_GET['det_mes'] ?? ''));
 if ($disponivel && $selA && $selB && $detMaterial !== '' && preg_match('/^\d{4}-\d{2}$/', $detMes)) {
     $porDia = function (array $sel) use ($conn, $detMaterial, $detMes): array {
         [$vid, $mom] = $sel;
-        $stmt = mysqli_prepare($conn, "
-            SELECT data, SUM(quantidade) AS q, MAX(atendido) AS atendido FROM edi_snapshot
-            WHERE versao_id = ? AND momento = ? AND material = ? AND DATE_FORMAT(data, '%Y-%m') = ?
-            GROUP BY data
-        ");
-        mysqli_stmt_bind_param($stmt, 'isss', $vid, $mom, $detMaterial, $detMes);
+        if ($mom === 'agora') {
+            $stmt = mysqli_prepare($conn, "
+                SELECT data_inicio AS data, SUM(CAST(quantidade AS DECIMAL(18,4))) AS q, MAX(COALESCE(atendido, 0)) AS atendido FROM edi
+                WHERE TRIM(material) = ? AND DATE_FORMAT(data_inicio, '%Y-%m') = ?
+                GROUP BY data_inicio
+            ");
+            mysqli_stmt_bind_param($stmt, 'ss', $detMaterial, $detMes);
+        } else {
+            $mom = momentoSnapshot($mom);
+            $stmt = mysqli_prepare($conn, "
+                SELECT data, SUM(quantidade) AS q, MAX(atendido) AS atendido FROM edi_snapshot
+                WHERE versao_id = ? AND momento = ? AND material = ? AND DATE_FORMAT(data, '%Y-%m') = ?
+                GROUP BY data
+            ");
+            mysqli_stmt_bind_param($stmt, 'isss', $vid, $mom, $detMaterial, $detMes);
+        }
         mysqli_stmt_execute($stmt);
         $r = [];
         foreach (mysqli_fetch_all(mysqli_stmt_get_result($stmt), MYSQLI_ASSOC) as $l) {
@@ -514,7 +615,7 @@ $valorQtd = function ($v) {
             <div class="col-12 col-md-3">
                 <label class="form-label small mb-1">com (atual)</label>
                 <select class="form-select form-select-sm" disabled>
-                    <option><?php echo $selB ? hh(rotuloVersao($versoes[$selB[0]], 'depois')) . ' (última importação' . ($projetoFiltro !== '' ? ' de ' . hh($projetoFiltro) : '') . ')' : '—'; ?></option>
+                    <option><?php echo $selB ? hh($rotB) : '—'; ?></option>
                 </select>
             </div>
             <div class="col-12 col-md-2">
@@ -569,7 +670,7 @@ $valorQtd = function ($v) {
         </div>
         <div class="row g-3">
             <div class="col-12 col-lg-8 col-grafico"><div class="caixa-grafico" style="height:300px"><canvas id="grafico-linhas"></canvas></div>
-                <small class="text-muted">Uma linha por dia com planilha importada (a última do dia, últimos 8 dias) — a mais recente em destaque.</small></div>
+                <small class="text-muted">Uma linha por dia com planilha importada (a última do dia, últimos 8 dias) e o EDI atual (com os ajustes manuais) em destaque.</small></div>
             <div class="col-12 col-lg-4 col-grafico"><div class="caixa-grafico" style="height:300px"><canvas id="grafico-delta"></canvas></div>
                 <small class="text-muted">Δ por mês entre as duas versões comparadas.</small></div>
         </div>
