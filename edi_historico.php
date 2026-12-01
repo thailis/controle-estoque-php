@@ -57,9 +57,6 @@ if ($disponivel) {
 
 function rotuloVersao(array $v, string $momento): string
 {
-    if ($momento === 'planilha') {
-        return 'Planilha de ' . horaBr($v['criado_em'], 'd/m/Y H:i') . ' (sem os ajustes feitos depois)';
-    }
     $data = horaBr($v['criado_em'], 'd/m/Y H:i');
     return $momento === 'antes' ? "Antes de $data (com ajustes)" : $data;
 }
@@ -103,10 +100,11 @@ foreach (array_slice($versoesRel, 1) as $vidA) {
     $opcoesA[] = [$vidA, 'depois'];
 }
 if (empty($opcoesA) && $ultimo) { $opcoesA[] = [$ultimo, 'antes']; }
-// A própria última planilha (como chegou): comparando com o atual, mostra só
-// os ajustes manuais feitos depois da importação.
-if ($ultimo) { $opcoesA[] = [$ultimo, 'planilha']; }
-$selA = $opcoesA[0] ?? null;
+$selA = $opcoesA[0] ?? null; // padrão continua sendo a importação do dia anterior
+// A última planilha (como chegou) também pode ser escolhida — comparando com o
+// atual, mostra só os ajustes manuais feitos depois dela. Na lista fica por data
+// (mais recente primeiro), igual às outras.
+if ($ultimo) { array_unshift($opcoesA, [$ultimo, 'planilha']); }
 if (preg_match('/^(\d+):(antes|depois|planilha)$/', (string) ($_GET['a'] ?? ''), $mA) && in_array([(int) $mA[1], $mA[2]], $opcoesA, true)) {
     $selA = [(int) $mA[1], $mA[2]];
 }
