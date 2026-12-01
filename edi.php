@@ -258,7 +258,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
     //    é pulada (já foi consumida — não lança a demanda de novo).
     //  - Histórico: guarda uma "foto" desses materiais ANTES (com os ajustes
     //    manuais) e DEPOIS da importação, pra janela Histórico EDI comparar.
-    $substituirPendentes = isset($_POST['substituir_pendentes']);
+    // Sempre substitui os pendentes dos materiais/plantas do arquivo (sem opção na tela)
+    $substituirPendentes = true;
     // Campos "Só estes modelos" e "Projeto" removidos da tela: entra o arquivo
     // inteiro e só os pendentes dos materiais/plantas do arquivo são substituídos.
     $projetoImportacao = '';
@@ -1903,13 +1904,7 @@ unset($r);
                             <input type="file" name="arquivo_csv" accept=".csv,.xlsx" class="form-control" required>
                         </div>
 
-                        <div class="form-check">
-                            <input class="form-check-input" type="checkbox" name="substituir_pendentes" id="substituir_pendentes" checked>
-                            <label class="form-check-label" for="substituir_pendentes">
-                                <strong>Substituir pendentes</strong> dos modelos que vieram no arquivo (Atendidos ficam intactos)
-                            </label>
-                        </div>
-                        <p class="small text-muted mb-1">Desmarcado = só adiciona as linhas do arquivo. Toda importação guarda uma versão no <a href="edi_historico.php">📈 Histórico EDI</a>.</p>
+                        <p class="small text-muted mb-1">A importação <strong>substitui os pendentes</strong> dos materiais e plantas que vieram no arquivo (Atendidos ficam intactos; linha na mesma data de um Atendido é pulada). Toda importação guarda uma versão no <a href="edi_historico.php">📈 Histórico EDI</a>.</p>
 
                         <button type="submit" class="btn btn-primary mt-2">Importar</button>
                     </form>
