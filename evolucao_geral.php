@@ -94,9 +94,39 @@ function urlComGeral(array $alteracoes = []): string
     return '?' . http_build_query($parametros);
 }
 
+// Caixa de filtro com caixinhas de marcar (vários valores), busca, Marcar todos e Limpar
+function renderMultiFiltro(string $nome, string $rotulo, array $opcoes, array $selecionados): string
+{
+    $html = '<div class="multi-filtro" data-rotulo="' . h($rotulo) . '">'
+        . '<button type="button" class="form-select form-select-sm text-start multi-botao" title="' . h($rotulo) . '">' . h($rotulo) . ': todos</button>'
+        . '<div class="multi-painel" hidden>'
+        . '<input type="search" class="form-control form-control-sm multi-busca" placeholder="Buscar ' . h(mb_strtolower($rotulo)) . '...">'
+        . '<div class="d-flex gap-3 my-1 px-1"><button type="button" class="btn btn-link btn-sm p-0 multi-todos">Marcar todos</button>'
+        . '<button type="button" class="btn btn-link btn-sm p-0 multi-limpar">Limpar</button></div>'
+        . '<div class="multi-lista">';
+    foreach ($opcoes as $opcao) {
+        $marcado = in_array((string) $opcao, $selecionados, true) ? ' checked' : '';
+        $html .= '<label class="multi-item"><input type="checkbox" name="' . h($nome) . '[]" value="' . h($opcao) . '"' . $marcado . '> <span>' . h($opcao) . '</span></label>';
+    }
+    // Selecionado que não existe mais na BOM: continua marcado pra não sumir do filtro
+    foreach (array_diff($selecionados, array_map('strval', $opcoes)) as $extra) {
+        $html .= '<label class="multi-item"><input type="checkbox" name="' . h($nome) . '[]" value="' . h($extra) . '" checked> <span>' . h($extra) . '</span></label>';
+    }
+    return $html . '</div></div></div>';
+}
+
 $busca = trim($_GET['busca'] ?? '');
-$fornecedor = trim($_GET['fornecedor'] ?? '');
-$projeto = trim($_GET['projeto'] ?? '');
+// Fornecedor e Projeto aceitam VÁRIOS valores (caixinhas de marcar).
+// Link antigo com um valor só (?projeto=X) continua funcionando.
+function listaFiltroGet(string $chave): array
+{
+    $bruto = $_GET[$chave] ?? [];
+    $lista = is_array($bruto) ? $bruto : [$bruto];
+    $lista = array_map(fn($v) => trim((string) $v), $lista);
+    return array_values(array_unique(array_filter($lista, fn($v) => $v !== '')));
+}
+$fornecedoresSel = listaFiltroGet('fornecedor');
+$projetosSel = listaFiltroGet('projeto');
 
 // Padrão: 50 componentes por página
 $porPagina = (int) ($_GET['por_pagina'] ?? 50);
@@ -142,15 +172,15 @@ try {
         }
         $condicoes[] = '(' . implode(' OR ', $partesBusca) . ')';
     }
-    if ($fornecedor !== '') {
-        $condicoes[] = 'TRIM(b.fornecedor) = ?';
-        $parametros[] = $fornecedor;
-        $tipos .= 's';
+    if ($fornecedoresSel) {
+        $condicoes[] = 'TRIM(b.fornecedor) IN (' . implode(',', array_fill(0, count($fornecedoresSel), '?')) . ')';
+        array_push($parametros, ...$fornecedoresSel);
+        $tipos .= str_repeat('s', count($fornecedoresSel));
     }
-    if ($projeto !== '') {
-        $condicoes[] = 'TRIM(b.projeto) = ?';
-        $parametros[] = $projeto;
-        $tipos .= 's';
+    if ($projetosSel) {
+        $condicoes[] = 'TRIM(b.projeto) IN (' . implode(',', array_fill(0, count($projetosSel), '?')) . ')';
+        array_push($parametros, ...$projetosSel);
+        $tipos .= str_repeat('s', count($projetosSel));
     }
 
     $sqlBase = "SELECT
@@ -728,6 +758,14 @@ try {
         .filtros-compactos { background: #fff; border: 1px solid #dce4ec; border-radius: 12px; padding: 8px 12px; }
         .barra-projecao { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; }
         .table-card .pagination-bar { padding: 6px 12px; }
+        .multi-filtro { position: relative; }
+        .multi-filtro .multi-botao { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .multi-painel { position: absolute; z-index: 50; top: calc(100% + 2px); left: 0; right: 0; min-width: 260px;
+            background: #fff; border: 1px solid #cfd9e3; border-radius: 8px; box-shadow: 0 8px 24px rgba(20,44,68,.15); padding: 6px; }
+        .multi-lista { max-height: 320px; overflow-y: auto; }
+        .multi-item { display: flex; align-items: center; gap: 6px; padding: 3px 6px; border-radius: 4px; cursor: pointer; font-size: .82rem; margin: 0; }
+        .multi-item:hover { background: #f3f7ff; }
+        .multi-item input { margin: 0; }
         .filtros-compactos .form-control, .filtros-compactos .form-select,
         .barra-projecao .form-select { min-height: 31px; }
         .barra-projecao .info { font-size: .82rem; color: #536578; }
@@ -767,20 +805,10 @@ try {
                 <input class="form-control form-control-sm" id="busca" name="busca" value="<?php echo h($busca); ?>" placeholder="Componente, material ou descrição (vários: 12057429;12010498)" title="Componente, material ou descrição — vários separados por ;">
             </div>
             <div class="col-6 col-lg-3">
-                <select class="form-select form-select-sm" id="fornecedor" name="fornecedor" title="Fornecedor">
-                    <option value="">Fornecedor: todos</option>
-                    <?php foreach ($fornecedores as $opcao): ?>
-                        <option value="<?php echo h($opcao); ?>" <?php echo $fornecedor === $opcao ? 'selected' : ''; ?>><?php echo h($opcao); ?></option>
-                    <?php endforeach; ?>
-                </select>
+                <?php echo renderMultiFiltro('fornecedor', 'Fornecedor', $fornecedores, $fornecedoresSel); ?>
             </div>
             <div class="col-6 col-lg-3">
-                <select class="form-select form-select-sm" id="projeto" name="projeto" title="Projeto">
-                    <option value="">Projeto: todos</option>
-                    <?php foreach ($projetos as $opcao): ?>
-                        <option value="<?php echo h($opcao); ?>" <?php echo $projeto === $opcao ? 'selected' : ''; ?>><?php echo h($opcao); ?></option>
-                    <?php endforeach; ?>
-                </select>
+                <?php echo renderMultiFiltro('projeto', 'Projeto', $projetos, $projetosSel); ?>
             </div>
             <div class="col-12 col-lg-2 d-flex gap-2">
                 <button class="btn btn-primary btn-sm flex-grow-1" type="submit">Aplicar</button>
@@ -796,7 +824,9 @@ try {
                 <form method="GET" class="d-flex align-items-center gap-2">
                     <?php foreach ($_GET as $chave => $valor): ?>
                         <?php if (!in_array($chave, ['por_pagina', 'pagina', 'exportar'], true)): ?>
-                            <input type="hidden" name="<?php echo h($chave); ?>" value="<?php echo h($valor); ?>">
+                            <?php foreach ((is_array($valor) ? $valor : [$valor]) as $valorItem): ?>
+                                <input type="hidden" name="<?php echo h($chave) . (is_array($valor) ? '[]' : ''); ?>" value="<?php echo h(is_array($valorItem) ? '' : $valorItem); ?>">
+                            <?php endforeach; ?>
                         <?php endif; ?>
                     <?php endforeach; ?>
                     <a class="btn btn-outline-success btn-sm text-nowrap" href="<?php echo h(urlComGeral(['exportar' => 'xlsx', 'pagina' => null])); ?>">📊 Exportar Excel</a>
@@ -958,6 +988,54 @@ try {
                     salvar();
                 });
             });
+        })();
+    </script>
+    <script>
+        // Filtros Fornecedor/Projeto com caixinhas: abre/fecha, busca, Marcar todos
+        // (só os visíveis na busca), Limpar, e o resumo no botão.
+        (function () {
+            const filtros = document.querySelectorAll('.multi-filtro');
+            const fecharTodos = (exceto) => filtros.forEach((f) => { if (f !== exceto) f.querySelector('.multi-painel').hidden = true; });
+            filtros.forEach(function (f) {
+                const rotulo = f.dataset.rotulo;
+                const botao = f.querySelector('.multi-botao');
+                const painel = f.querySelector('.multi-painel');
+                const busca = f.querySelector('.multi-busca');
+                const itens = Array.from(f.querySelectorAll('.multi-item'));
+                const resumo = function () {
+                    const marcados = itens.filter((i) => i.querySelector('input').checked).map((i) => i.textContent.trim());
+                    let texto = rotulo + ': todos';
+                    if (marcados.length === 1 || marcados.length === 2) texto = marcados.join(', ');
+                    else if (marcados.length > 2) texto = rotulo + ': ' + marcados.length + ' selecionados';
+                    botao.textContent = texto;
+                    botao.title = marcados.length ? marcados.join(', ') : rotulo + ': todos';
+                };
+                botao.addEventListener('click', function (e) {
+                    e.stopPropagation();
+                    fecharTodos(f);
+                    painel.hidden = !painel.hidden;
+                    if (!painel.hidden) busca.focus();
+                });
+                painel.addEventListener('click', (e) => e.stopPropagation());
+                busca.addEventListener('input', function () {
+                    const termo = busca.value.trim().toLowerCase();
+                    itens.forEach((i) => { i.style.display = i.textContent.toLowerCase().includes(termo) ? '' : 'none'; });
+                });
+                // Enter na busca não envia o formulário
+                busca.addEventListener('keydown', (e) => { if (e.key === 'Enter') e.preventDefault(); });
+                f.querySelector('.multi-todos').addEventListener('click', function () {
+                    itens.forEach((i) => { if (i.style.display !== 'none') i.querySelector('input').checked = true; });
+                    resumo();
+                });
+                f.querySelector('.multi-limpar').addEventListener('click', function () {
+                    itens.forEach((i) => { i.querySelector('input').checked = false; });
+                    resumo();
+                });
+                itens.forEach((i) => i.querySelector('input').addEventListener('change', resumo));
+                resumo();
+            });
+            document.addEventListener('click', () => fecharTodos(null));
+            document.addEventListener('keydown', (e) => { if (e.key === 'Escape') fecharTodos(null); });
         })();
     </script>
 </body>
