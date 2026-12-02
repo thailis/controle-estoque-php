@@ -596,7 +596,7 @@ if ($temTabelaSimulacao && $usuarioIdSim > 0) {
 $queryAtualSim = http_build_query(array_diff_key($_GET, array_flip(['sim', 'sim_n', 'sim_dup', 'sim_sp', 'exportar'])));
 $avisoSim = null;
 switch ($_GET['sim'] ?? '') {
-    case 'simulado': $avisoSim = ['success', '🟢 ' . (int) ($_GET['sim_n'] ?? 0) . ' sugestão(ões) simulada(s) — veja em verde na <a class="alert-link" href="evolucao_geral.php">Evolução geral</a>. Não entram na Programação.']; break;
+    case 'simulado': $avisoSim = ['success', '🟢 ' . (int) ($_GET['sim_n'] ?? 0) . ' sugestão(ões) simulada(s) — veja em verde na <a class="alert-link" href="evolucao_geral.php?simulados=1">Evolução geral</a> (já filtrada só nos simulados). Não entram na Programação.']; break;
     case 'limpa': $avisoSim = ['secondary', 'Simulação limpa (' . (int) ($_GET['sim_n'] ?? 0) . ' linha(s) removida(s)).']; break;
     case 'confirmado':
         $txtConf = '✅ ' . (int) ($_GET['sim_n'] ?? 0) . ' linha(s) criada(s) na <a class="alert-link" href="programacao.php">Programação</a>.';
@@ -746,6 +746,7 @@ switch ($_GET['sim'] ?? '') {
                     <button type="submit" name="acao" value="simular" class="btn btn-success btn-sm js-precisa-sel" disabled title="Mostra as linhas marcadas em verde na Evolução geral (só pra você). Não entra na Programação.">🟢 Simular</button>
                     <button type="submit" name="acao" value="confirmar" class="btn btn-primary btn-sm js-precisa-sel" disabled title="Cria as linhas marcadas na Programação (componente, data de entrega, quantidade e planta)">✅ Confirmar na Programação</button>
                     <?php if ($totalSimuladas > 0): ?>
+                        <a class="btn btn-outline-success btn-sm" href="evolucao_geral.php?simulados=1" title="Abre a Evolução geral só com os componentes simulados">🟢 Ver simulados</a>
                         <button type="submit" name="acao" value="limpar_simulacao" class="btn btn-outline-secondary btn-sm" formnovalidate title="Apaga a sua simulação">Limpar simulação (<?php echo (int) $totalSimuladas; ?>)</button>
                     <?php endif; ?>
                     <a class="btn btn-outline-primary btn-sm" href="<?php echo h(urlComPlanejamento(['exportar' => 'csv'])); ?>">Exportar CSV</a>

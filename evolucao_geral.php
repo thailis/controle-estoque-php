@@ -127,6 +127,9 @@ function listaFiltroGet(string $chave): array
 }
 $fornecedoresSel = listaFiltroGet('fornecedor');
 $projetosSel = listaFiltroGet('projeto');
+// ?simulados=1 → mostra só os componentes que estão na simulação do usuário logado
+// (link "Evolução geral" do Planejamento de Compras depois de Simular)
+$soSimulados = ($_GET['simulados'] ?? '') === '1';
 
 // Padrão: 50 componentes por página
 $porPagina = (int) ($_GET['por_pagina'] ?? 50);
@@ -181,6 +184,26 @@ try {
         $condicoes[] = 'TRIM(b.projeto) IN (' . implode(',', array_fill(0, count($projetosSel), '?')) . ')';
         array_push($parametros, ...$projetosSel);
         $tipos .= str_repeat('s', count($projetosSel));
+    }
+    if ($soSimulados) {
+        $codigosSimulados = [];
+        $usuarioIdFiltroSim = (int) ($_SESSION['usuario_id'] ?? 0);
+        if ($usuarioIdFiltroSim > 0 && tabelaTemColunaMrp($conn, 'programacao_simulada', 'usuario_id')) {
+            $stmtCodSim = mysqli_prepare($conn, "SELECT DISTINCT TRIM(codigo_componente) AS c FROM programacao_simulada WHERE usuario_id = ?");
+            mysqli_stmt_bind_param($stmtCodSim, 'i', $usuarioIdFiltroSim);
+            mysqli_stmt_execute($stmtCodSim);
+            foreach (mysqli_fetch_all(mysqli_stmt_get_result($stmtCodSim), MYSQLI_ASSOC) as $lc) {
+                $codigosSimulados[] = (string) $lc['c'];
+            }
+            mysqli_stmt_close($stmtCodSim);
+        }
+        if ($codigosSimulados) {
+            $condicoes[] = 'TRIM(b.codigo_componente) IN (' . implode(',', array_fill(0, count($codigosSimulados), '?')) . ')';
+            array_push($parametros, ...$codigosSimulados);
+            $tipos .= str_repeat('s', count($codigosSimulados));
+        } else {
+            $condicoes[] = '1 = 0'; // nenhuma simulação: lista vazia
+        }
     }
 
     $sqlBase = "SELECT
@@ -847,6 +870,7 @@ try {
 
         <form method="GET" class="filtros-compactos row g-2 align-items-center mb-2">
             <input type="hidden" name="por_pagina" value="<?php echo (int) $porPagina; ?>">
+            <?php if ($soSimulados): ?><input type="hidden" name="simulados" value="1"><?php endif; ?>
             <div class="col-12 col-lg-4">
                 <input class="form-control form-control-sm" id="busca" name="busca" value="<?php echo h($busca); ?>" placeholder="Componente, material ou descrição (vários: 12057429;12010498)" title="Componente, material ou descrição — vários separados por ;">
             </div>
@@ -862,6 +886,12 @@ try {
             </div>
         </form>
 
+        <?php if ($soSimulados): ?>
+            <div class="alert alert-success py-2 mb-2 d-flex flex-wrap align-items-center gap-2" role="status">
+                🟢 Mostrando <strong>só os componentes da sua simulação</strong>.
+                <a class="btn btn-outline-success btn-sm" href="<?php echo h(urlComGeral(['simulados' => null, 'pagina' => null])); ?>">Ver todos os componentes</a>
+            </div>
+        <?php endif; ?>
         <section class="table-card">
             <div class="barra-projecao">
                 <div class="info">
