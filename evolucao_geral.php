@@ -228,6 +228,23 @@ try {
     $programacaoPorComponente = [];
     $demandaPorComponente = [];
     $demandaEdiBrutaPorDia = [];
+    // Simulação do Planejamento de Compras (só do usuário logado): entra no saldo e
+    // aparece em VERDE — não está na Programação.
+    $simuladaPorComponente = [];
+    $usuarioIdSim = (int) ($_SESSION['usuario_id'] ?? 0);
+    $temSimulacao = $usuarioIdSim > 0 && tabelaTemColunaMrp($conn, 'programacao_simulada', 'usuario_id');
+    $totalSimuladas = 0;
+    if ($temSimulacao) {
+        try {
+            $stmtSimTotal = mysqli_prepare($conn, "SELECT COUNT(*) AS n FROM programacao_simulada WHERE usuario_id = ?");
+            mysqli_stmt_bind_param($stmtSimTotal, 'i', $usuarioIdSim);
+            mysqli_stmt_execute($stmtSimTotal);
+            $totalSimuladas = (int) (mysqli_fetch_assoc(mysqli_stmt_get_result($stmtSimTotal))['n'] ?? 0);
+            mysqli_stmt_close($stmtSimTotal);
+        } catch (Throwable $e) {
+            $temSimulacao = false;
+        }
+    }
 
     if (!empty($codigosCalculo)) {
         $placeholders = implode(',', array_fill(0, count($codigosCalculo), '?'));
@@ -249,6 +266,22 @@ try {
             $programacaoPorComponente[$linha['codigo_componente']][$linha['data']] = (float) $linha['quantidade'];
         }
         mysqli_stmt_close($stmtProg);
+
+        if ($temSimulacao && $totalSimuladas > 0) {
+            $stmtSim = mysqli_prepare($conn, "
+                SELECT TRIM(codigo_componente) AS codigo_componente, data, SUM(quantidade) AS quantidade
+                FROM programacao_simulada
+                WHERE usuario_id = ? AND TRIM(codigo_componente) IN ($placeholders)
+                GROUP BY TRIM(codigo_componente), data
+            ");
+            mysqli_stmt_bind_param($stmtSim, 'i' . $tiposCodigos, $usuarioIdSim, ...$codigosCalculo);
+            mysqli_stmt_execute($stmtSim);
+            $resSim = mysqli_stmt_get_result($stmtSim);
+            while ($linha = mysqli_fetch_assoc($resSim)) {
+                $simuladaPorComponente[$linha['codigo_componente']][$linha['data']] = (float) $linha['quantidade'];
+            }
+            mysqli_stmt_close($stmtSim);
+        }
 
         // Demanda EDI (quantidade × consumo) dos componentes considerados, por data de início da semana
         $stmtDemanda = mysqli_prepare($conn, "
@@ -325,6 +358,10 @@ try {
     foreach ($componentesParaCalcular as &$componente) {
         $codigo = $componente['codigo_componente'];
         $progComponente = $programacaoPorComponente[$codigo] ?? [];
+        // Simulação entra no saldo como se fosse programação
+        foreach ($simuladaPorComponente[$codigo] ?? [] as $dataSim => $qtdSim) {
+            $progComponente[$dataSim] = ($progComponente[$dataSim] ?? 0.0) + $qtdSim;
+        }
         $demandaComponente = $demandaPorComponente[$codigo] ?? [];
 
         // Movimentos com data anterior a hoje (atrasados) entram direto no saldo inicial,
@@ -363,12 +400,17 @@ try {
     $maxEntregas = 0;
     foreach ($componentesParaCalcular as &$componenteProg) {
         $entregas = $programacaoPorComponente[$componenteProg['codigo_componente']] ?? [];
-        ksort($entregas);
         $lista = [];
         foreach ($entregas as $dataEntrega => $qtdEntrega) {
             if ((float) $qtdEntrega == 0.0) { continue; }
-            $lista[] = ['data' => $dataEntrega, 'quantidade' => (float) $qtdEntrega];
+            $lista[] = ['data' => $dataEntrega, 'quantidade' => (float) $qtdEntrega, 'simulada' => false];
         }
+        // Entregas simuladas (Planejamento) entram nos pares Trânsito/ETA, em verde
+        foreach ($simuladaPorComponente[$componenteProg['codigo_componente']] ?? [] as $dataSim => $qtdSim) {
+            if ((float) $qtdSim == 0.0) { continue; }
+            $lista[] = ['data' => $dataSim, 'quantidade' => (float) $qtdSim, 'simulada' => true];
+        }
+        usort($lista, fn($a, $b) => [$a['data'], $a['simulada']] <=> [$b['data'], $b['simulada']]);
         $componenteProg['entregas'] = $lista;
         $maxEntregas = max($maxEntregas, count($lista));
     }
@@ -711,6 +753,10 @@ try {
         .evolucao-table .col-transito { background: #f3f7ff; color: #1d3f72; min-width: 70px; }
         .evolucao-table .col-eta { background: #f3f7ff; color: #1d3f72; min-width: 84px; border-right: 2px solid #dce4ec; }
         .evolucao-table .eta-atrasada { color: #c53535; font-weight: 750; }
+        /* Simulação do Planejamento (só do usuário logado, não está na Programação) */
+        .evolucao-table td.col-simulada { background: #c3f0cf !important; color: #1c6e2d !important; font-weight: 750; }
+        .evolucao-table td.cel-simulada { background: #c3f0cf !important; color: #1c6e2d; font-weight: 750; box-shadow: inset 0 0 0 2px #2f9e44; }
+        .barra-projecao .aviso-sim { color: #1c6e2d; font-weight: 700; }
         .evolucao-table thead th.col-transito,
         .evolucao-table thead th.col-eta { text-align: center; }
         /* Cabeçalho (títulos + semana e linha das datas) em azul-escuro com fonte
@@ -820,7 +866,18 @@ try {
             <div class="barra-projecao">
                 <div class="info">
                     <strong>Saldo dia a dia</strong> • <?php echo numeroBr($totalComponentes); ?> componente(s) • de <?php echo h($hoje->format('d/m/Y')); ?> até <?php echo h($dataLimite->format('d/m/Y')); ?> • coluna amarela = hoje
+                    <?php if (!empty($totalSimuladas)): ?>
+                        • <span class="aviso-sim">🟢 <?php echo (int) $totalSimuladas; ?> entrada(s) simulada(s) em verde</span> (só pra você, não estão na Programação)
+                    <?php endif; ?>
                 </div>
+                <?php if (!empty($totalSimuladas)): ?>
+                    <form method="POST" action="planejamento_compras.php" class="m-0" onsubmit="return confirm('Apagar toda a sua simulação?');">
+                        <input type="hidden" name="acao" value="limpar_simulacao">
+                        <input type="hidden" name="voltar" value="evolucao_geral">
+                        <input type="hidden" name="query_atual" value="<?php echo h(http_build_query(array_diff_key($_GET, array_flip(['sim', 'sim_n', 'exportar'])))); ?>">
+                        <button type="submit" class="btn btn-outline-success btn-sm text-nowrap">Limpar simulação</button>
+                    </form>
+                <?php endif; ?>
                 <form method="GET" class="d-flex align-items-center gap-2">
                     <?php foreach ($_GET as $chave => $valor): ?>
                         <?php if (!in_array($chave, ['por_pagina', 'pagina', 'exportar'], true)): ?>
@@ -925,8 +982,9 @@ try {
                                     <td><?php echo numeroBr($componente['estoque_atual']); ?></td>
                                     <?php for ($i = 0; $i < $maxEntregas; $i++): ?>
                                         <?php $ent = $componente['entregas'][$i] ?? null; ?>
-                                        <td class="col-transito"><?php echo $ent ? numeroBr($ent['quantidade']) : ''; ?></td>
-                                        <td class="col-eta <?php echo ($ent && $ent['data'] < $hoje->format('Y-m-d')) ? 'eta-atrasada' : ''; ?>" <?php if ($ent && $ent['data'] < $hoje->format('Y-m-d')): ?>title="Entrega atrasada (data já passou e ainda não foi marcada como atendida)"<?php endif; ?>><?php echo $ent ? h(date('d/m/Y', strtotime($ent['data']))) : ''; ?></td>
+                                        <?php $entSim = $ent && !empty($ent['simulada']); ?>
+                                        <td class="col-transito<?php echo $entSim ? ' col-simulada' : ''; ?>"<?php if ($entSim): ?> title="Simulação (Planejamento de Compras) — não está na Programação"<?php endif; ?>><?php echo $ent ? numeroBr($ent['quantidade']) : ''; ?></td>
+                                        <td class="col-eta <?php echo $entSim ? 'col-simulada' : (($ent && $ent['data'] < $hoje->format('Y-m-d')) ? 'eta-atrasada' : ''); ?>" <?php if ($ent && $ent['data'] < $hoje->format('Y-m-d')): ?>title="Entrega atrasada (data já passou e ainda não foi marcada como atendida)"<?php endif; ?>><?php echo $ent ? h(date('d/m/Y', strtotime($ent['data']))) : ''; ?></td>
                                     <?php endfor; ?>
                                     <?php foreach ($dias as $dia): ?>
                                         <?php
@@ -944,8 +1002,12 @@ try {
                                             } elseif ($saldo >= 1 && $saldo <= 50) {
                                                 $classes[] = 'saldo-alerta';
                                             }
+                                            $qtdSimDia = $simuladaPorComponente[$componente['codigo_componente']][$chave] ?? 0.0;
+                                            if ($qtdSimDia != 0.0) {
+                                                $classes[] = 'cel-simulada';
+                                            }
                                         ?>
-                                        <td class="<?php echo h(implode(' ', $classes)); ?>"><?php echo numeroBr($saldo); ?></td>
+                                        <td class="<?php echo h(implode(' ', $classes)); ?>"<?php if ($qtdSimDia != 0.0): ?> title="Entrada simulada: <?php echo numeroBr($qtdSimDia); ?> (Planejamento de Compras — não está na Programação)"<?php endif; ?>><?php echo numeroBr($saldo); ?></td>
                                     <?php endforeach; ?>
                                 </tr>
                             <?php endforeach; ?>

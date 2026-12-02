@@ -46,6 +46,121 @@ function urlComPlanejamento(array $alteracoes = []): string
     return '?' . http_build_query($parametros);
 }
 
+// ---------- Simular / Confirmar / Limpar simulação ----------
+// Simular: grava as sugestões marcadas em "programacao_simulada" (por usuário). Elas
+//   aparecem em VERDE só na Evolução geral — não entram na Programação nem no cálculo.
+// Confirmar: cria as linhas na Programação (componente, data de entrega, quantidade e
+//   planta do Planejamento; fornecedor vem da BOM pelo componente) e tira da simulação.
+// Limpar simulação: apaga a simulação do usuário logado.
+$usuarioIdSim = (int) ($_SESSION['usuario_id'] ?? 0);
+$temTabelaSimulacao = tabelaTemColunaMrp($conn, 'programacao_simulada', 'usuario_id');
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POST['acao'] ?? '', ['simular', 'confirmar', 'limpar_simulacao'], true)) {
+    $acaoSim = (string) $_POST['acao'];
+    $destinoSim = ($_POST['voltar'] ?? '') === 'evolucao_geral' ? 'evolucao_geral.php' : 'planejamento_compras.php';
+    $queryVolta = [];
+    parse_str((string) ($_POST['query_atual'] ?? ''), $queryVolta);
+    foreach (['sim', 'sim_n', 'sim_dup', 'sim_sp'] as $chaveFlash) { unset($queryVolta[$chaveFlash]); }
+
+    // Itens marcados: "componente|planta|data(Y-m-d)|quantidade"
+    $itensSim = [];
+    foreach ((array) ($_POST['sel'] ?? []) as $valorSel) {
+        [$cSel, $pSel, $dSel, $qSel] = array_pad(explode('|', (string) $valorSel, 4), 4, '');
+        $cSel = trim($cSel);
+        $dataSel = DateTimeImmutable::createFromFormat('!Y-m-d', trim($dSel));
+        $qtdSel = (float) $qSel;
+        if ($cSel === '' || !$dataSel || $qtdSel <= 0) { continue; }
+        $itensSim[] = ['codigo' => $cSel, 'planta' => trim($pSel), 'data' => $dataSel->format('Y-m-d'), 'quantidade' => $qtdSel];
+    }
+
+    $flashSim = ['sim' => 'erro'];
+    try {
+        if ($acaoSim === 'limpar_simulacao') {
+            if ($temTabelaSimulacao && $usuarioIdSim > 0) {
+                $stmtLimpa = mysqli_prepare($conn, "DELETE FROM programacao_simulada WHERE usuario_id = ?");
+                mysqli_stmt_bind_param($stmtLimpa, 'i', $usuarioIdSim);
+                mysqli_stmt_execute($stmtLimpa);
+                $flashSim = ['sim' => 'limpa', 'sim_n' => max(0, mysqli_stmt_affected_rows($stmtLimpa))];
+                mysqli_stmt_close($stmtLimpa);
+            } else {
+                $flashSim = ['sim' => 'sem_tabela'];
+            }
+        } elseif (empty($itensSim)) {
+            $flashSim = ['sim' => 'nada'];
+        } elseif ($acaoSim === 'simular') {
+            if (!$temTabelaSimulacao || $usuarioIdSim <= 0) {
+                $flashSim = ['sim' => 'sem_tabela'];
+            } else {
+                // Mesma sugestão simulada de novo (componente + data) substitui a anterior
+                $stmtDelSim = mysqli_prepare($conn, "DELETE FROM programacao_simulada WHERE usuario_id = ? AND TRIM(codigo_componente) = ? AND data = ?");
+                $stmtInsSim = mysqli_prepare($conn, "INSERT INTO programacao_simulada (usuario_id, codigo_componente, planta, data, quantidade) VALUES (?, ?, ?, ?, ?)");
+                foreach ($itensSim as $it) {
+                    $plantaSim = $it['planta'] !== '' ? $it['planta'] : null;
+                    mysqli_stmt_bind_param($stmtDelSim, 'iss', $usuarioIdSim, $it['codigo'], $it['data']);
+                    mysqli_stmt_execute($stmtDelSim);
+                    mysqli_stmt_bind_param($stmtInsSim, 'isssd', $usuarioIdSim, $it['codigo'], $plantaSim, $it['data'], $it['quantidade']);
+                    mysqli_stmt_execute($stmtInsSim);
+                }
+                mysqli_stmt_close($stmtDelSim);
+                mysqli_stmt_close($stmtInsSim);
+                $flashSim = ['sim' => 'simulado', 'sim_n' => count($itensSim)];
+            }
+        } else { // confirmar
+            exigirComprador();
+            $temOrigem = tabelaTemColunaMrp($conn, 'programacao', 'origem');
+            $temCriadoPor = tabelaTemColunaMrp($conn, 'programacao', 'criado_por');
+            $loginConfirma = function_exists('nomeUsuarioLogado') ? trim(nomeUsuarioLogado()) : '';
+            if ($loginConfirma === '') { $loginConfirma = trim((string) ($_SESSION['usuario_nome'] ?? '')); }
+            $loginConfirma = mb_substr($loginConfirma, 0, 100);
+            $stmtExiste = mysqli_prepare($conn, "
+                SELECT id FROM programacao
+                WHERE TRIM(codigo_componente) = ? AND data = ?
+                  AND TRIM(COALESCE(po, '')) = '' AND TRIM(COALESCE(processo, '')) = ''
+                  AND COALESCE(atendido, 0) = 0
+                LIMIT 1
+            ");
+            $stmtInsProg = mysqli_prepare($conn, "INSERT INTO programacao (codigo_componente, data, quantidade, moeda, planta) VALUES (?, ?, ?, 'BRL', ?)");
+            $criadas = 0; $duplicadas = 0; $semPlanta = 0;
+            mysqli_begin_transaction($conn);
+            foreach ($itensSim as $it) {
+                // Programação exige UMA planta (componente em 2+ plantas sem linha por planta fica de fora)
+                if ($it['planta'] === '' || str_contains($it['planta'], ',')) { $semPlanta++; continue; }
+                mysqli_stmt_bind_param($stmtExiste, 'ss', $it['codigo'], $it['data']);
+                mysqli_stmt_execute($stmtExiste);
+                if (mysqli_fetch_assoc(mysqli_stmt_get_result($stmtExiste))) { $duplicadas++; continue; }
+                mysqli_stmt_bind_param($stmtInsProg, 'ssds', $it['codigo'], $it['data'], $it['quantidade'], $it['planta']);
+                mysqli_stmt_execute($stmtInsProg);
+                $idNovoProg = (int) mysqli_stmt_insert_id($stmtInsProg);
+                $criadas++;
+                if ($idNovoProg > 0 && $temOrigem) {
+                    mysqli_query($conn, "UPDATE programacao SET origem = 'planejamento' WHERE id = " . $idNovoProg);
+                }
+                if ($idNovoProg > 0 && $temCriadoPor && $loginConfirma !== '') {
+                    $stmtCp = mysqli_prepare($conn, "UPDATE programacao SET criado_por = ? WHERE id = ?");
+                    mysqli_stmt_bind_param($stmtCp, 'si', $loginConfirma, $idNovoProg);
+                    mysqli_stmt_execute($stmtCp);
+                    mysqli_stmt_close($stmtCp);
+                }
+                // Virou programação real: sai da simulação
+                if ($temTabelaSimulacao && $usuarioIdSim > 0) {
+                    $stmtTiraSim = mysqli_prepare($conn, "DELETE FROM programacao_simulada WHERE usuario_id = ? AND TRIM(codigo_componente) = ? AND data = ?");
+                    mysqli_stmt_bind_param($stmtTiraSim, 'iss', $usuarioIdSim, $it['codigo'], $it['data']);
+                    mysqli_stmt_execute($stmtTiraSim);
+                    mysqli_stmt_close($stmtTiraSim);
+                }
+            }
+            mysqli_commit($conn);
+            mysqli_stmt_close($stmtExiste);
+            mysqli_stmt_close($stmtInsProg);
+            $flashSim = ['sim' => 'confirmado', 'sim_n' => $criadas, 'sim_dup' => $duplicadas, 'sim_sp' => $semPlanta];
+        }
+    } catch (Throwable $erroSim) {
+        try { mysqli_rollback($conn); } catch (Throwable $e) { /* nada a desfazer */ }
+        error_log('Simular/confirmar planejamento: ' . $erroSim->getMessage());
+        $flashSim = ['sim' => 'erro'];
+    }
+    header('Location: ' . $destinoSim . '?' . http_build_query(array_merge($queryVolta, $flashSim)));
+    exit;
+}
 
 $busca = trim($_GET['busca'] ?? '');
 $fornecedor = trim($_GET['fornecedor'] ?? '');
@@ -461,6 +576,38 @@ try {
     error_log('Erro no planejamento de compras: ' . $erro->getMessage());
     $erroPlanejamento = 'Não foi possível carregar o planejamento. Verifique se a tabela "parametros_compra" já foi criada.';
 }
+// Simulação do usuário logado: pra marcar as linhas já simuladas e mostrar o contador
+$simuladasUsuario = [];
+$totalSimuladas = 0;
+if ($temTabelaSimulacao && $usuarioIdSim > 0) {
+    try {
+        $stmtSimLe = mysqli_prepare($conn, "SELECT TRIM(codigo_componente) AS c, data, SUM(quantidade) AS q FROM programacao_simulada WHERE usuario_id = ? GROUP BY TRIM(codigo_componente), data");
+        mysqli_stmt_bind_param($stmtSimLe, 'i', $usuarioIdSim);
+        mysqli_stmt_execute($stmtSimLe);
+        foreach (mysqli_fetch_all(mysqli_stmt_get_result($stmtSimLe), MYSQLI_ASSOC) as $ls) {
+            $simuladasUsuario[$ls['c'] . '|' . $ls['data']] = (float) $ls['q'];
+        }
+        mysqli_stmt_close($stmtSimLe);
+        $totalSimuladas = count($simuladasUsuario);
+    } catch (Throwable $e) {
+        $simuladasUsuario = [];
+    }
+}
+$queryAtualSim = http_build_query(array_diff_key($_GET, array_flip(['sim', 'sim_n', 'sim_dup', 'sim_sp', 'exportar'])));
+$avisoSim = null;
+switch ($_GET['sim'] ?? '') {
+    case 'simulado': $avisoSim = ['success', '🟢 ' . (int) ($_GET['sim_n'] ?? 0) . ' sugestão(ões) simulada(s) — veja em verde na <a class="alert-link" href="evolucao_geral.php">Evolução geral</a>. Não entram na Programação.']; break;
+    case 'limpa': $avisoSim = ['secondary', 'Simulação limpa (' . (int) ($_GET['sim_n'] ?? 0) . ' linha(s) removida(s)).']; break;
+    case 'confirmado':
+        $txtConf = '✅ ' . (int) ($_GET['sim_n'] ?? 0) . ' linha(s) criada(s) na <a class="alert-link" href="programacao.php">Programação</a>.';
+        if ((int) ($_GET['sim_dup'] ?? 0) > 0) { $txtConf .= ' ' . (int) $_GET['sim_dup'] . ' já existia(m) na Programação (mesmo componente e data) e não foi(ram) duplicada(s).'; }
+        if ((int) ($_GET['sim_sp'] ?? 0) > 0) { $txtConf .= ' ⚠️ ' . (int) $_GET['sim_sp'] . ' ficou(aram) de fora por não ter uma planta única — inclua pela Programação informando a planta.'; }
+        $avisoSim = [((int) ($_GET['sim_sp'] ?? 0) > 0 ? 'warning' : 'success'), $txtConf];
+        break;
+    case 'nada': $avisoSim = ['warning', 'Marque pelo menos uma linha (caixinha depois da Data de entrega).']; break;
+    case 'sem_tabela': $avisoSim = ['danger', 'A tabela de simulação ainda não foi criada no banco (programacao_simulada). Rode o SQL de criação e tente de novo.']; break;
+    case 'erro': $avisoSim = ['danger', 'Não foi possível concluir a ação. Tente de novo.']; break;
+}
 ?>
 <!DOCTYPE html>
 <html lang="pt-BR">
@@ -501,6 +648,12 @@ try {
             margin-left: 6px;
             white-space: nowrap;
         }
+        /* Seleção pra Simular / Confirmar */
+        .col-sel { width: 44px; text-align: center; }
+        .col-sel input { width: 18px; height: 18px; cursor: pointer; }
+        tr.linha-marcada td { background: #f0faf3; }
+        .badge-simulada { background: #2f9e44; color: #fff; font-weight: 700; font-size: .68rem; }
+        .barra-sim { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     </style>
 </head>
 <body>
@@ -575,6 +728,12 @@ try {
             </form>
         </section>
 
+        <?php if ($avisoSim !== null): ?>
+            <div class="alert alert-<?php echo h($avisoSim[0]); ?> py-2" role="alert"><?php echo $avisoSim[1]; ?></div>
+        <?php endif; ?>
+
+        <form method="POST" id="form-simulacao" action="planejamento_compras.php">
+        <input type="hidden" name="query_atual" value="<?php echo h($queryAtualSim); ?>">
         <section class="table-card">
             <div class="table-toolbar">
                 <div>
@@ -582,7 +741,15 @@ try {
                     <h2>Compras necessárias nos próximos <?php echo $meses; ?> meses</h2>
                     <p><?php echo count($resultados); ?> componente(s) precisam de ação • de <?php echo h($hoje->format('d/m/Y')); ?> até <?php echo h($fimJanela->format('d/m/Y')); ?></p>
                 </div>
-                <a class="btn btn-outline-primary btn-sm" href="<?php echo h(urlComPlanejamento(['exportar' => 'csv'])); ?>">Exportar CSV</a>
+                <div class="barra-sim">
+                    <span class="small text-muted" id="contador-sel">0 marcada(s)</span>
+                    <button type="submit" name="acao" value="simular" class="btn btn-success btn-sm js-precisa-sel" disabled title="Mostra as linhas marcadas em verde na Evolução geral (só pra você). Não entra na Programação.">🟢 Simular</button>
+                    <button type="submit" name="acao" value="confirmar" class="btn btn-primary btn-sm js-precisa-sel" disabled title="Cria as linhas marcadas na Programação (componente, data de entrega, quantidade e planta)">✅ Confirmar na Programação</button>
+                    <?php if ($totalSimuladas > 0): ?>
+                        <button type="submit" name="acao" value="limpar_simulacao" class="btn btn-outline-secondary btn-sm" formnovalidate title="Apaga a sua simulação">Limpar simulação (<?php echo (int) $totalSimuladas; ?>)</button>
+                    <?php endif; ?>
+                    <a class="btn btn-outline-primary btn-sm" href="<?php echo h(urlComPlanejamento(['exportar' => 'csv'])); ?>">Exportar CSV</a>
+                </div>
             </div>
 
             <div class="table-responsive">
@@ -601,13 +768,14 @@ try {
                             <th class="text-center">Quantidade sugerida</th>
                             <th class="text-center" title="Quantos dias só a compra sugerida dura contra a demanda, a partir da data de entrega (parcelas abaixo de 30 dias são juntadas com a próxima)">Dias (programação)</th>
                             <th class="text-center" title="Quando o material precisa chegar (data de necessidade)">Data de entrega</th>
+                            <th class="col-sel" title="Marcar todas"><input type="checkbox" id="marcar-todas" aria-label="Marcar todas"></th>
                             <th class="text-center">Status</th>
                             <th>Evolução</th>
                         </tr>
                     </thead>
                     <tbody>
                         <?php if (empty($resultados)): ?>
-                            <tr><td colspan="14" class="empty-state">Nenhuma compra necessária no período — ou nenhum componente com parâmetros cadastrados ainda.</td></tr>
+                            <tr><td colspan="15" class="empty-state">Nenhuma compra necessária no período — ou nenhum componente com parâmetros cadastrados ainda.</td></tr>
                         <?php else: ?>
                             <?php $mesAtual = null; ?>
                             <?php foreach ($resultados as $r): ?>
@@ -616,7 +784,7 @@ try {
                                     if ($mesLabel !== $mesAtual):
                                         $mesAtual = $mesLabel;
                                 ?>
-                                    <tr class="mes-divisor"><td colspan="14"><?php echo h($mesLabel); ?></td></tr>
+                                    <tr class="mes-divisor"><td colspan="15"><?php echo h($mesLabel); ?></td></tr>
                                 <?php endif; ?>
                                 <tr>
                                     <?php /* Sempre mostra a data de necessidade, mesmo quando "urgente" — o badge de Status já
@@ -650,6 +818,17 @@ try {
                                     <td class="text-center">
                                         <?php echo h($r['data']->format('d/m/Y')); ?>
                                     </td>
+                                    <?php
+                                        // Planta usada ao Confirmar: só quando é UMA planta
+                                        $plantaSel = strpos((string) $r['planta'], ',') === false ? (string) $r['planta'] : '';
+                                        $valorSel = $r['codigo_componente'] . '|' . $plantaSel . '|' . $r['data']->format('Y-m-d') . '|' . round((float) $r['quantidade'], 4);
+                                        $jaSimulada = isset($simuladasUsuario[$r['codigo_componente'] . '|' . $r['data']->format('Y-m-d')]);
+                                    ?>
+                                    <td class="col-sel">
+                                        <input type="checkbox" name="sel[]" value="<?php echo h($valorSel); ?>" class="js-sel" aria-label="Selecionar <?php echo h($r['codigo_componente']); ?>"
+                                            title="<?php echo $plantaSel === '' ? 'Sem planta única: dá pra simular, mas para confirmar inclua pela Programação' : 'Marcar para Simular ou Confirmar'; ?>">
+                                        <?php if ($jaSimulada): ?><span class="badge badge-simulada d-block mt-1" title="Já está na sua simulação (verde na Evolução geral)">simulada</span><?php endif; ?>
+                                    </td>
                                     <td class="text-center"><span class="status-badge status-<?php echo h($r['status']); ?>" <?php if ($r['estoque_seguranca_qtd'] > 0): ?>title="Estoque de segurança calculado: <?php echo numeroBr($r['estoque_seguranca_qtd'], 0); ?> unidades"<?php endif; ?>><?php echo $r['status'] === 'urgente' ? 'Urgente' : 'Planejar'; ?></span></td>
                                     <td><a class="btn btn-outline-primary btn-sm" href="detalhe_componente.php?codigo=<?php echo urlencode($r['codigo_componente']); ?><?php echo $r['por_planta'] ? '&amp;planta=' . urlencode($r['planta']) : ''; ?>">Ver evolução</a></td>
                                 </tr>
@@ -659,8 +838,39 @@ try {
                 </table>
             </div>
         </section>
+        </form>
 
         <?php endif; ?>
     </main>
+    <script>
+        // Seleção: Marcar todas, contador e botões habilitados só com algo marcado
+        (function () {
+            const form = document.getElementById('form-simulacao');
+            if (!form) return;
+            const caixas = Array.from(form.querySelectorAll('input.js-sel'));
+            const todas = document.getElementById('marcar-todas');
+            const contador = document.getElementById('contador-sel');
+            const atualizar = function () {
+                const n = caixas.filter((c) => c.checked).length;
+                contador.textContent = n + ' marcada(s)';
+                form.querySelectorAll('.js-precisa-sel').forEach((b) => { b.disabled = n === 0; });
+                caixas.forEach((c) => c.closest('tr').classList.toggle('linha-marcada', c.checked));
+                if (todas) { todas.checked = n > 0 && n === caixas.length; todas.indeterminate = n > 0 && n < caixas.length; }
+            };
+            caixas.forEach((c) => c.addEventListener('change', atualizar));
+            if (todas) todas.addEventListener('change', () => { caixas.forEach((c) => { c.checked = todas.checked; }); atualizar(); });
+            form.addEventListener('submit', function (e) {
+                const acao = e.submitter ? e.submitter.value : '';
+                const n = caixas.filter((c) => c.checked).length;
+                const msg = {
+                    simular: 'Simular ' + n + ' linha(s)? Elas aparecem em verde na Evolução geral (só pra você) e NÃO entram na Programação.',
+                    confirmar: 'Criar ' + n + ' linha(s) na Programação com a data de entrega, a quantidade e a planta do Planejamento?',
+                    limpar_simulacao: 'Apagar toda a sua simulação?'
+                }[acao];
+                if (msg && !confirm(msg)) e.preventDefault();
+            });
+            atualizar();
+        })();
+    </script>
 </body>
 </html>
