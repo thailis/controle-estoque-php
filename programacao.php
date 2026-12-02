@@ -1,5 +1,6 @@
 <?php
 require_once 'conexao.php';
+require_once 'mrp_calculo.php';
 
 require_once 'auth.php';
 exigirLogin();
@@ -1518,7 +1519,8 @@ if (!preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $mesFiltro)) {
 }
 // Filtro "Sincronização": carimbo exato (aaaa-mm-dd hh:mm:ss) de uma sincronização
 $syncFiltro = trim((string) ($_GET['sync'] ?? ''));
-// Filtro de Período (Frozen Zone de Parâmetros): firmado | checar | pendente
+// Filtro de Período (Lead Time + Transit Time de Parâmetros): firmado | checar | pendente
+// (regra em classificarFrozenZone, mrp_calculo.php)
 $periodoFiltro = trim((string) ($_GET['periodo'] ?? ''));
 if (!in_array($periodoFiltro, ['firmado', 'checar', 'pendente'], true)) {
     $periodoFiltro = '';
@@ -1666,17 +1668,22 @@ if ($processoFiltro !== '') {
 }
 
 if ($periodoFiltro !== '') {
-    // Mesma regra da coluna Período: só linhas pendentes de componente com Frozen Zone.
-    //   firmado = entrega até hoje + Frozen Zone
-    //   checar  = hoje já está nos 5 dias antes do congelamento (entrega entre hoje + FZ e hoje + FZ + 5)
-    //   pendente = entrega depois de hoje + FZ + 5
-    $exprLimite = "DATE_ADD(?, INTERVAL pcf.congelamento_dias DAY)";
+    // Mesma regra da coluna Período (classificarFrozenZone em mrp_calculo.php): só linhas
+    // pendentes de componente com Lead Time e Transit Time em Parâmetros.
+    // Começa a produzir = chegada − TT − LT (BASE = LT + TT dias):
+    //   firmado  = já começou a produzir (chegada até hoje + BASE)
+    //   checar   = hoje dentro da janela do Checar (30 dias antes de produzir, por 5 dias)
+    //   pendente = antes do Checar (pode alterar)
+    // Fora desses (depois do Checar e antes de produzir) a linha não entra em nenhum filtro.
+    $antesChecar = (int) MRP_DIAS_CHECAR_ANTES_PRODUCAO;
+    $fimChecar = $antesChecar - (int) MRP_DIAS_JANELA_CHECAR;
+    $exprBase = "(pcf.frozen_zone_dias + pcf.transit_time_dias)";
     $condPeriodo = [
-        'firmado'  => "p.data <= $exprLimite",
-        'checar'   => "p.data > $exprLimite AND p.data <= DATE_ADD(?, INTERVAL pcf.congelamento_dias + 5 DAY)",
-        'pendente' => "p.data > DATE_ADD(?, INTERVAL pcf.congelamento_dias + 5 DAY)",
+        'firmado'  => "p.data <= DATE_ADD(?, INTERVAL $exprBase DAY)",
+        'checar'   => "p.data >= DATE_ADD(?, INTERVAL $exprBase + $fimChecar DAY) AND p.data <= DATE_ADD(?, INTERVAL $exprBase + $antesChecar DAY)",
+        'pendente' => "p.data > DATE_ADD(?, INTERVAL $exprBase + $antesChecar DAY)",
     ][$periodoFiltro];
-    $condicoes[] = "COALESCE(p.atendido, 0) = 0 AND EXISTS (SELECT 1 FROM parametros_compra pcf WHERE TRIM(pcf.codigo_componente) = TRIM(p.codigo_componente) AND pcf.congelamento_dias IS NOT NULL AND $condPeriodo)";
+    $condicoes[] = "COALESCE(p.atendido, 0) = 0 AND EXISTS (SELECT 1 FROM parametros_compra pcf WHERE TRIM(pcf.codigo_componente) = TRIM(p.codigo_componente) AND pcf.frozen_zone_dias IS NOT NULL AND pcf.transit_time_dias IS NOT NULL AND $condPeriodo)";
     $hojeFiltroPeriodo = (new DateTimeImmutable('today'))->format('Y-m-d');
     $qtdDatas = $periodoFiltro === 'checar' ? 2 : 1;
     for ($iPer = 0; $iPer < $qtdDatas; $iPer++) {
@@ -1858,18 +1865,19 @@ while ($row = mysqli_fetch_assoc($result)) {
     $rows[] = $row;
 }
 
-// Período (Frozen Zone): Frozen Zone (dias) cadastrado em Parâmetros de Compra.
-// Linha pendente com entrega até hoje + Frozen Zone = FIRMADO (pedido congelado,
-// não dá mais pra alterar); depois disso = PENDENTE. Sem Frozen Zone cadastrado: "—".
+// Período: começa a produzir = chegada − Transit Time − Lead Time (Parâmetros de Compra).
+// Pendente (pode alterar) → Checar (30 dias antes de produzir, por 5 dias: confirmar ou
+// alterar) → em branco → Firmado (começou a produzir; segue firmado até chegar).
+// Ver classificarFrozenZone() em mrp_calculo.php. Sem Lead Time / Transit Time: "—".
 $congelamentoPorComponente = [];
 $codigosPeriodo = array_values(array_unique(array_filter(array_map(fn($r) => trim((string) ($r['codigo_componente'] ?? '')), $rows))));
 if (!empty($codigosPeriodo)) {
     $phPeriodo = implode(',', array_fill(0, count($codigosPeriodo), '?'));
-    $stmtPeriodo = mysqli_prepare($conn, "SELECT TRIM(codigo_componente) AS c, MAX(congelamento_dias) AS d FROM parametros_compra WHERE TRIM(codigo_componente) IN ($phPeriodo) AND congelamento_dias IS NOT NULL GROUP BY TRIM(codigo_componente)");
+    $stmtPeriodo = mysqli_prepare($conn, "SELECT TRIM(codigo_componente) AS c, MAX(frozen_zone_dias) AS lt, MAX(transit_time_dias) AS tt, MAX(congelamento_dias) AS fz FROM parametros_compra WHERE TRIM(codigo_componente) IN ($phPeriodo) AND frozen_zone_dias IS NOT NULL AND transit_time_dias IS NOT NULL GROUP BY TRIM(codigo_componente)");
     mysqli_stmt_bind_param($stmtPeriodo, str_repeat('s', count($codigosPeriodo)), ...$codigosPeriodo);
     mysqli_stmt_execute($stmtPeriodo);
     foreach (mysqli_fetch_all(mysqli_stmt_get_result($stmtPeriodo), MYSQLI_ASSOC) as $lp) {
-        $congelamentoPorComponente[$lp['c']] = (int) $lp['d'];
+        $congelamentoPorComponente[$lp['c']] = ['lt' => (int) $lp['lt'], 'tt' => (int) $lp['tt'], 'fz' => $lp['fz'] !== null ? (int) $lp['fz'] : null];
     }
     mysqli_stmt_close($stmtPeriodo);
 }
@@ -2183,7 +2191,7 @@ $hojePeriodo = new DateTimeImmutable('today');
                 </div>
                 <?php endif; ?>
                 <div class="col-auto">
-                    <select name="periodo" class="form-select form-select-sm" onchange="this.form.submit()" title="Período (Frozen Zone de Parâmetros) — só linhas pendentes">
+                    <select name="periodo" class="form-select form-select-sm" onchange="this.form.submit()" title="Período (chegada − Transit Time − Lead Time de Parâmetros) — só linhas pendentes">
                         <option value="" <?php echo $periodoFiltro === '' ? 'selected' : ''; ?>>Todos os períodos</option>
                         <option value="firmado" <?php echo $periodoFiltro === 'firmado' ? 'selected' : ''; ?>>🔵 Firmado</option>
                         <option value="checar" <?php echo $periodoFiltro === 'checar' ? 'selected' : ''; ?>>🟡 Checar</option>
@@ -2233,7 +2241,7 @@ $hojePeriodo = new DateTimeImmutable('today');
                     <thead>
                         <tr>
                             <th>Situação</th>
-                            <th title="Frozen Zone (Parâmetros): entrega até hoje + Frozen Zone = Firmado (congelado); nos 5 dias seguintes = Checar (congela em breve); depois = Pendente">Período</th>
+                            <th title="Começa a produzir = chegada − Transit Time − Lead Time. Pendente = pode alterar; Checar = 30 dias antes de produzir, por 5 dias (confirmar ou alterar); em branco = Checar já passou; Firmado = começou a produzir (não pode alterar)">Período</th>
                             <th>PO</th>
                             <th title="Processo do site de Importação (ex.: Y26A3P0011)">Processo</th>
                             <th title="Onde o material vai ser recebido">Planta</th>
@@ -2299,20 +2307,19 @@ $hojePeriodo = new DateTimeImmutable('today');
                                     </td>
                                     <?php
                                         $congLinha = $congelamentoPorComponente[trim((string) ($row['codigo_componente'] ?? ''))] ?? null;
-                                        $periodoTexto = null;
+                                        $fzLinha = null;
                                         if (!$estaAtendido && $congLinha !== null && !empty($row['data'])) {
-                                            $limiteFrozen = $hojePeriodo->modify('+' . $congLinha . ' days');
-                                            $dataEntregaLinha = new DateTimeImmutable($row['data']);
-                                            // Checar = entra no Frozen Zone nos próximos 5 dias (última chance de alterar)
-                                            $periodoTexto = $dataEntregaLinha <= $limiteFrozen ? 'Firmado'
-                                                : ($dataEntregaLinha <= $limiteFrozen->modify('+5 days') ? 'Checar' : 'Pendente');
+                                            $fzLinha = classificarFrozenZone(new DateTimeImmutable($row['data']), $hojePeriodo, $congLinha['lt'], $congLinha['tt'], $congLinha['fz']);
                                         }
+                                        $tituloPeriodo = $fzLinha !== null ? $fzLinha['texto']
+                                            : ($congLinha !== null ? '' : 'Sem Lead Time / Transit Time em Parâmetros');
                                     ?>
-                                    <td class="col-periodo" data-congelamento="<?php echo $congLinha !== null && !$estaAtendido ? (int) $congLinha : ''; ?>" title="<?php echo $congLinha !== null ? 'Frozen Zone: ' . $congLinha . ' dias (congelado até ' . $hojePeriodo->modify('+' . $congLinha . ' days')->format('d/m/Y') . ')' : 'Sem Frozen Zone cadastrado em Parâmetros'; ?>">
-                                        <?php if ($periodoTexto === 'Firmado'): ?><span class="badge badge-firmado">Firmado</span>
-                                        <?php elseif ($periodoTexto === 'Checar'): ?><span class="badge badge-periodo-checar" title="Entra no Frozen Zone em até 5 dias — última chance de alterar">Checar</span>
-                                        <?php elseif ($periodoTexto === 'Pendente'): ?><span class="badge badge-periodo-pendente">Pendente</span>
-                                        <?php else: ?>—<?php endif; ?>
+                                    <td class="col-periodo" data-lt="<?php echo $congLinha !== null && !$estaAtendido ? (int) $congLinha['lt'] : ''; ?>" data-tt="<?php echo $congLinha !== null ? (int) $congLinha['tt'] : ''; ?>"<?php if ($tituloPeriodo !== ''): ?> title="<?php echo h($tituloPeriodo); ?>"<?php endif; ?>>
+                                        <?php if ($fzLinha === null): ?><?php echo $estaAtendido ? '' : '—'; ?>
+                                        <?php elseif ($fzLinha['situacao'] === 'firmado'): ?><span class="badge badge-firmado">Firmado</span>
+                                        <?php elseif ($fzLinha['situacao'] === 'checar'): ?><span class="badge badge-periodo-checar">Checar</span>
+                                        <?php elseif ($fzLinha['situacao'] === 'pendente'): ?><span class="badge badge-periodo-pendente">Pendente</span>
+                                        <?php endif; ?>
                                     </td>
                                     <?php $podeEditarLinha = !$estaAtendido; ?>
                                     <td class="<?php echo $podeEditarLinha ? 'celula-editavel' : ''; ?>"
@@ -2659,25 +2666,37 @@ $hojePeriodo = new DateTimeImmutable('today');
     </script>
     <script>
         // Período: ao mudar a Data da linha com duplo clique, recalcula o badge na hora
-        // (mesma regra do servidor: Firmado / Checar / Pendente pelo Frozen Zone).
+        // (mesma regra do servidor, classificarFrozenZone em mrp_calculo.php):
+        // começa a produzir = chegada − Transit Time − Lead Time.
+        const DIAS_CHECAR_ANTES = <?php echo (int) MRP_DIAS_CHECAR_ANTES_PRODUCAO; ?>;
+        const DIAS_JANELA_CHECAR = <?php echo (int) MRP_DIAS_JANELA_CHECAR; ?>;
+        const fmtData = d => String(d.getDate()).padStart(2, '0') + '/' + String(d.getMonth() + 1).padStart(2, '0') + '/' + d.getFullYear();
+        const somaDias = (d, n) => { const r = new Date(d); r.setDate(r.getDate() + n); return r; };
         document.addEventListener('inline-edit:salvo', function (evento) {
             if (!evento.detail || evento.detail.campo !== 'data') return;
             const linha = evento.target.closest('tr');
             const celPeriodo = linha ? linha.querySelector('td.col-periodo') : null;
-            if (!celPeriodo || celPeriodo.dataset.congelamento === '') return;
+            if (!celPeriodo || celPeriodo.dataset.lt === '') return;
             const m = String(evento.detail.valorBruto || '').trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
             if (!m) return;
             const ano = m[3].length === 2 ? 2000 + parseInt(m[3], 10) : parseInt(m[3], 10);
-            const entrega = new Date(ano, parseInt(m[2], 10) - 1, parseInt(m[1], 10));
+            const chegada = new Date(ano, parseInt(m[2], 10) - 1, parseInt(m[1], 10));
             const hoje = new Date(); hoje.setHours(0, 0, 0, 0);
-            const fz = parseInt(celPeriodo.dataset.congelamento, 10);
-            const limite = new Date(hoje); limite.setDate(limite.getDate() + fz);
-            const limiteChecar = new Date(limite); limiteChecar.setDate(limiteChecar.getDate() + 5);
-            let html;
-            if (entrega <= limite) html = '<span class="badge badge-firmado">Firmado</span>';
-            else if (entrega <= limiteChecar) html = '<span class="badge badge-periodo-checar" title="Entra no Frozen Zone em até 5 dias — última chance de alterar">Checar</span>';
-            else html = '<span class="badge badge-periodo-pendente">Pendente</span>';
+            const lt = parseInt(celPeriodo.dataset.lt, 10) || 0;
+            const tt = parseInt(celPeriodo.dataset.tt, 10) || 0;
+            const embarque = somaDias(chegada, -tt);
+            const producao = somaDias(embarque, -lt);
+            const checarIni = somaDias(producao, -DIAS_CHECAR_ANTES);
+            const checarFim = somaDias(checarIni, DIAS_JANELA_CHECAR);
+            let html = '', fim;
+            if (hoje >= producao) { html = '<span class="badge badge-firmado">Firmado</span>'; fim = ' — FIRMADO, não pode alterar'; }
+            else if (hoje >= checarIni && hoje <= checarFim) { html = '<span class="badge badge-periodo-checar">Checar</span>'; fim = ' — CHECAR: confirmar ou alterar até ' + fmtData(checarFim); }
+            else if (hoje < checarIni) { html = '<span class="badge badge-periodo-pendente">Pendente</span>'; fim = ' — pode alterar'; }
+            else { fim = ' — Checar já passou; firma em ' + fmtData(producao); }
             celPeriodo.innerHTML = html;
+            celPeriodo.title = 'Chegada ' + fmtData(chegada) + ' • embarque ' + fmtData(embarque) + ' (−' + tt + 'd TT)'
+                + ' • começa a produzir ' + fmtData(producao) + ' (−' + lt + 'd LT)'
+                + ' • Checar ' + fmtData(checarIni) + ' a ' + fmtData(checarFim) + fim;
         });
     </script>
 </body>

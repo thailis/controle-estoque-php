@@ -14,6 +14,79 @@ if (!defined('MRP_DIAS_COBERTURA_MINIMA_PARCELA')) {
     define('MRP_DIAS_COBERTURA_MINIMA_PARCELA', 30);
 }
 
+// ---------- Frozen Zone / Checar (pedidos da Programação) ----------
+// Lead Time = tempo de PRODUÇÃO. A partir da data de CHEGADA do pedido:
+//   embarque           = chegada − Transit Time
+//   começa a produzir  = embarque − Lead Time   → a partir daqui o pedido está FIRMADO
+//   Frozen Zone        = período firmado a partir do início da produção (dias em Parâmetros);
+//                        depois dele o pedido segue firmado até chegar (já embarcou)
+//   Checar             = começa MRP_DIAS_CHECAR_ANTES_PRODUCAO dias antes de produzir e dura
+//                        MRP_DIAS_JANELA_CHECAR dias: prazo pra confirmar ou alterar o pedido
+// Situações (pela data de HOJE, muda sozinha conforme os dias passam):
+//   'pendente'   antes do Checar — pode alterar
+//   'checar'     dentro da janela do Checar — confirmar ou alterar
+//   'aguardando' depois do Checar e antes de produzir — fica em branco
+//   'firmado'    começou a produzir (ou já embarcou) — não pode alterar
+// Ex.: chegada 05/04/2027, LT 30, TT 45, FZ 30 → embarque 19/02/2027, produção 20/01/2027,
+// Checar 21/12 a 26/12/2026, firmado a partir de 20/01/2027 (Frozen Zone 20/01 a 18/02/2027).
+if (!defined('MRP_DIAS_CHECAR_ANTES_PRODUCAO')) {
+    define('MRP_DIAS_CHECAR_ANTES_PRODUCAO', 30);
+}
+if (!defined('MRP_DIAS_JANELA_CHECAR')) {
+    define('MRP_DIAS_JANELA_CHECAR', 5);
+}
+if (!function_exists('classificarFrozenZone')) {
+    function classificarFrozenZone(
+        DateTimeImmutable $chegada,
+        DateTimeImmutable $hoje,
+        int $leadDias,
+        int $transitDias,
+        ?int $frozenDias = null
+    ): array {
+        $leadDias = max(0, $leadDias);
+        $transitDias = max(0, $transitDias);
+        $chegada = $chegada->setTime(0, 0);
+        $hoje = $hoje->setTime(0, 0);
+        $embarque = $chegada->modify("-{$transitDias} days");
+        $inicioProducao = $embarque->modify("-{$leadDias} days");
+        $checarInicio = $inicioProducao->modify('-' . MRP_DIAS_CHECAR_ANTES_PRODUCAO . ' days');
+        $checarFim = $checarInicio->modify('+' . MRP_DIAS_JANELA_CHECAR . ' days');
+        $frozenFim = ($frozenDias !== null && $frozenDias > 0) ? $inicioProducao->modify('+' . ($frozenDias - 1) . ' days') : null;
+
+        if ($hoje >= $inicioProducao) {
+            $situacao = 'firmado';
+        } elseif ($hoje >= $checarInicio && $hoje <= $checarFim) {
+            $situacao = 'checar';
+        } elseif ($hoje < $checarInicio) {
+            $situacao = 'pendente';
+        } else {
+            $situacao = 'aguardando';
+        }
+
+        $texto = 'Chegada ' . $chegada->format('d/m/Y')
+            . ' • embarque ' . $embarque->format('d/m/Y') . ' (−' . $transitDias . 'd TT)'
+            . ' • começa a produzir ' . $inicioProducao->format('d/m/Y') . ' (−' . $leadDias . 'd LT)'
+            . ($frozenFim !== null ? ' • Frozen Zone ' . $inicioProducao->format('d/m/Y') . ' a ' . $frozenFim->format('d/m/Y') : '')
+            . ' • Checar ' . $checarInicio->format('d/m/Y') . ' a ' . $checarFim->format('d/m/Y');
+        $texto .= [
+            'firmado' => ' — FIRMADO, não pode alterar',
+            'checar' => ' — CHECAR: confirmar ou alterar até ' . $checarFim->format('d/m/Y'),
+            'pendente' => ' — pode alterar',
+            'aguardando' => ' — Checar já passou; firma em ' . $inicioProducao->format('d/m/Y'),
+        ][$situacao];
+
+        return [
+            'situacao' => $situacao,
+            'embarque' => $embarque,
+            'inicio_producao' => $inicioProducao,
+            'checar_inicio' => $checarInicio,
+            'checar_fim' => $checarFim,
+            'frozen_fim' => $frozenFim,
+            'texto' => $texto,
+        ];
+    }
+}
+
 // ---------- Planta (EDI por planta: 2401 GVT / 2402 GUA) ----------
 // Normaliza o texto da planta vindo de planilha/formulário: "2401", "2401 — GVT",
 // "GVT", "gvt" → "2401"; "2402", "GUA" → "2402". Outros valores voltam só sem espaços.

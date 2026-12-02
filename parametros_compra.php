@@ -717,7 +717,12 @@ if (!empty($rows)) {
                     <small class="text-muted">
                         <strong>Colunas esperadas no CSV</strong> (primeira linha = cabeçalho, qualquer ordem):<br>
                         <code>codigo_componente, moq, lead_time_dias, transit_time_dias, estoque_min_dias, estoque_max_dias, setup, frozen_zone</code><br>
-                        <code>frozen_zone</code> = período de congelamento do pedido (dias). Ex.: entrega em 05/12 com Frozen Zone 30 → dá pra alterar até 05/11. Não entra no cálculo da compra (só mostra na Evolução quais pedidos já estão congelados). Célula vazia mantém o valor atual.<br>
+                        <code>frozen_zone</code> = período firmado (dias) <strong>a partir do início da produção</strong>. Lead Time é o tempo de produção.
+                        O pedido firma quando começa a produzir: chegada − Transit Time (embarque) − Lead Time = início da produção. A partir daí não pode mais ser alterado, até chegar.
+                        Na Programação: 🟠 Pendente = pode alterar; 🟡 Checar = 30 dias antes de começar a produzir, por 5 dias (confirmar ou alterar o pedido); em branco = Checar já passou; 🔵 Firmado = começou a produzir.
+                        Na Evolução do estoque: 🟡 firmado e 🟠 pode alterar.
+                        Ex.: chegada 05/04/2027, Lead Time 30, Transit Time 45, Frozen Zone 30 → embarque 19/02/2027; começa a produzir 20/01/2027 (Frozen Zone de 20/01 a 18/02/2027); Checar de 21/12 a 26/12/2026.
+                        Não entra no cálculo da compra. Célula vazia mantém o valor atual.<br>
                         (A coluna do componente também aceita o cabeçalho <code>componente</code>, igual nas outras telas de importação do sistema.)<br>
                         (O CSV exportado pela tela usa títulos amigáveis — "MOQ", "Lead Time (dias)" etc. — e pode ser reimportado normalmente; os dois formatos de cabeçalho são aceitos.)<br>
                         Todas as colunas exceto <code>codigo_componente</code> são opcionais — mas a data sugerida de compra só é calculada para componentes com <strong>todos</strong> os 5 parâmetros principais preenchidos (MOQ, Lead Time, Transit Time, Min, Max).<br>
@@ -766,7 +771,7 @@ if (!empty($rows)) {
                         <input type="text" name="max_manual" class="form-control form-control-sm text-end" style="width:110px">
                     </div>
                     <div class="col-auto">
-                        <label class="form-label small mb-1">Frozen Zone (dias)</label>
+                        <label class="form-label small mb-1" title="Período firmado (dias) a partir do início da produção (chegada − Transit Time − Lead Time)">Frozen Zone (dias)</label>
                         <input type="text" name="congelamento_manual" class="form-control form-control-sm text-end" style="width:110px">
                     </div>
                     <div class="col-auto">
@@ -829,7 +834,7 @@ if (!empty($rows)) {
                             <th class="text-end">Transit Time (dias)</th>
                             <th class="text-end">Estoque Min (dias)</th>
                             <th class="text-end">Estoque Max (dias)</th>
-                            <th class="text-end" title="Período de congelamento do pedido: pedidos com entrega até hoje + esses dias não podem mais ser alterados. Não entra no cálculo da compra.">Frozen Zone (dias)</th>
+                            <th class="text-end" title="Período firmado a partir do início da produção (chegada − Transit Time − Lead Time): o pedido não pode mais ser alterado. Ex.: chegada 05/04/2027, TT 45, LT 30, FZ 30 → firmado a partir de 20/01/2027 (Frozen Zone 20/01 a 18/02/2027). Checar = 30 dias antes de produzir, por 5 dias. Não entra no cálculo da compra.">Frozen Zone (dias)</th>
                             <th class="text-end">Setup (%)</th>
                             <th class="text-end">Estoque Segurança (un)</th>
                             <th>Excluir</th>

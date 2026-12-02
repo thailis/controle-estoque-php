@@ -245,13 +245,16 @@ try {
     $erroDetalhe = 'Não foi possível carregar os dados deste componente. Verifique se a tabela "programacao" já foi criada (veja sql_programacao.sql).';
 }
 
-// Frozen Zone (período de congelamento do pedido): entregas com data até
-// hoje + N dias já não podem ser alteradas. Não entra no cálculo da compra —
-// só pinta a linha "Entrada programada": amarelo = congelado, laranja = ainda
-// dá pra alterar, branco = sem pedido.
+// Firmado / pode alterar na linha "Entrada programada" (ver classificarFrozenZone em
+// mrp_calculo.php): o pedido FIRMA quando começa a produzir = chegada − Transit Time −
+// Lead Time, e segue firmado até chegar. Amarelo = firmado (chegada até hoje + LT + TT),
+// laranja = ainda dá pra alterar, branco = sem pedido. O "Checar" não aparece aqui
+// (só na Programação). Não entra no cálculo da compra.
 $congelamentoDias = ($parametrosCompra !== null && $parametrosCompra['congelamento_dias'] !== null)
     ? (int) $parametrosCompra['congelamento_dias'] : null;
-$limiteFrozen = $congelamentoDias !== null ? $hoje->modify('+' . $congelamentoDias . ' days') : null;
+$leadFz = $parametrosCompra !== null ? (int) $parametrosCompra['frozen_zone_dias'] : 0;
+$transitFz = $parametrosCompra !== null ? (int) $parametrosCompra['transit_time_dias'] : 0;
+$limiteFrozen = $parametrosCompra !== null ? $hoje->modify('+' . ($leadFz + $transitFz) . ' days') : null;
 
 // Monta a projeção dia a dia: saldo(dia) = saldo(dia anterior) + entrada do dia - saída do dia
 // O ponto de partida (hoje) usa o estoque físico atual como saldo "anterior", já somando
@@ -521,7 +524,7 @@ if ($erroDetalhe === null) {
                 <article class="metric-card metric-neutral">
                     <span class="metric-label">Frozen Zone</span>
                     <strong><?php echo $parametrosCompra['congelamento_dias'] !== null ? (int) $parametrosCompra['congelamento_dias'] : '—'; ?></strong>
-                    <small><?php echo $congelamentoDias !== null ? 'dias • alterar só entregas após ' . h($limiteFrozen->format('d/m/Y')) : 'não cadastrado em Parâmetros'; ?></small>
+                    <small><?php echo ($congelamentoDias !== null ? 'dias a partir do início da produção' : 'não cadastrado em Parâmetros') . ' • firmadas: chegadas até ' . h($limiteFrozen->format('d/m/Y')); ?></small>
                 </article>
                 <article class="metric-card metric-neutral">
                     <span class="metric-label">Lead Time total</span>
@@ -588,7 +591,7 @@ if ($erroDetalhe === null) {
                     <p class="legenda-frozen">De <?php echo h($hoje->format('d/m/Y')); ?> até <?php echo h($dataLimite->format('d/m/Y')); ?> • coluna amarela-clara = hoje
                         <?php if ($limiteFrozen !== null): ?>
                             • Entrada programada:
-                            <span style="background:#ffe600"></span>congelada (Frozen Zone até <?php echo h($limiteFrozen->format('d/m/Y')); ?>)
+                            <span style="background:#ffe600"></span>firmada (já começou a produzir: chegadas até <?php echo h($limiteFrozen->format('d/m/Y')); ?>)
                             <span style="background:#ffb366"></span>pode alterar
                         <?php endif; ?>
                     </p>
@@ -642,13 +645,11 @@ if ($erroDetalhe === null) {
                                     if ($dia['saida'] > 0) { $classesCel[] = 'col-evento'; }
                                     if ($dia['data']->format('Y-m-d') === $hoje->format('Y-m-d')) { $classesCel[] = 'col-hoje'; }
                                     if ($dia['entrada'] != 0 && $limiteFrozen !== null) {
-                                        if ($dia['data'] <= $limiteFrozen) {
-                                            $classesCel[] = 'entrada-congelada';
-                                            $tituloEntrada = 'Dentro do Frozen Zone — pedido congelado, não pode mais ser alterado';
-                                        } else {
-                                            $classesCel[] = 'entrada-alteravel';
-                                            $tituloEntrada = 'Fora do Frozen Zone — dá pra alterar até ' . $dia['data']->modify('-' . $congelamentoDias . ' days')->format('d/m/Y');
-                                        }
+                                        $fzEntrada = classificarFrozenZone($dia['data'], $hoje, $leadFz, $transitFz, $congelamentoDias);
+                                        $classesCel[] = $fzEntrada['situacao'] === 'firmado' ? 'entrada-congelada' : 'entrada-alteravel';
+                                        $tituloEntrada = $fzEntrada['situacao'] === 'firmado'
+                                            ? 'Firmado — já começou a produzir em ' . $fzEntrada['inicio_producao']->format('d/m/Y') . ', não pode alterar'
+                                            : 'Pode alterar — firma em ' . $fzEntrada['inicio_producao']->format('d/m/Y') . ' (chegada − ' . $transitFz . 'd TT − ' . $leadFz . 'd LT)';
                                     }
                                 ?>
                                 <td class="<?php echo h(implode(' ', $classesCel)); ?>"<?php if ($tituloEntrada !== ''): ?> title="<?php echo h($tituloEntrada); ?>"<?php endif; ?>>
