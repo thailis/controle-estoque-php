@@ -35,6 +35,51 @@ function marcarOrigemProgramacao(mysqli $conn, int $id, string $origem): void
     mysqli_stmt_close($stmt);
 }
 
+// ---------- Comprador = login de quem incluiu a linha (coluna criado_por) ----------
+// Mesmas chaves de sessão usadas no histórico do EDI (usuarioAtualEdi).
+if (!function_exists('loginUsuarioLogado')) {
+    function loginUsuarioLogado(): ?string
+    {
+        if (session_status() === PHP_SESSION_NONE) {
+            @session_start();
+        }
+        foreach (['usuario_nome', 'nome', 'usuario', 'login', 'email'] as $chave) {
+            if (!empty($_SESSION[$chave]) && is_string($_SESSION[$chave])) {
+                return mb_substr(trim($_SESSION[$chave]), 0, 100);
+            }
+        }
+        return null;
+    }
+}
+
+// true se a tabela programacao já tem a coluna criado_por (rode o ALTER TABLE uma vez)
+function programacaoTemCriadoPor(mysqli $conn): bool
+{
+    static $tem = null;
+    if ($tem === null) {
+        try {
+            $res = @mysqli_query($conn, "SHOW COLUMNS FROM programacao LIKE 'criado_por'");
+            $tem = $res && mysqli_num_rows($res) > 0;
+        } catch (Throwable $e) {
+            $tem = false;
+        }
+    }
+    return $tem;
+}
+
+// Grava quem incluiu a linha (só se ainda estiver vazio — nunca sobrescreve).
+function marcarCriadoPorProgramacao(mysqli $conn, int $id, ?string $login = null): void
+{
+    $login = $login ?? loginUsuarioLogado();
+    if ($id <= 0 || $login === null || $login === '' || !programacaoTemCriadoPor($conn)) {
+        return;
+    }
+    $stmt = mysqli_prepare($conn, "UPDATE programacao SET criado_por = ? WHERE id = ? AND (criado_por IS NULL OR TRIM(criado_por) = '')");
+    mysqli_stmt_bind_param($stmt, 'si', $login, $id);
+    mysqli_stmt_execute($stmt);
+    mysqli_stmt_close($stmt);
+}
+
 function parseDataProgramacao(string $valor): ?string
 {
     $valor = trim($valor);
@@ -439,6 +484,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                             $idNovoImportado = (int) mysqli_stmt_insert_id($stmtInsert);
                             $idsInseridosNestaImportacao[$idNovoImportado] = true;
                             marcarOrigemProgramacao($conn, $idNovoImportado, 'csv');
+                            marcarCriadoPorProgramacao($conn, $idNovoImportado);
                         } else {
                             $erros++;
                             $mensagens[] = "⚠️ Erro na linha $linhaNum: " . mysqli_stmt_error($stmtInsert);
@@ -975,10 +1021,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'sincron
             $etaPorProcesso[$l['processo']] = substr((string) $l['prevista'], 0, 10);
         }
 
+        // Quem incluiu o processo (coluna criado_por em Processos, se já existir) vai
+        // como Comprador da linha criada na Programação; sem ela, vale quem sincronizou.
+        $resColCriadoImp = @mysqli_query($connImp, "SHOW COLUMNS FROM processos LIKE 'criado_por'");
+        $exprCriadoImp = ($resColCriadoImp && mysqli_num_rows($resColCriadoImp) > 0) ? "MAX(NULLIF(TRIM(criado_por), ''))" : 'NULL';
         $resProc = mysqli_query($connImp, "
             SELECT TRIM(processo) AS processo, TRIM(COALESCE(po, '')) AS po, TRIM(codigo_componente) AS componente,
                    SUM(COALESCE(quantidade, 0)) AS quantidade, MAX(preco) AS preco, MAX(NULLIF(TRIM(moeda), '')) AS moeda,
-                   MAX(NULLIF(TRIM(planta), '')) AS planta
+                   MAX(NULLIF(TRIM(planta), '')) AS planta, $exprCriadoImp AS criado_por
             FROM processos
             WHERE processo IS NOT NULL AND TRIM(processo) <> ''
               AND codigo_componente IS NOT NULL AND TRIM(codigo_componente) <> ''
@@ -1141,6 +1191,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'sincron
             $idNova = (int) mysqli_stmt_insert_id($stmtInsere);
             $idsCriadas[] = $idNova;
             $marcarSync($idNova, 'criada');
+            marcarCriadoPorProgramacao($conn, $idNova, ($l['criado_por'] ?? null) ?: null);
         }
 
         // Remoção: linha PENDENTE da Programação cujo componente não está mais no
@@ -1240,7 +1291,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'inserir
         $stmtInsManual = mysqli_prepare($conn, "INSERT INTO programacao (codigo_componente, po, processo, data, quantidade, preco, moeda, planta) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
         mysqli_stmt_bind_param($stmtInsManual, "ssssddss", $componenteManual, $poManual, $processoManual, $dataManual, $quantidadeManual, $precoManual, $moedaManual, $plantaManual);
         mysqli_stmt_execute($stmtInsManual);
-        marcarOrigemProgramacao($conn, (int) mysqli_stmt_insert_id($stmtInsManual), 'manual');
+        $idNovoManual = (int) mysqli_stmt_insert_id($stmtInsManual);
+        marcarOrigemProgramacao($conn, $idNovoManual, 'manual');
+        marcarCriadoPorProgramacao($conn, $idNovoManual);
         mysqli_stmt_close($stmtInsManual);
         $flash = 'inserido';
     }
@@ -1779,7 +1832,8 @@ $somaProgramacao = (float) (mysqli_fetch_assoc($resultSoma)['soma'] ?? 0);
 // Exportação CSV: traz TODOS os registros filtrados
 if (($_GET['exportar'] ?? '') === 'csv') {
     $sqlExport = "SELECT p.codigo_componente, p.po, p.processo, p.planta, p.data, p.quantidade, p.importado, p.atendido,
-                         p.preco, p.moeda, p.data_recebida, p.quantidade_recebida, bg.pn
+                         p.preco, p.moeda, p.data_recebida, p.quantidade_recebida, bg.pn,
+                         " . (programacaoTemCriadoPor($conn) ? "p.criado_por" : "NULL AS criado_por") . "
                   FROM programacao p
                   LEFT JOIN (
                       SELECT TRIM(codigo_componente) AS codigo_componente,
@@ -1828,7 +1882,7 @@ if (($_GET['exportar'] ?? '') === 'csv') {
             [
                 $linha['codigo_componente'], $linha['pn'] ?? '', $linha['po'] ?? '', $linha['processo'] ?? '', $linha['planta'] ?? '', $precoExportado, $linha['moeda'] ?? '', $data,
                 $quantidadeExportada, $importadoExportado, $totalPedidoExportado,
-                $compradoresBom[trim((string) $linha['codigo_componente'])] ?? '', $dataRecebidaExportada,
+                trim((string) ($linha['criado_por'] ?? '')) !== '' ? trim((string) $linha['criado_por']) : ($compradoresBom[trim((string) $linha['codigo_componente'])] ?? ''), $dataRecebidaExportada,
                 $quantidadeRecebidaExportada, $saldoExportado, ((int) ($linha['atendido'] ?? 0) === 1) ? 'Sim' : 'Não',
             ],
             ';',
@@ -1843,6 +1897,7 @@ if (($_GET['exportar'] ?? '') === 'csv') {
 $sql = "SELECT p.id, p.codigo_componente, p.po, p.processo, p.planta, p.data, p.quantidade, p.importado, p.atendido, COALESCE(p.bloqueado, 0) AS bloqueado,
                p.preco, p.moeda, p.data_recebida, p.quantidade_recebida,
                " . (programacaoTemColunasSync($conn) ? "p.origem, p.sync_em, p.sync_acao" : "NULL AS origem, NULL AS sync_em, NULL AS sync_acao") . ",
+               " . (programacaoTemCriadoPor($conn) ? "p.criado_por" : "NULL AS criado_por") . ",
                bg.descricao, bg.fornecedores, bg.pn
         FROM programacao p
         LEFT JOIN (
@@ -2260,7 +2315,7 @@ $hojePeriodo = new DateTimeImmutable('today');
                             <th class="text-center">Data</th>
                             <th class="text-end">Quantidade</th>
                             <th class="text-end" title="Preço × Quantidade">Total Pedido</th>
-                            <th title="Da BOM">Comprador</th>
+                            <th title="Login de quem incluiu a linha (CSV, manual ou sincronização). Em cinza: linha antiga, comprador da BOM">Comprador</th>
                             <th>Data Recebida</th>
                             <th class="text-end">Quantidade Recebida</th>
                             <th class="text-end" title="Quantidade Recebida − Quantidade">Saldo</th>
@@ -2390,8 +2445,17 @@ $hojePeriodo = new DateTimeImmutable('today');
                                     <td class="text-end text-muted js-total-pedido" data-total-id="<?php echo $idLinha; ?>" title="Calculado automaticamente: Preço × Quantidade">
                                         <?php echo $totalPedidoLinha !== null ? number_format($totalPedidoLinha, 2, ',', '.') : '—'; ?>
                                     </td>
-                                    <?php $compradorLinha = $compradoresBom[trim((string) ($row['codigo_componente'] ?? ''))] ?? ''; ?>
-                                    <td title="<?php echo h($compradorLinha); ?>"><?php echo $compradorLinha !== '' ? h($compradorLinha) : '—'; ?></td>
+                                    <?php
+                                        // Comprador = login de quem incluiu a linha. Linha antiga (sem esse
+                                        // registro) mostra o comprador da BOM, em cinza.
+                                        $criadoPorLinha = trim((string) ($row['criado_por'] ?? ''));
+                                        $compradorBomLinha = $compradoresBom[trim((string) ($row['codigo_componente'] ?? ''))] ?? '';
+                                    ?>
+                                    <?php if ($criadoPorLinha !== ''): ?>
+                                        <td title="Incluído por <?php echo h($criadoPorLinha); ?>"><?php echo h($criadoPorLinha); ?></td>
+                                    <?php else: ?>
+                                        <td class="text-muted fst-italic" title="<?php echo h($compradorBomLinha !== '' ? 'Da BOM — linha incluída antes de registrar quem incluiu' : 'Sem registro de quem incluiu'); ?>"><?php echo $compradorBomLinha !== '' ? h($compradorBomLinha) : '—'; ?></td>
+                                    <?php endif; ?>
                                     <td class="text-center celula-editavel"
                                         data-id="<?php echo $idLinha; ?>" data-campo="data_recebida"
                                         data-valor-bruto="<?php echo h(formatarDataBrProgramacao($row['data_recebida'] ?? null)); ?>"

@@ -21,6 +21,38 @@ try {
     // coluna ncm ainda não criada em parametros_importacao: segue sem preencher
 }
 
+// ---------- Comprador = login de quem incluiu a linha (coluna criado_por) ----------
+// Mesmo login do MRP (sessão). Sem a coluna no banco, nada é gravado e a coluna
+// Comprador segue mostrando o comprador da BOM.
+if (!function_exists('loginUsuarioLogado')) {
+    function loginUsuarioLogado(): ?string
+    {
+        if (session_status() === PHP_SESSION_NONE) {
+            @session_start();
+        }
+        foreach (['usuario_nome', 'nome', 'usuario', 'login', 'email'] as $chave) {
+            if (!empty($_SESSION[$chave]) && is_string($_SESSION[$chave])) {
+                return mb_substr(trim($_SESSION[$chave]), 0, 100);
+            }
+        }
+        return null;
+    }
+}
+
+function processosTemCriadoPor(mysqli $conn): bool
+{
+    static $tem = null;
+    if ($tem === null) {
+        try {
+            $res = @mysqli_query($conn, "SHOW COLUMNS FROM processos LIKE 'criado_por'");
+            $tem = $res && mysqli_num_rows($res) > 0;
+        } catch (Throwable $e) {
+            $tem = false;
+        }
+    }
+    return $tem;
+}
+
 function h(mixed $valor): string
 {
     return htmlspecialchars((string) $valor, ENT_QUOTES, 'UTF-8');
@@ -951,11 +983,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                     $flushLote = function () use ($conn, &$lote, &$importados, &$erros, &$mensagens) {
                         if (empty($lote)) return;
                         $campos = ['processo', 'status', 'solicitacao', 'categoria', 'planta', 'po', 'modal', 'projeto', 'material', 'codigo_componente', 'descricao', 'quantidade', 'hscode', 'ncm', 'fornecedor', 'preco', 'total', 'moeda', 'tipo', 'ffw', 'obs', 'controla_estoque'];
+                        // Comprador = login de quem importou o CSV
+                        $gravarCriadoPor = processosTemCriadoPor($conn);
+                        if ($gravarCriadoPor) {
+                            $campos[] = 'criado_por';
+                        }
+                        $loginImportacao = loginUsuarioLogado();
                         $linhasSql = [];
                         $todosValores = [];
                         foreach ($lote as $linhaLote) {
                             $linhasSql[] = '(' . implode(',', array_fill(0, count($campos), '?')) . ')';
                             foreach ($linhaLote as $v) { $todosValores[] = $v; }
+                            if ($gravarCriadoPor) { $todosValores[] = $loginImportacao; }
                         }
                         $sql = 'INSERT INTO processos (' . implode(',', $campos) . ') VALUES ' . implode(', ', $linhasSql);
                         $stmt = mysqli_prepare($conn, $sql);
@@ -1420,6 +1459,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'cadastr
             $controlaEstoqueManual
         );
         if (mysqli_stmt_execute($stmt)) {
+            // Comprador = login de quem cadastrou
+            $idNovoProc = (int) mysqli_stmt_insert_id($stmt);
+            $loginCadastro = loginUsuarioLogado();
+            if ($idNovoProc > 0 && $loginCadastro !== null && processosTemCriadoPor($conn)) {
+                $stmtCriado = mysqli_prepare($conn, "UPDATE processos SET criado_por = ? WHERE id = ?");
+                mysqli_stmt_bind_param($stmtCriado, 'si', $loginCadastro, $idNovoProc);
+                mysqli_stmt_execute($stmtCriado);
+                mysqli_stmt_close($stmtCriado);
+            }
             $mensagens[] = $processoExistente !== ''
                 ? "✅ Componente incluído no processo \"$processo\"."
                 : "✅ Processo \"$processo\" cadastrado (código gerado automaticamente).";
@@ -2052,7 +2100,7 @@ if (!empty($codigosPagina)) {
                             <th>Preço</th>
                             <th>Total</th>
                             <th>Moeda</th>
-                            <th title="Da BOM do MRP (pelo código do componente)">Comprador</th>
+                            <th title="Login de quem incluiu a linha (cadastro manual ou CSV). Em cinza: linha antiga, comprador da BOM do MRP">Comprador</th>
                             <th class="text-center" title="Sim = processo já cadastrado no Follow; Não = ainda falta cadastrar">Follow</th>
                             <th>Obs</th>
                             <th class="no-print">Excluir</th>
@@ -2128,8 +2176,17 @@ if (!empty($codigosPagina)) {
                                     <td class="celula-editavel col-preco" data-id="<?php echo $id; ?>" data-campo="preco" data-valor-bruto="<?php echo $r['preco'] !== null ? numeroBr($r['preco']) : ''; ?>"><?php echo numeroBr($r['preco']); ?></td>
                                     <td class="col-total"><?php echo numeroBr($r['total']); ?></td>
                                     <td class="celula-editavel" data-id="<?php echo $id; ?>" data-campo="moeda" data-valor-bruto="<?php echo h($r['moeda'] ?? ''); ?>"><?php echo h($r['moeda'] ?: '—'); ?></td>
-                                    <?php $compradorRow = $compradoresBom[trim((string) ($r['codigo_componente'] ?? ''))] ?? ''; ?>
-                                    <td title="<?php echo h($compradorRow); ?>"><?php echo $compradorRow !== '' ? h($compradorRow) : '—'; ?></td>
+                                    <?php
+                                        // Comprador = login de quem incluiu a linha. Linha antiga (sem esse
+                                        // registro) mostra o comprador da BOM do MRP, em cinza.
+                                        $criadoPorRow = trim((string) ($r['criado_por'] ?? ''));
+                                        $compradorRow = $compradoresBom[trim((string) ($r['codigo_componente'] ?? ''))] ?? '';
+                                    ?>
+                                    <?php if ($criadoPorRow !== ''): ?>
+                                        <td title="Incluído por <?php echo h($criadoPorRow); ?>"><?php echo h($criadoPorRow); ?></td>
+                                    <?php else: ?>
+                                        <td class="text-muted fst-italic" title="<?php echo h($compradorRow !== '' ? 'Da BOM do MRP — linha incluída antes de registrar quem incluiu' : 'Sem registro de quem incluiu'); ?>"><?php echo $compradorRow !== '' ? h($compradorRow) : '—'; ?></td>
+                                    <?php endif; ?>
                                     <td class="text-center">
                                         <?php if (!empty($r['tem_follow'])): ?>
                                             <span class="status-badge status-ok" title="Processo já cadastrado no Follow">Sim</span>
