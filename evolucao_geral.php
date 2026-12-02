@@ -98,9 +98,10 @@ $busca = trim($_GET['busca'] ?? '');
 $fornecedor = trim($_GET['fornecedor'] ?? '');
 $projeto = trim($_GET['projeto'] ?? '');
 
-$porPagina = (int) ($_GET['por_pagina'] ?? 20);
+// Padrão: 50 componentes por página
+$porPagina = (int) ($_GET['por_pagina'] ?? 50);
 if (!in_array($porPagina, [10, 20, 50], true)) {
-    $porPagina = 20;
+    $porPagina = 50;
 }
 $pagina = max(1, (int) ($_GET['pagina'] ?? 1));
 
@@ -720,16 +721,27 @@ try {
         .evolucao-table td.cel-componente.marcado { background: #ffb366 !important; }
         /* Tela larga, igual à Programação (98% da largura da janela) */
         .dashboard-container { max-width: 98vw !important; }
-        .scroll-wrapper { max-height: 75vh; overflow: auto; border: 1px solid #dce4ec; border-radius: 12px; }
+        /* Tabela ocupa a altura que sobra da janela (topo compacto) */
+        .scroll-wrapper { max-height: calc(100vh - 215px); min-height: 300px; overflow: auto; border: 1px solid #dce4ec; border-radius: 12px; }
+        /* Topo compacto: cabeçalho, filtros e barra da projeção mais baixos,
+           pra sobrar mais espaço pra tabela de componentes */
+        .topbar { padding-top: 10px !important; padding-bottom: 10px !important; }
+        .topbar h1 { font-size: 1.35rem; margin: 0; }
+        .topbar .btn-sm { padding: 2px 8px; font-size: .78rem; }
+        .filtros-compactos { background: #fff; border: 1px solid #dce4ec; border-radius: 12px; padding: 8px 12px; }
+        .barra-projecao { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; }
+        .table-card .pagination-bar { padding: 6px 12px; }
+        .filtros-compactos .form-control, .filtros-compactos .form-select,
+        .barra-projecao .form-select { min-height: 31px; }
+        .barra-projecao .info { font-size: .82rem; color: #536578; }
+        .barra-projecao .info strong { color: #1d2b3a; }
     </style>
 </head>
 <body>
     <header class="topbar">
         <div class="container-fluid dashboard-container d-flex flex-wrap align-items-center justify-content-between gap-3">
             <div>
-                <span class="eyebrow">Supply Chain • Planejamento de materiais</span>
-                <h1>Evolução geral do estoque</h1>
-                <p class="mb-0">Saldo projetado dia a dia, vários componentes lado a lado</p>
+                <h1 title="Saldo projetado dia a dia, vários componentes lado a lado">Evolução geral do estoque</h1>
             </div>
             <nav class="d-flex flex-wrap gap-2" aria-label="Ações do sistema">
                 <a class="btn btn-light btn-sm" href="index.php">🏠 Dashboard</a>
@@ -745,54 +757,42 @@ try {
         </div>
     </header>
 
-    <main class="container-fluid dashboard-container py-4">
+    <main class="container-fluid dashboard-container py-2">
         <?php if ($erroGeral !== null): ?>
             <div class="alert alert-danger" role="alert"><?php echo h($erroGeral); ?></div>
         <?php else: ?>
 
-        <section class="filter-panel mb-4">
-            <div class="section-heading">
-                <div>
-                    <span class="eyebrow text-primary">Filtros</span>
-                    <h2>Escolha quais componentes ver</h2>
-                </div>
-                <a class="btn btn-outline-secondary btn-sm" href="evolucao_geral.php">Limpar filtros</a>
+        <form method="GET" class="filtros-compactos row g-2 align-items-center mb-2">
+            <input type="hidden" name="por_pagina" value="<?php echo (int) $porPagina; ?>">
+            <div class="col-12 col-lg-4">
+                <input class="form-control form-control-sm" id="busca" name="busca" value="<?php echo h($busca); ?>" placeholder="Componente, material ou descrição (vários: 12057429;12010498)" title="Componente, material ou descrição — vários separados por ;">
             </div>
-            <form method="GET" class="row g-3 align-items-end">
-                <div class="col-12 col-lg-4">
-                    <label class="form-label" for="busca">Componente, material ou descrição <small class="text-muted">(vários separados por ;)</small></label>
-                    <input class="form-control" id="busca" name="busca" value="<?php echo h($busca); ?>" placeholder="Ex.: 12057429;12010498 ou clip">
-                </div>
-                <div class="col-6 col-md-4 col-lg-3">
-                    <label class="form-label" for="fornecedor">Fornecedor</label>
-                    <select class="form-select" id="fornecedor" name="fornecedor">
-                        <option value="">Todos</option>
-                        <?php foreach ($fornecedores as $opcao): ?>
-                            <option value="<?php echo h($opcao); ?>" <?php echo $fornecedor === $opcao ? 'selected' : ''; ?>><?php echo h($opcao); ?></option>
-                        <?php endforeach; ?>
-                    </select>
-                </div>
-                <div class="col-6 col-md-4 col-lg-3">
-                    <label class="form-label" for="projeto">Projeto</label>
-                    <select class="form-select" id="projeto" name="projeto">
-                        <option value="">Todos</option>
-                        <?php foreach ($projetos as $opcao): ?>
-                            <option value="<?php echo h($opcao); ?>" <?php echo $projeto === $opcao ? 'selected' : ''; ?>><?php echo h($opcao); ?></option>
-                        <?php endforeach; ?>
-                    </select>
-                </div>
-                <div class="col-6 col-md-4 col-lg-1 d-grid">
-                    <button class="btn btn-primary" type="submit">Aplicar</button>
-                </div>
-            </form>
-        </section>
+            <div class="col-6 col-lg-3">
+                <select class="form-select form-select-sm" id="fornecedor" name="fornecedor" title="Fornecedor">
+                    <option value="">Fornecedor: todos</option>
+                    <?php foreach ($fornecedores as $opcao): ?>
+                        <option value="<?php echo h($opcao); ?>" <?php echo $fornecedor === $opcao ? 'selected' : ''; ?>><?php echo h($opcao); ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div class="col-6 col-lg-3">
+                <select class="form-select form-select-sm" id="projeto" name="projeto" title="Projeto">
+                    <option value="">Projeto: todos</option>
+                    <?php foreach ($projetos as $opcao): ?>
+                        <option value="<?php echo h($opcao); ?>" <?php echo $projeto === $opcao ? 'selected' : ''; ?>><?php echo h($opcao); ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div class="col-12 col-lg-2 d-flex gap-2">
+                <button class="btn btn-primary btn-sm flex-grow-1" type="submit">Aplicar</button>
+                <a class="btn btn-outline-secondary btn-sm" href="evolucao_geral.php">Limpar</a>
+            </div>
+        </form>
 
         <section class="table-card">
-            <div class="table-toolbar">
-                <div>
-                    <span class="eyebrow text-primary">Projeção</span>
-                    <h2>Saldo dia a dia por componente</h2>
-                    <p><?php echo numeroBr($totalComponentes); ?> componente(s) encontrado(s) • de <?php echo h($hoje->format('d/m/Y')); ?> até <?php echo h($dataLimite->format('d/m/Y')); ?> • coluna amarela = hoje</p>
+            <div class="barra-projecao">
+                <div class="info">
+                    <strong>Saldo dia a dia</strong> • <?php echo numeroBr($totalComponentes); ?> componente(s) • de <?php echo h($hoje->format('d/m/Y')); ?> até <?php echo h($dataLimite->format('d/m/Y')); ?> • coluna amarela = hoje
                 </div>
                 <form method="GET" class="d-flex align-items-center gap-2">
                     <?php foreach ($_GET as $chave => $valor): ?>
@@ -800,9 +800,9 @@ try {
                             <input type="hidden" name="<?php echo h($chave); ?>" value="<?php echo h($valor); ?>">
                         <?php endif; ?>
                     <?php endforeach; ?>
-                    <a class="btn btn-outline-success btn-sm" href="<?php echo h(urlComGeral(['exportar' => 'xlsx', 'pagina' => null])); ?>">📊 Exportar Excel</a>
-                    <label class="small text-muted text-nowrap" for="por_pagina">Componentes por página</label>
-                    <select class="form-select form-select-sm" id="por_pagina" name="por_pagina" onchange="this.form.submit()">
+                    <a class="btn btn-outline-success btn-sm text-nowrap" href="<?php echo h(urlComGeral(['exportar' => 'xlsx', 'pagina' => null])); ?>">📊 Exportar Excel</a>
+                    <label class="small text-muted text-nowrap" for="por_pagina">Por página</label>
+                    <select class="form-select form-select-sm" id="por_pagina" name="por_pagina" onchange="this.form.submit()" style="width:auto">
                         <?php foreach ([10, 20, 50] as $quantidade): ?>
                             <option value="<?php echo $quantidade; ?>" <?php echo $porPagina === $quantidade ? 'selected' : ''; ?>><?php echo $quantidade; ?></option>
                         <?php endforeach; ?>
