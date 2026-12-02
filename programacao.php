@@ -1708,18 +1708,11 @@ if ($fornecedorFiltro !== '') {
 if ($mesFiltro !== '') {
     $inicioMes = $mesFiltro . '-01';
     $inicioProximoMes = date('Y-m-d', strtotime($inicioMes . ' +1 month'));
-    if ($filtro === 'pendente') {
-        // Pendentes: mostra o mês escolhido E tudo o que ficou pendente de meses
-        // anteriores (atrasados, ainda não recebidos) — é o que precisa cobrar.
-        $condicoes[] = "p.data < ?";
-        $params[] = $inicioProximoMes;
-        $tipos .= 's';
-    } else {
-        $condicoes[] = "p.data >= ? AND p.data < ?";
-        $params[] = $inicioMes;
-        $params[] = $inicioProximoMes;
-        $tipos .= 'ss';
-    }
+    // Só o mês escolhido, em qualquer situação (pra ver os atrasados, é só limpar o mês).
+    $condicoes[] = "p.data >= ? AND p.data < ?";
+    $params[] = $inicioMes;
+    $params[] = $inicioProximoMes;
+    $tipos .= 'ss';
 }
 
 $where = $condicoes ? ('WHERE ' . implode(' AND ', $condicoes)) : '';
@@ -2173,7 +2166,7 @@ $hojePeriodo = new DateTimeImmutable('today');
                     </select>
                 </div>
                 <div class="col-auto">
-                    <input type="month" name="mes" class="form-control form-control-sm" title="Mês (pela coluna Data). Com situação Pendente, inclui também os pendentes atrasados de meses anteriores." value="<?php echo h($mesFiltro); ?>" onchange="this.form.submit()">
+                    <input type="month" name="mes" class="form-control form-control-sm" title="Mês (pela coluna Data): mostra só as linhas desse mês. Pra ver os atrasados, limpe o mês." value="<?php echo h($mesFiltro); ?>" onchange="this.form.submit()">
                 </div>
                 <?php if (!empty($sincronizacoesDisponiveis) || $syncFiltro !== ''): ?>
                 <div class="col-auto">
