@@ -1562,14 +1562,16 @@ if ($codigosPaginaBom) {
 
                     <hr>
                     <small class="text-muted">
-                        <strong>Colunas esperadas no CSV</strong> (primeira linha = cabeçalho, qualquer ordem):<br>
-                        <code>planta, projeto, material, tipo, fornecedor, codigo_componente, pn, modelo, descricao, ncm, consumo, um, mrp</code><br>
-                        A coluna <code>ncm</code> é opcional.<br>
-                        A coluna <code>modelo</code> é opcional — se vier no CSV, é importada junto; se não vier (ou estiver vazia), fica em branco e dá pra preencher depois com duplo clique.<br>
-                        A coluna <code>mrp</code> é opcional: use <code>S</code> para componente ativo (conta no cálculo de demanda) ou <code>N</code> para substituído (fica só como histórico, não conta no cálculo). Se não vier no CSV, é tratado como ativo. Você também pode clicar direto no badge S/N na tabela abaixo pra alternar, sem precisar reimportar o CSV.<br>
-                        A coluna <code>moeda</code> é opcional — sem ela, entra <strong>BRL</strong> (dá pra trocar depois com duplo clique).<br>
-                        As colunas <code>net_price</code> (ou <code>Net Price</code>), <code>ipi, pis, cofins, icms</code> (aceita também <code>IPI %</code> etc.) também são opcionais no CSV — se não vierem, ficam em branco e dá pra digitar direto na tela (duplo clique). O <strong>Preço</strong> é sempre calculado automaticamente a partir delas, nunca é importado nem digitado diretamente.<br>
-                        Separador: vírgula ou ponto e vírgula (detectado automaticamente).
+                        <strong>Colunas do CSV</strong> (primeira linha = cabeçalho, qualquer ordem; maiúscula/minúscula, acento e espaço no nome não importam):<br>
+                        <strong>Obrigatórias</strong> (em todas as linhas — se faltar em alguma, nada é importado): <code>material</code>, <code>codigo_componente</code> (ou <code>componente</code> / <code>part number</code>), <code>descricao</code> (ou <code>description</code>) e <code>consumo</code> (ou <code>quantidade</code>).<br>
+                        <strong>Opcionais:</strong> <code>planta, projeto, tipo, fornecedor, pn, modelo, um</code> (ou <code>unidade</code>), <code>comprador</code> (ou <code>buyer</code>), <code>mrp, planejamento, moeda, net_price, ipi, pis, cofins, icms</code>.<br>
+                        • <code>comprador</code>: nome do comprador do componente (aparece também no Processos de Importação).<br>
+                        • <code>mrp</code>: <code>S</code> = ativo (conta na demanda) ou <code>N</code> = só histórico. Sem a coluna, entra como ativo. <code>planejamento</code>: <code>S</code> ou <code>N</code> (sem a coluna = <code>S</code>; com <code>mrp</code> = <code>N</code>, vira <code>N</code> sempre).<br>
+                        • <code>moeda</code>: sem ela (ou vazia), entra <strong>BRL</strong>.<br>
+                        • <code>net_price</code> (ou <code>Net Price</code>), <code>ipi, pis, cofins, icms</code> (aceita <code>IPI %</code> etc.): se não vierem, ficam em branco (PIS/COFINS vazios usam 1,65% / 7,60%). O <strong>Preço</strong> é sempre calculado, nunca importado.<br>
+                        • <code>Status</code> (Project/Handover) e <code>Substitui</code> não vêm do CSV — são ajustados na tela.<br>
+                        <strong>Atenção:</strong> a importação <strong>acrescenta</strong> linhas, não atualiza as que já existem. Pra corrigir uma coluna (ex.: comprador) em linhas que já estão na BOM, use duplo clique na tela, ou marque <em>Limpar tabela</em> e suba a BOM completa — senão as linhas ficam duplicadas.<br>
+                        O CSV exportado por esta tela pode ser reimportado. Números aceitam "1,5" ou "1.5". Separador: vírgula ou ponto e vírgula (detectado automaticamente).
                     </small>
                 </div>
             </div>
