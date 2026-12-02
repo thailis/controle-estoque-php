@@ -902,7 +902,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                     $mensagens[] = "❌ Importação bloqueada: o CSV não tem a(s) coluna(s) " . implode(', ', $colunasAusentes) . ". Nada foi importado.";
                 } elseif ($linhasComFalta) {
                     $csvBloqueado = true;
-                    $mensagens[] = "❌ Importação bloqueada: " . count($linhasComFalta) . " linha(s) sem Material, Componente, Descrição ou Quantidade. Corrija o arquivo e importe de novo — nada foi importado (nem a tabela foi limpa).";
+                    $mensagens[] = "❌ Importação bloqueada: " . count($linhasComFalta) . " linha(s) sem Material, Componente, Descrição ou Quantidade. Corrija o arquivo e importe de novo — nada foi importado.";
                     foreach (array_slice($linhasComFalta, 0, 15) as $msgFalta) {
                         $mensagens[] = "⚠️ " . $msgFalta;
                     }
@@ -911,11 +911,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                     }
                 }
 
-                if (!$csvBloqueado) {
-                if (isset($_POST['limpar_tabela'])) {
-                    mysqli_query($conn, "TRUNCATE TABLE bomnova");
-                    $mensagens[] = "🗑️ Tabela 'bomnova' esvaziada antes da importação.";
+                // Coluna sem nome no cabeçalho: os valores dela são ignorados — avisa qual é
+                $colunasSemNome = [];
+                foreach ($cabecalho as $idxCab => $nomeCab) {
+                    if (trim((string) $nomeCab) === '') { $colunasSemNome[] = $idxCab + 1; }
                 }
+                if (!$csvBloqueado && $colunasSemNome) {
+                    $mensagens[] = "⚠️ Coluna(s) sem nome no cabeçalho (posição " . implode(', ', $colunasSemNome) . ") — os valores dela(s) foram ignorados. Se for a unidade, chame a coluna de U.M.";
+                }
+
+                if (!$csvBloqueado) {
+                // (Opção "Limpar tabela antes de importar" removida: a importação só acrescenta linhas.)
 
                 // Insere em lotes (várias linhas por comando INSERT) para reduzir o número
                 // de viagens de rede até o banco — essencial em conexões de alta latência
@@ -1025,7 +1031,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                     // e a coluna não vier no arquivo (ou vier com valor inválido),
                     // assume 'S' — comportamento igual ao que já existia antes dessa
                     // coluna existir.
-                    $planejamentoBruto = $pegar('planejamento');
+                    $planejamentoBruto = $pegar('planejamento', 'plan');
                     $planejamento = $planejamentoBruto !== null ? strtoupper(trim($planejamentoBruto)) : null;
                     if ($mrp === 'N') {
                         $planejamento = 'N';
@@ -1543,17 +1549,9 @@ if ($codigosPaginaBom) {
                     <?php endif; ?>
 
                     <form method="POST" enctype="multipart/form-data" class="row g-2 align-items-end">
-                        <div class="col-12 col-md-6">
+                        <div class="col-12 col-md-10">
                             <label class="form-label">Arquivo CSV</label>
                             <input type="file" name="arquivo_csv" accept=".csv" class="form-control" required>
-                        </div>
-                        <div class="col-12 col-md-4">
-                            <div class="form-check">
-                                <input class="form-check-input" type="checkbox" name="limpar_tabela" id="limpar_tabela">
-                                <label class="form-check-label" for="limpar_tabela">
-                                    Limpar tabela antes de importar
-                                </label>
-                            </div>
                         </div>
                         <div class="col-12 col-md-2">
                             <button type="submit" class="btn btn-primary w-100">Importar</button>
@@ -1564,13 +1562,13 @@ if ($codigosPaginaBom) {
                     <small class="text-muted">
                         <strong>Colunas do CSV</strong> (primeira linha = cabeçalho, qualquer ordem; maiúscula/minúscula, acento e espaço no nome não importam):<br>
                         <strong>Obrigatórias</strong> (em todas as linhas — se faltar em alguma, nada é importado): <code>material</code>, <code>codigo_componente</code> (ou <code>componente</code> / <code>part number</code>), <code>descricao</code> (ou <code>description</code>) e <code>consumo</code> (ou <code>quantidade</code>).<br>
-                        <strong>Opcionais:</strong> <code>planta, projeto, tipo, fornecedor, pn, modelo, um</code> (ou <code>unidade</code>), <code>comprador</code> (ou <code>buyer</code>), <code>mrp, planejamento, moeda, net_price, ipi, pis, cofins, icms</code>.<br>
+                        <strong>Opcionais:</strong> <code>planta, projeto, tipo, fornecedor, pn, modelo, um</code> (ou <code>unidade</code>), <code>comprador</code> (ou <code>buyer</code>), <code>mrp, planejamento</code> (ou <code>plan</code>), <code>moeda, net_price, ipi, pis, cofins, icms</code>. Coluna sem nome no cabeçalho é ignorada.<br>
                         • <code>comprador</code>: nome do comprador do componente (aparece também no Processos de Importação).<br>
                         • <code>mrp</code>: <code>S</code> = ativo (conta na demanda) ou <code>N</code> = só histórico. Sem a coluna, entra como ativo. <code>planejamento</code>: <code>S</code> ou <code>N</code> (sem a coluna = <code>S</code>; com <code>mrp</code> = <code>N</code>, vira <code>N</code> sempre).<br>
                         • <code>moeda</code>: sem ela (ou vazia), entra <strong>BRL</strong>.<br>
                         • <code>net_price</code> (ou <code>Net Price</code>), <code>ipi, pis, cofins, icms</code> (aceita <code>IPI %</code> etc.): se não vierem, ficam em branco (PIS/COFINS vazios usam 1,65% / 7,60%). O <strong>Preço</strong> é sempre calculado, nunca importado.<br>
                         • <code>Status</code> (Project/Handover) e <code>Substitui</code> não vêm do CSV — são ajustados na tela.<br>
-                        <strong>Atenção:</strong> a importação <strong>acrescenta</strong> linhas, não atualiza as que já existem. Pra corrigir uma coluna (ex.: comprador) em linhas que já estão na BOM, use duplo clique na tela, ou marque <em>Limpar tabela</em> e suba a BOM completa — senão as linhas ficam duplicadas.<br>
+                        <strong>Atenção:</strong> a importação <strong>acrescenta</strong> linhas, não atualiza as que já existem. Pra corrigir uma coluna (ex.: comprador) em linhas que já estão na BOM, use duplo clique na tela — subir de novo linhas que já existem deixa a BOM duplicada.<br>
                         O CSV exportado por esta tela pode ser reimportado. Números aceitam "1,5" ou "1.5". Separador: vírgula ou ponto e vírgula (detectado automaticamente).
                     </small>
                 </div>
