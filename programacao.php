@@ -1661,6 +1661,13 @@ $flashMap = [
                 ? '<br>⚠️ Ficaram de fora por não ter ETA prevista no Follow: <strong>' . htmlspecialchars((string) $_GET['sinc_semdata'], ENT_QUOTES, 'UTF-8') . '</strong> — preencha a data prevista no Follow e sincronize de novo.'
                 : ''),
     ],
+    'planej_ok'     => [
+        (int) ($_GET['pl_sp'] ?? 0) > 0 ? 'warning' : 'success',
+        '✅ Planejamento de Compras: ' . (int) ($_GET['pl_n'] ?? 0) . ' linha(s) criada(s)'
+            . ((int) ($_GET['pl_dup'] ?? 0) > 0 ? ' e ' . (int) $_GET['pl_dup'] . ' que já existia(m) (mesmo componente e data)' : '')
+            . '. <strong>Preencha a PO</strong> com duplo clique na coluna PO.'
+            . ((int) ($_GET['pl_sp'] ?? 0) > 0 ? '<br>⚠️ ' . (int) $_GET['pl_sp'] . ' ficou(aram) de fora por não ter uma planta única — inclua por "Nova programação" informando a planta.' : ''),
+    ],
     'sinc_erro'     => ['danger', '❌ Não foi possível sincronizar com os Processos (conexão com o banco de importação). Tente de novo.'],
 ];
 
@@ -1741,19 +1748,19 @@ if ($periodoFiltro !== '') {
     // Começa a produzir = chegada − TT − LT (BASE = LT + TT dias):
     //   firmado  = já começou a produzir (chegada até hoje + BASE)
     //   checar   = hoje dentro da janela do Checar (30 dias antes de produzir, por 5 dias)
-    //   pendente = antes do Checar (pode alterar)
-    // Fora desses (depois do Checar e antes de produzir) a linha não entra em nenhum filtro.
+    //   pendente = todo o resto que ainda não firmou (antes do Checar OU depois do
+    //              Checar e antes de começar a produzir)
     $antesChecar = (int) MRP_DIAS_CHECAR_ANTES_PRODUCAO;
     $fimChecar = $antesChecar - (int) MRP_DIAS_JANELA_CHECAR;
     $exprBase = "(pcf.frozen_zone_dias + pcf.transit_time_dias)";
     $condPeriodo = [
         'firmado'  => "p.data <= DATE_ADD(?, INTERVAL $exprBase DAY)",
         'checar'   => "p.data >= DATE_ADD(?, INTERVAL $exprBase + $fimChecar DAY) AND p.data <= DATE_ADD(?, INTERVAL $exprBase + $antesChecar DAY)",
-        'pendente' => "p.data > DATE_ADD(?, INTERVAL $exprBase + $antesChecar DAY)",
+        'pendente' => "((p.data > DATE_ADD(?, INTERVAL $exprBase DAY) AND p.data < DATE_ADD(?, INTERVAL $exprBase + $fimChecar DAY)) OR p.data > DATE_ADD(?, INTERVAL $exprBase + $antesChecar DAY))",
     ][$periodoFiltro];
     $condicoes[] = "COALESCE(p.atendido, 0) = 0 AND EXISTS (SELECT 1 FROM parametros_compra pcf WHERE TRIM(pcf.codigo_componente) = TRIM(p.codigo_componente) AND pcf.frozen_zone_dias IS NOT NULL AND pcf.transit_time_dias IS NOT NULL AND $condPeriodo)";
     $hojeFiltroPeriodo = (new DateTimeImmutable('today'))->format('Y-m-d');
-    $qtdDatas = $periodoFiltro === 'checar' ? 2 : 1;
+    $qtdDatas = ['firmado' => 1, 'checar' => 2, 'pendente' => 3][$periodoFiltro];
     for ($iPer = 0; $iPer < $qtdDatas; $iPer++) {
         $params[] = $hojeFiltroPeriodo;
         $tipos .= 's';
@@ -1929,8 +1936,8 @@ while ($row = mysqli_fetch_assoc($result)) {
 }
 
 // Período: começa a produzir = chegada − Transit Time − Lead Time (Parâmetros de Compra).
-// Pendente (pode alterar) → Checar (30 dias antes de produzir, por 5 dias: confirmar ou
-// alterar) → em branco → Firmado (começou a produzir; segue firmado até chegar).
+// Pendente → Checar (30 dias antes de produzir, por 5 dias: confirmar ou alterar) →
+// Pendente → Firmado (começou a produzir; segue firmado até chegar).
 // Ver classificarFrozenZone() em mrp_calculo.php. Sem Lead Time / Transit Time: "—".
 $congelamentoPorComponente = [];
 $codigosPeriodo = array_values(array_unique(array_filter(array_map(fn($r) => trim((string) ($r['codigo_componente'] ?? '')), $rows))));
@@ -2202,7 +2209,7 @@ $hojePeriodo = new DateTimeImmutable('today');
             <div class="alert alert-<?php echo $flashMap[$flash][0]; ?> py-2"><?php echo $flashMap[$flash][1]; ?></div>
         <?php endif; ?>
         <?php if (!empty($idsFiltro)): ?>
-            <div class="alert alert-info py-2">🔎 Mostrando só as <?php echo count($idsFiltro); ?> linha(s) da sincronização. <a class="alert-link" href="programacao.php">Ver tudo</a></div>
+            <div class="alert alert-info py-2">🔎 Mostrando só as <?php echo count($idsFiltro); ?> linha(s) <?php echo $flash === 'planej_ok' ? 'confirmadas no Planejamento de Compras' : 'da sincronização'; ?>. <a class="alert-link" href="programacao.php">Ver tudo</a></div>
         <?php endif; ?>
         <?php if (isset($_GET['excluido'])): ?>
             <div class="alert alert-success py-2">✅ Programação excluída.</div>
@@ -2304,7 +2311,7 @@ $hojePeriodo = new DateTimeImmutable('today');
                     <thead>
                         <tr>
                             <th>Situação</th>
-                            <th title="Começa a produzir = chegada − Transit Time − Lead Time. Pendente = pode alterar; Checar = 30 dias antes de produzir, por 5 dias (confirmar ou alterar); em branco = Checar já passou; Firmado = começou a produzir (não pode alterar)">Período</th>
+                            <th title="Começa a produzir = chegada − Transit Time − Lead Time. Pendente = ainda não firmou; Checar = 30 dias antes de produzir, por 5 dias (confirmar ou alterar); Firmado = começou a produzir (não pode alterar)">Período</th>
                             <th>PO</th>
                             <th title="Processo do site de Importação (ex.: Y26A3P0011)">Processo</th>
                             <th title="Onde o material vai ser recebido">Planta</th>
@@ -2381,7 +2388,7 @@ $hojePeriodo = new DateTimeImmutable('today');
                                         <?php if ($fzLinha === null): ?><?php echo $estaAtendido ? '' : '—'; ?>
                                         <?php elseif ($fzLinha['situacao'] === 'firmado'): ?><span class="badge badge-firmado">Firmado</span>
                                         <?php elseif ($fzLinha['situacao'] === 'checar'): ?><span class="badge badge-periodo-checar">Checar</span>
-                                        <?php elseif ($fzLinha['situacao'] === 'pendente'): ?><span class="badge badge-periodo-pendente">Pendente</span>
+                                        <?php elseif (in_array($fzLinha['situacao'], ['pendente', 'aguardando'], true)): ?><span class="badge badge-periodo-pendente">Pendente</span>
                                         <?php endif; ?>
                                     </td>
                                     <?php $podeEditarLinha = !$estaAtendido; ?>
@@ -2764,7 +2771,7 @@ $hojePeriodo = new DateTimeImmutable('today');
             if (hoje >= producao) { html = '<span class="badge badge-firmado">Firmado</span>'; fim = ' — FIRMADO, não pode alterar'; }
             else if (hoje >= checarIni && hoje <= checarFim) { html = '<span class="badge badge-periodo-checar">Checar</span>'; fim = ' — CHECAR: confirmar ou alterar até ' + fmtData(checarFim); }
             else if (hoje < checarIni) { html = '<span class="badge badge-periodo-pendente">Pendente</span>'; fim = ' — pode alterar'; }
-            else { fim = ' — Checar já passou; firma em ' + fmtData(producao); }
+            else { html = '<span class="badge badge-periodo-pendente">Pendente</span>'; fim = ' — Checar já passou; firma em ' + fmtData(producao); }
             celPeriodo.innerHTML = html;
             celPeriodo.title = 'Chegada ' + fmtData(chegada) + ' • embarque ' + fmtData(embarque) + ' (−' + tt + 'd TT)'
                 + ' • começa a produzir ' + fmtData(producao) + ' (−' + lt + 'd LT)'

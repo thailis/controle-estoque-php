@@ -120,17 +120,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POST['acao'] ?? '', ['si
             ");
             $stmtInsProg = mysqli_prepare($conn, "INSERT INTO programacao (codigo_componente, data, quantidade, moeda, planta) VALUES (?, ?, ?, 'BRL', ?)");
             $criadas = 0; $duplicadas = 0; $semPlanta = 0;
+            $idsConfirmados = []; // criadas + as que já existiam (pra abrir a Programação filtrada nelas)
             mysqli_begin_transaction($conn);
             foreach ($itensSim as $it) {
                 // Programação exige UMA planta (componente em 2+ plantas sem linha por planta fica de fora)
                 if ($it['planta'] === '' || str_contains($it['planta'], ',')) { $semPlanta++; continue; }
                 mysqli_stmt_bind_param($stmtExiste, 'ss', $it['codigo'], $it['data']);
                 mysqli_stmt_execute($stmtExiste);
-                if (mysqli_fetch_assoc(mysqli_stmt_get_result($stmtExiste))) { $duplicadas++; continue; }
+                $linhaJaExiste = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtExiste));
+                if ($linhaJaExiste) { $duplicadas++; $idsConfirmados[] = (int) $linhaJaExiste['id']; continue; }
                 mysqli_stmt_bind_param($stmtInsProg, 'ssds', $it['codigo'], $it['data'], $it['quantidade'], $it['planta']);
                 mysqli_stmt_execute($stmtInsProg);
                 $idNovoProg = (int) mysqli_stmt_insert_id($stmtInsProg);
                 $criadas++;
+                if ($idNovoProg > 0) { $idsConfirmados[] = $idNovoProg; }
                 if ($idNovoProg > 0 && $temOrigem) {
                     mysqli_query($conn, "UPDATE programacao SET origem = 'planejamento' WHERE id = " . $idNovoProg);
                 }
@@ -152,6 +155,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POST['acao'] ?? '', ['si
             mysqli_stmt_close($stmtExiste);
             mysqli_stmt_close($stmtInsProg);
             $flashSim = ['sim' => 'confirmado', 'sim_n' => $criadas, 'sim_dup' => $duplicadas, 'sim_sp' => $semPlanta];
+            // Abre a Programação já filtrada nas linhas confirmadas, pra preencher a PO
+            if (!empty($idsConfirmados)) {
+                header('Location: programacao.php?' . http_build_query([
+                    'filtro' => '',
+                    'ids'    => implode(',', array_slice(array_unique($idsConfirmados), 0, 400)),
+                    'flash'  => 'planej_ok',
+                    'pl_n'   => $criadas,
+                    'pl_dup' => $duplicadas,
+                    'pl_sp'  => $semPlanta,
+                ]));
+                exit;
+            }
         }
     } catch (Throwable $erroSim) {
         try { mysqli_rollback($conn); } catch (Throwable $e) { /* nada a desfazer */ }
