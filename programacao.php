@@ -875,12 +875,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'situaca
         }
     }
 
-    if ($chaveLote !== '' && in_array($situacaoLote, ['atendido', 'pendente'], true)) {
-        $marcarAtendido = $situacaoLote === 'atendido';
+    // "Assumir quantidade → Atendido": copia Quantidade → Quantidade Recebida e Data →
+    // Data Recebida das linhas PENDENTES e marca Atendido (entra no estoque com essa quantidade).
+    if ($chaveLote !== '' && in_array($situacaoLote, ['atendido', 'pendente', 'assumir_atendido'], true)) {
+        $assumirQuantidade = $situacaoLote === 'assumir_atendido';
+        $marcarAtendido = $situacaoLote === 'atendido' || $assumirQuantidade;
         $atendidoAtual = $marcarAtendido ? 0 : 1; // só mexe em quem está na situação oposta
 
         $stmtLinhasLote = mysqli_prepare($conn, "
-            SELECT id, codigo_componente, quantidade_recebida, planta
+            SELECT id, codigo_componente, quantidade, data, quantidade_recebida, planta
             FROM programacao
             WHERE (TRIM(COALESCE(processo, '')) = ? OR TRIM(COALESCE(po, '')) = ?)
               AND COALESCE(atendido, 0) = ?
@@ -910,6 +913,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'situaca
                     if ($marcarAtendido) {
                         $codigoLote = trim((string) $l['codigo_componente']);
                         $qtdRecebidaLote = $l['quantidade_recebida'] !== null ? (float) $l['quantidade_recebida'] : 0.0;
+                        if ($assumirQuantidade) {
+                            // Recebido = exatamente o programado (quantidade e data)
+                            $qtdRecebidaLote = (float) $l['quantidade'];
+                            $dataRecebidaLote = $l['data'];
+                            $stmtAssume = mysqli_prepare($conn, "UPDATE programacao SET quantidade_recebida = ?, data_recebida = ? WHERE id = ?");
+                            mysqli_stmt_bind_param($stmtAssume, 'dsi', $qtdRecebidaLote, $dataRecebidaLote, $idLote);
+                            mysqli_stmt_execute($stmtAssume);
+                            mysqli_stmt_close($stmtAssume);
+                        }
 
                         $stmtDescLote = mysqli_prepare($conn, "SELECT COALESCE(MAX(CASE WHEN mrp IS NULL OR UPPER(TRIM(mrp)) <> 'N' THEN NULLIF(TRIM(descricao), '') END), MAX(NULLIF(TRIM(descricao), '')), '') AS descricao FROM bomnova WHERE TRIM(codigo_componente) = ?");
                         mysqli_stmt_bind_param($stmtDescLote, 's', $codigoLote);
@@ -940,7 +952,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'situaca
                     }
                 }
                 mysqli_commit($conn);
-                $flashLote = $marcarAtendido ? 'lote_atendido' : 'lote_pendente';
+                $flashLote = $assumirQuantidade ? 'lote_assumido' : ($marcarAtendido ? 'lote_atendido' : 'lote_pendente');
                 $qtdLote = count($linhasLote);
             } catch (Throwable $erroLote) {
                 mysqli_rollback($conn);
@@ -1575,7 +1587,7 @@ $busca  = isset($_GET['busca']) ? trim($_GET['busca']) : '';
 // Ao ENTRAR na tela (sem o parâmetro na URL), já abre filtrando só as Pendentes.
 // Se o usuário escolher "Todas as situações" ou "Atendido", o parâmetro vem na URL
 // (mesmo vazio) e a escolha dele é respeitada.
-$filtro = isset($_GET['filtro']) ? trim($_GET['filtro']) : 'pendente'; // '', 'pendente', 'atendido'
+$filtro = isset($_GET['filtro']) ? trim($_GET['filtro']) : 'pendente'; // '', 'pendente', 'atendido', 'parcial' (PO em branco)
 $processoFiltro = isset($_GET['processo']) ? trim($_GET['processo']) : '';
 $fornecedorFiltro = isset($_GET['fornecedor']) ? trim($_GET['fornecedor']) : '';
 // Filtro de mês pela coluna Data (formato AAAA-MM, vindo do <input type="month">)
@@ -1623,6 +1635,7 @@ $flashMap = [
     'erro_dados'    => ['danger', '❌ Componente, data ou quantidade inválidos.'],
     'erro_atendido' => ['warning', '⚠️ Esse item já está atendido — reabra antes de editar.'],
     'lote_atendido' => ['success', '✅ ' . (int) ($_GET['lote_qtd'] ?? 0) . ' linha(s) marcada(s) como Atendido (somadas no estoque pela Quantidade Recebida).'],
+    'lote_assumido' => ['success', '✅ ' . (int) ($_GET['lote_qtd'] ?? 0) . ' linha(s) com a quantidade e a data assumidas (Quantidade Recebida = Quantidade, Data Recebida = Data) e marcada(s) como Atendido.'],
     'lote_pendente' => ['success', '✅ ' . (int) ($_GET['lote_qtd'] ?? 0) . ' linha(s) reaberta(s) como Pendente (entradas de estoque removidas).'],
     'lote_data'     => ['success', '✅ Data alterada em ' . (int) ($_GET['lote_qtd'] ?? 0) . ' linha(s) pendente(s).'],
     'lote_bloqueado' => ['success', '⛔ ' . (int) ($_GET['lote_qtd'] ?? 0) . ' linha(s) Bloqueada(s) — não aparecem mais na Evolução geral nem no Detalhe do componente (o Planejamento continua considerando).'],
@@ -1732,6 +1745,9 @@ if ($filtro === 'pendente') {
     $condicoes[] = "(p.atendido = 0 OR p.atendido IS NULL)";
 } elseif ($filtro === 'atendido') {
     $condicoes[] = "p.atendido = 1";
+} elseif ($filtro === 'parcial') {
+    // Parcial = pedidos com a PO em branco (qualquer situação)
+    $condicoes[] = "TRIM(COALESCE(p.po, '')) = ''";
 }
 
 if ($processoFiltro !== '') {
@@ -2123,6 +2139,7 @@ $hojePeriodo = new DateTimeImmutable('today');
                     <label class="form-label small mb-1">O que alterar</label>
                     <select name="situacao_lote" class="form-select form-select-sm" onchange="document.getElementById('campo_data_lote').style.display = this.value === 'data' ? '' : 'none';">
                         <option value="atendido">Situação → Atendido</option>
+                        <option value="assumir_atendido">Assumir quantidade → Atendido</option>
                         <option value="pendente">Situação → Pendente (reabrir)</option>
                         <option value="data">Data (pendentes)</option>
                         <option value="liberado">Status → ✅ Liberado</option>
@@ -2138,7 +2155,7 @@ $hojePeriodo = new DateTimeImmutable('today');
                     <button type="submit" class="btn btn-success btn-sm">Aplicar a todos</button>
                 </div>
             </form>
-            <small class="text-muted d-block mt-2">Busca exata pelo Processo ou PO. Atendido soma no estoque a Quantidade Recebida de cada linha (vazia entra como 0) — igual ao clique individual. "Data" troca a data de todas as linhas <strong>pendentes</strong> do Processo/PO (as já atendidas não mudam). "Excluir" apaga todas as linhas do Processo/PO e as entradas de estoque que elas geraram. "Status" Liberado/Bloqueado vale pra todas as linhas (Bloqueado só some da Evolução geral e do Detalhe do componente).</small>
+            <small class="text-muted d-block mt-2">Busca exata pelo Processo ou PO. Atendido soma no estoque a Quantidade Recebida de cada linha (vazia entra como 0) — igual ao clique individual. "Assumir quantidade → Atendido" copia a Quantidade e a Data das linhas pendentes para Quantidade Recebida e Data Recebida e marca Atendido. "Data" troca a data de todas as linhas <strong>pendentes</strong> do Processo/PO (as já atendidas não mudam). "Excluir" apaga todas as linhas do Processo/PO e as entradas de estoque que elas geraram. "Status" Liberado/Bloqueado vale pra todas as linhas (Bloqueado só some da Evolução geral e do Detalhe do componente).</small>
             </div>
             <div class="painel-prog px-2 pb-2" data-painel="novo" hidden>
                 <div class="small fw-bold mt-2 mb-2">➕ Nova programação (entrada manual)</div>
@@ -2273,6 +2290,7 @@ $hojePeriodo = new DateTimeImmutable('today');
                         <option value="" <?php echo $filtro === '' ? 'selected' : ''; ?>>Todas as situações</option>
                         <option value="pendente" <?php echo $filtro === 'pendente' ? 'selected' : ''; ?>>Pendente</option>
                         <option value="atendido" <?php echo $filtro === 'atendido' ? 'selected' : ''; ?>>Atendido</option>
+                        <option value="parcial" <?php echo $filtro === 'parcial' ? 'selected' : ''; ?> title="Pedidos com a PO em branco">Parcial (sem PO)</option>
                     </select>
                 </div>
                 <div class="col-auto">
