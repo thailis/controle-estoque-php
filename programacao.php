@@ -263,10 +263,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                 if ($indiceMoeda === false) {
                     $indiceMoeda = null;
                 }
-                // Coluna "planta" opcional — onde o material vai ser recebido
-                $indicePlanta = array_search('planta', $cabecalho, true);
-                if ($indicePlanta === false) {
-                    $indicePlanta = null;
+                // Coluna "planta" OBRIGATÓRIA — onde o material vai ser recebido (sem planta
+                // a linha não pode virar estoque e entra na planta errada no cálculo)
+                $indicePlanta = null;
+                foreach (['planta', 'plant', 'plan'] as $nomePlanta) {
+                    $achouPlanta = array_search($nomePlanta, $cabecalho, true);
+                    if ($achouPlanta !== false) {
+                        $indicePlanta = $achouPlanta;
+                        break;
+                    }
                 }
 
                 // Mostra quais colunas foram reconhecidas (a ordem no arquivo não importa)
@@ -281,6 +286,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                     $mensagens[] = "❌ Não encontrei a coluna do componente. Use 'componente' ou 'codigo_componente' no cabeçalho.";
                 } elseif (empty($paresDataQuantidade)) {
                     $mensagens[] = "❌ Não encontrei nenhuma coluna de quantidade (ex.: 'quantidade', 'quantidade 2'...).";
+                } elseif ($indicePlanta === null) {
+                    $mensagens[] = "❌ Não encontrei a coluna Planta (obrigatória). Inclua uma coluna 'planta' (ex.: 2401, 2402) e importe de novo — nada foi importado.";
                 } else {
                 // "Substituir tudo" (apagava a programação inteira) foi removido de propósito
                 // — mesmo que alguém force modo=substituir, nada é apagado aqui.
@@ -333,6 +340,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                     $moedaLinha = $moedaLinha !== '' ? $moedaLinha : 'BRL';
                     $plantaLinha = $indicePlanta !== null ? trim($linha[$indicePlanta] ?? '') : '';
                     $plantaLinha = $plantaLinha !== '' ? $plantaLinha : null;
+                    // Planta obrigatória: linha sem planta é recusada (não entra na Programação)
+                    if ($plantaLinha === null) {
+                        $erros++;
+                        $mensagens[] = "⚠️ Linha $linhaNum recusada ($codigoComponente): Planta em branco — preencha a planta e importe de novo.";
+                        continue;
+                    }
 
                     // Uma linha da planilha pode gerar várias entradas de programação
                     // (Programação 1, Programação 2, Programação 3...).
@@ -2024,8 +2037,8 @@ $hojePeriodo = new DateTimeImmutable('today');
                     <hr>
                     <small class="text-muted">
                         <strong>Formato simples</strong> (uma programação por linha):<br>
-                        <code>codigo_componente, po, processo, data, quantidade, preco, moeda</code><br>
-                        As colunas <code>po</code>, <code>processo</code>, <code>preco</code> e <code>moeda</code> são opcionais (sem moeda, entra como BRL).<br><br>
+                        <code>codigo_componente, po, processo, planta, data, quantidade, preco, moeda</code><br>
+                        A coluna <code>planta</code> é <strong>obrigatória</strong> (ex.: 2401, 2402): linha sem planta é recusada, com aviso. As colunas <code>po</code>, <code>processo</code>, <code>preco</code> e <code>moeda</code> são opcionais (sem moeda, entra como BRL).<br><br>
                         <strong>Formato da planilha</strong> (várias programações na mesma linha, como no Excel):<br>
                         <code>Componente, ..., Programação 1, Quantidade, Preço, Programação 2, Quantidade 2, Preço 2, Programação 3, Quantidade...</code><br>
                         Qualquer coluna com "quantidade" no nome é pareada automaticamente com a coluna de data logo antes dela. Se a coluna logo depois da Quantidade tiver "preco" no nome, ela é pareada com aquele lançamento (opcional — sem ela, o Preço fica em branco pra editar depois). Deixe em branco as programações que não existirem.<br><br>
