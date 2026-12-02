@@ -130,6 +130,8 @@ $projetosSel = listaFiltroGet('projeto');
 // ?simulados=1 → mostra só os componentes que estão na simulação do usuário logado
 // (link "Evolução geral" do Planejamento de Compras depois de Simular)
 $soSimulados = ($_GET['simulados'] ?? '') === '1';
+// Botão "Alternar": ?sem_sim=1 → mostra o saldo SEM a simulação (pra comparar com/sem)
+$mostrarSimulacao = ($_GET['sem_sim'] ?? '') !== '1';
 
 // Padrão: 50 componentes por página
 $porPagina = (int) ($_GET['por_pagina'] ?? 50);
@@ -290,7 +292,7 @@ try {
         }
         mysqli_stmt_close($stmtProg);
 
-        if ($temSimulacao && $totalSimuladas > 0) {
+        if ($temSimulacao && $totalSimuladas > 0 && $mostrarSimulacao) {
             $stmtSim = mysqli_prepare($conn, "
                 SELECT TRIM(codigo_componente) AS codigo_componente, data, SUM(quantidade) AS quantidade
                 FROM programacao_simulada
@@ -871,6 +873,7 @@ try {
         <form method="GET" class="filtros-compactos row g-2 align-items-center mb-2">
             <input type="hidden" name="por_pagina" value="<?php echo (int) $porPagina; ?>">
             <?php if ($soSimulados): ?><input type="hidden" name="simulados" value="1"><?php endif; ?>
+            <?php if (!$mostrarSimulacao): ?><input type="hidden" name="sem_sim" value="1"><?php endif; ?>
             <div class="col-12 col-lg-4">
                 <input class="form-control form-control-sm" id="busca" name="busca" value="<?php echo h($busca); ?>" placeholder="Componente, material ou descrição (vários: 12057429;12010498)" title="Componente, material ou descrição — vários separados por ;">
             </div>
@@ -897,16 +900,17 @@ try {
                 <div class="info">
                     <strong>Saldo dia a dia</strong> • <?php echo numeroBr($totalComponentes); ?> componente(s) • de <?php echo h($hoje->format('d/m/Y')); ?> até <?php echo h($dataLimite->format('d/m/Y')); ?> • coluna amarela = hoje
                     <?php if (!empty($totalSimuladas)): ?>
-                        • <span class="aviso-sim">🟢 <?php echo (int) $totalSimuladas; ?> entrada(s) simulada(s) em verde</span> (só pra você, não estão na Programação)
+                        <?php if ($mostrarSimulacao): ?>
+                            • <span class="aviso-sim">🟢 COM simulação: <?php echo (int) $totalSimuladas; ?> entrada(s) simulada(s) em verde</span> (só pra você, não estão na Programação)
+                        <?php else: ?>
+                            • <span class="text-secondary fw-bold">⚪ SEM simulação</span> (saldo só com a Programação — <?php echo (int) $totalSimuladas; ?> entrada(s) simulada(s) escondida(s))
+                        <?php endif; ?>
                     <?php endif; ?>
                 </div>
                 <?php if (!empty($totalSimuladas)): ?>
-                    <form method="POST" action="planejamento_compras.php" class="m-0" onsubmit="return confirm('Apagar toda a sua simulação?');">
-                        <input type="hidden" name="acao" value="limpar_simulacao">
-                        <input type="hidden" name="voltar" value="evolucao_geral">
-                        <input type="hidden" name="query_atual" value="<?php echo h(http_build_query(array_diff_key($_GET, array_flip(['sim', 'sim_n', 'exportar'])))); ?>">
-                        <button type="submit" class="btn btn-outline-success btn-sm text-nowrap">Limpar simulação</button>
-                    </form>
+                    <a class="btn btn-sm text-nowrap <?php echo $mostrarSimulacao ? 'btn-success' : 'btn-outline-secondary'; ?>"
+                       href="<?php echo h(urlComGeral(['sem_sim' => $mostrarSimulacao ? '1' : null])); ?>"
+                       title="<?php echo $mostrarSimulacao ? 'Agora: COM simulação. Clique pra ver o saldo SEM a simulação.' : 'Agora: SEM simulação. Clique pra ver o saldo COM a simulação.'; ?>">🔁 Alternar (<?php echo $mostrarSimulacao ? 'com' : 'sem'; ?> simulação)</a>
                 <?php endif; ?>
                 <form method="GET" class="d-flex align-items-center gap-2">
                     <?php foreach ($_GET as $chave => $valor): ?>
