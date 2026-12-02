@@ -722,12 +722,9 @@ try {
         /* Tela larga, igual à Programação (98% da largura da janela) */
         .dashboard-container { max-width: 98vw !important; }
         /* Tabela ocupa a altura que sobra da janela (topo compacto) */
-        .scroll-wrapper { max-height: calc(100vh - 215px); min-height: 300px; overflow: auto; border: 1px solid #dce4ec; border-radius: 12px; }
-        /* Topo compacto: cabeçalho, filtros e barra da projeção mais baixos,
+        .scroll-wrapper { max-height: calc(100vh - 290px); min-height: 300px; overflow: auto; border: 1px solid #dce4ec; border-radius: 12px; }
+        /* Filtros e barra da projeção compactos (o cabeçalho escuro fica como era),
            pra sobrar mais espaço pra tabela de componentes */
-        .topbar { padding-top: 10px !important; padding-bottom: 10px !important; }
-        .topbar h1 { font-size: 1.35rem; margin: 0; }
-        .topbar .btn-sm { padding: 2px 8px; font-size: .78rem; }
         .filtros-compactos { background: #fff; border: 1px solid #dce4ec; border-radius: 12px; padding: 8px 12px; }
         .barra-projecao { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; }
         .table-card .pagination-bar { padding: 6px 12px; }
@@ -741,7 +738,9 @@ try {
     <header class="topbar">
         <div class="container-fluid dashboard-container d-flex flex-wrap align-items-center justify-content-between gap-3">
             <div>
-                <h1 title="Saldo projetado dia a dia, vários componentes lado a lado">Evolução geral do estoque</h1>
+                <span class="eyebrow">Supply Chain • Planejamento de materiais</span>
+                <h1>Evolução geral do estoque</h1>
+                <p class="mb-0">Saldo projetado dia a dia, vários componentes lado a lado</p>
             </div>
             <nav class="d-flex flex-wrap gap-2" aria-label="Ações do sistema">
                 <a class="btn btn-light btn-sm" href="index.php">🏠 Dashboard</a>
