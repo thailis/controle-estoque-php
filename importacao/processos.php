@@ -27,8 +27,10 @@ try {
 if (!function_exists('loginUsuarioLogado')) {
     function loginUsuarioLogado(): ?string
     {
-        if (session_status() === PHP_SESSION_NONE) {
-            @session_start();
+        // Só LÊ a sessão (o auth.php já fechou a gravação com session_write_close;
+        // $_SESSION continua legível). Usa o mesmo helper do auth.php: usuario_nome.
+        if (function_exists('nomeUsuarioLogado') && trim(nomeUsuarioLogado()) !== '') {
+            return mb_substr(trim(nomeUsuarioLogado()), 0, 100);
         }
         foreach (['usuario_nome', 'nome', 'usuario', 'login', 'email'] as $chave) {
             if (!empty($_SESSION[$chave]) && is_string($_SESSION[$chave])) {
