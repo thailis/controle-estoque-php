@@ -105,11 +105,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                 if ($indices['codigo_componente'] === null) {
                     $mensagens[] = "❌ Não encontrei a coluna do componente. Use 'codigo_componente' ou 'componente' no cabeçalho.";
                 } else {
-                    if (isset($_POST['limpar_tabela'])) {
-                        mysqli_query($conn, "TRUNCATE TABLE parametros_compra");
-                        $mensagens[] = "🗑️ Tabela 'parametros_compra' esvaziada antes da importação.";
-                    }
-
+                    // (Opção "Limpar tabela antes de importar" removida: o CSV só cria/atualiza componentes.)
                     $tamanhoLote = 200;
                     $lote = [];
 
@@ -708,17 +704,9 @@ if (!empty($rows)) {
                     <?php endif; ?>
 
                     <form method="POST" enctype="multipart/form-data" class="row g-2 align-items-end">
-                        <div class="col-12 col-md-6">
+                        <div class="col-12 col-md-10">
                             <label class="form-label">Arquivo CSV</label>
                             <input type="file" name="arquivo_csv" accept=".csv" class="form-control" required>
-                        </div>
-                        <div class="col-12 col-md-4">
-                            <div class="form-check">
-                                <input class="form-check-input" type="checkbox" name="limpar_tabela" id="limpar_tabela">
-                                <label class="form-check-label" for="limpar_tabela">
-                                    Limpar tabela antes de importar
-                                </label>
-                            </div>
                         </div>
                         <div class="col-12 col-md-2">
                             <button type="submit" class="btn btn-primary w-100">Importar</button>
@@ -740,6 +728,7 @@ if (!empty($rows)) {
                         &nbsp;&nbsp;• <strong>"0"</strong> = setup em 0% (sem variabilidade configurada) ou Lead Time + Transit Time em 0 (sem tempo de reação pra projetar) — configuração válida, não é dado faltando.<br>
                         &nbsp;&nbsp;• <strong>"sem demanda"</strong> = setup e Lead Time preenchidos, mas não há demanda EDI cadastrada nos próximos 90 dias pra calcular a variabilidade em cima — aqui sim é dado faltando, vale checar o EDI do componente.<br>
                         Esse valor calculado também é usado como piso na simulação do Dashboard e do Planejamento de Compras: "Compra urgente" passa a disparar quando o saldo projetado cai abaixo desse piso, não mais só quando fica negativo — ou seja, a compra é sinalizada mais cedo.<br>
+                        Componente que já existe é <strong>atualizado</strong> (não duplica); componente novo é incluído. Os que não estão no CSV ficam como estão — pra tirar um, use o ✕ da linha.<br>
                         Separador: vírgula ou ponto e vírgula (detectado automaticamente).
                     </small>
                 </div>
