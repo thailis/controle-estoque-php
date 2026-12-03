@@ -880,6 +880,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'situaca
     if ($chaveLote !== '' && in_array($situacaoLote, ['atendido', 'pendente', 'assumir_atendido'], true)) {
         $assumirQuantidade = $situacaoLote === 'assumir_atendido';
         $marcarAtendido = $situacaoLote === 'atendido' || $assumirQuantidade;
+        // Assumir: só as linhas da DATA informada (o mesmo pedido tem várias datas — as futuras não podem ser baixadas)
+        $dataAssumir = $assumirQuantidade ? parseDataProgramacao(trim((string) ($_POST['data_lote'] ?? ''))) : null;
         $atendidoAtual = $marcarAtendido ? 0 : 1; // só mexe em quem está na situação oposta
 
         $stmtLinhasLote = mysqli_prepare($conn, "
@@ -892,14 +894,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'situaca
         mysqli_stmt_execute($stmtLinhasLote);
         $resLinhasLote = mysqli_stmt_get_result($stmtLinhasLote);
         $linhasLote = [];
-        while ($l = mysqli_fetch_assoc($resLinhasLote)) { $linhasLote[] = $l; }
+        while ($l = mysqli_fetch_assoc($resLinhasLote)) {
+            if ($assumirQuantidade && (string) $l['data'] !== (string) $dataAssumir) { continue; }
+            $linhasLote[] = $l;
+        }
         mysqli_stmt_close($stmtLinhasLote);
 
         $semPlantaLote = $marcarAtendido
             ? count(array_filter($linhasLote, fn($l) => trim((string) ($l['planta'] ?? '')) === ''))
             : 0;
 
-        if (empty($linhasLote)) {
+        if ($assumirQuantidade && $dataAssumir === null) {
+            $flashLote = 'lote_data_invalida';
+            $linhasLote = [];
+        } elseif (empty($linhasLote)) {
             $flashLote = 'lote_nada';
         } elseif ($semPlantaLote > 0) {
             // Bloqueia o lote inteiro: nenhuma linha vai para o estoque enquanto houver linha sem planta.
@@ -970,6 +978,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'situaca
         'mes'        => '', // mostra a PO/processo inteira, sem limitar ao mês
         'flash'      => $flashLote,
         'lote_qtd'   => $qtdLote,
+        'lote_data'  => !empty($dataAssumir) ? (new DateTimeImmutable($dataAssumir))->format('d/m/Y') : '',
     ]));
     exit;
 }
@@ -1635,7 +1644,7 @@ $flashMap = [
     'erro_dados'    => ['danger', '❌ Componente, data ou quantidade inválidos.'],
     'erro_atendido' => ['warning', '⚠️ Esse item já está atendido — reabra antes de editar.'],
     'lote_atendido' => ['success', '✅ ' . (int) ($_GET['lote_qtd'] ?? 0) . ' linha(s) marcada(s) como Atendido (somadas no estoque pela Quantidade Recebida).'],
-    'lote_assumido' => ['success', '✅ ' . (int) ($_GET['lote_qtd'] ?? 0) . ' linha(s) com a quantidade e a data assumidas (Quantidade Recebida = Quantidade, Data Recebida = Data) e marcada(s) como Atendido.'],
+    'lote_assumido' => ['success', '✅ ' . (int) ($_GET['lote_qtd'] ?? 0) . ' linha(s) de ' . htmlspecialchars((string) ($_GET['lote_data'] ?? ''), ENT_QUOTES, 'UTF-8') . ' com a quantidade e a data assumidas (Quantidade Recebida = Quantidade, Data Recebida = Data) e marcada(s) como Atendido.'],
     'lote_pendente' => ['success', '✅ ' . (int) ($_GET['lote_qtd'] ?? 0) . ' linha(s) reaberta(s) como Pendente (entradas de estoque removidas).'],
     'lote_data'     => ['success', '✅ Data alterada em ' . (int) ($_GET['lote_qtd'] ?? 0) . ' linha(s) pendente(s).'],
     'lote_bloqueado' => ['success', '⛔ ' . (int) ($_GET['lote_qtd'] ?? 0) . ' linha(s) Bloqueada(s) — não aparecem mais na Evolução geral nem no Detalhe do componente (o Planejamento continua considerando).'],
@@ -2129,7 +2138,7 @@ $hojePeriodo = new DateTimeImmutable('today');
             <div class="painel-prog px-2 pb-2" data-painel="lote" hidden>
                 <div class="small fw-bold text-success mt-2 mb-2">✔️ Situação / Data em lote — todos os itens de um Processo ou PO</div>
 
-            <form method="POST" class="row g-2 align-items-end" onsubmit="if (this.situacao_lote.value === 'excluir') { return confirm('EXCLUIR TODAS as linhas de \'' + this.chave_lote.value.trim() + '\' (pendentes e atendidas)?\n\nAs entradas de estoque geradas pelas linhas atendidas também serão removidas. Essa ação não pode ser desfeita.'); } if (this.situacao_lote.value === 'data') { if (!this.data_lote.value.trim()) { alert('Informe a nova data (dd/mm/aaaa).'); return false; } return confirm('Alterar a DATA de todas as linhas PENDENTES de \'' + this.chave_lote.value.trim() + '\' para ' + this.data_lote.value.trim() + '?'); } return confirm('Alterar a situação de TODAS as linhas de \'' + this.chave_lote.value.trim() + '\' para ' + this.situacao_lote.options[this.situacao_lote.selectedIndex].text + '?');">
+            <form method="POST" class="row g-2 align-items-end" onsubmit="if (this.situacao_lote.value === 'excluir') { return confirm('EXCLUIR TODAS as linhas de \'' + this.chave_lote.value.trim() + '\' (pendentes e atendidas)?\n\nAs entradas de estoque geradas pelas linhas atendidas também serão removidas. Essa ação não pode ser desfeita.'); } if (this.situacao_lote.value === 'assumir_atendido') { if (!this.data_lote.value.trim()) { alert('Informe a data do pedido que vai ser baixado (dd/mm/aaaa). Só as linhas com essa data serão marcadas como Atendido.'); return false; } return confirm('Baixar as linhas PENDENTES de \'' + this.chave_lote.value.trim() + '\' com data ' + this.data_lote.value.trim() + '?\n\nQuantidade Recebida = Quantidade, Data Recebida = Data, e marca Atendido. As outras datas não mudam.'); } if (this.situacao_lote.value === 'data') { if (!this.data_lote.value.trim()) { alert('Informe a nova data (dd/mm/aaaa).'); return false; } return confirm('Alterar a DATA de todas as linhas PENDENTES de \'' + this.chave_lote.value.trim() + '\' para ' + this.data_lote.value.trim() + '?'); } return confirm('Alterar a situação de TODAS as linhas de \'' + this.chave_lote.value.trim() + '\' para ' + this.situacao_lote.options[this.situacao_lote.selectedIndex].text + '?');">
                 <input type="hidden" name="acao" value="situacao_em_lote">
                 <div class="col-auto">
                     <label class="form-label small mb-1">Processo ou PO</label>
@@ -2137,7 +2146,7 @@ $hojePeriodo = new DateTimeImmutable('today');
                 </div>
                 <div class="col-auto">
                     <label class="form-label small mb-1">O que alterar</label>
-                    <select name="situacao_lote" class="form-select form-select-sm" onchange="document.getElementById('campo_data_lote').style.display = this.value === 'data' ? '' : 'none';">
+                    <select name="situacao_lote" class="form-select form-select-sm" onchange="document.getElementById('campo_data_lote').style.display = (this.value === 'data' || this.value === 'assumir_atendido') ? '' : 'none'; document.getElementById('rotulo_data_lote').textContent = this.value === 'assumir_atendido' ? 'Data do pedido a baixar' : 'Nova data';">
                         <option value="atendido">Situação → Atendido</option>
                         <option value="assumir_atendido">Assumir quantidade → Atendido</option>
                         <option value="pendente">Situação → Pendente (reabrir)</option>
@@ -2148,14 +2157,14 @@ $hojePeriodo = new DateTimeImmutable('today');
                     </select>
                 </div>
                 <div class="col-auto" id="campo_data_lote" style="display:none;">
-                    <label class="form-label small mb-1">Nova data</label>
+                    <label class="form-label small mb-1" id="rotulo_data_lote">Nova data</label>
                     <input type="text" name="data_lote" class="form-control form-control-sm" placeholder="dd/mm/aaaa" autocomplete="off">
                 </div>
                 <div class="col-auto">
                     <button type="submit" class="btn btn-success btn-sm">Aplicar a todos</button>
                 </div>
             </form>
-            <small class="text-muted d-block mt-2">Busca exata pelo Processo ou PO. Atendido soma no estoque a Quantidade Recebida de cada linha (vazia entra como 0) — igual ao clique individual. "Assumir quantidade → Atendido" copia a Quantidade e a Data das linhas pendentes para Quantidade Recebida e Data Recebida e marca Atendido. "Data" troca a data de todas as linhas <strong>pendentes</strong> do Processo/PO (as já atendidas não mudam). "Excluir" apaga todas as linhas do Processo/PO e as entradas de estoque que elas geraram. "Status" Liberado/Bloqueado vale pra todas as linhas (Bloqueado só some da Evolução geral e do Detalhe do componente).</small>
+            <small class="text-muted d-block mt-2">Busca exata pelo Processo ou PO. Atendido soma no estoque a Quantidade Recebida de cada linha (vazia entra como 0) — igual ao clique individual. "Assumir quantidade → Atendido" pede a data: só as linhas pendentes com essa data têm a Quantidade e a Data copiadas para Quantidade Recebida e Data Recebida e são marcadas Atendido (as outras datas do pedido não mudam). "Data" troca a data de todas as linhas <strong>pendentes</strong> do Processo/PO (as já atendidas não mudam). "Excluir" apaga todas as linhas do Processo/PO e as entradas de estoque que elas geraram. "Status" Liberado/Bloqueado vale pra todas as linhas (Bloqueado só some da Evolução geral e do Detalhe do componente).</small>
             </div>
             <div class="painel-prog px-2 pb-2" data-painel="novo" hidden>
                 <div class="small fw-bold mt-2 mb-2">➕ Nova programação (entrada manual)</div>
