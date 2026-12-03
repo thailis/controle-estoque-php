@@ -508,6 +508,7 @@ if ($resProcessosProgramacao) {
                             <option value="">Selecione...</option>
                             <option value="thailis">Thailis Domingues</option>
                             <option value="emanoele">Emanoele Costa</option>
+                            <option value="maria">Maria Lima</option>
                         </select>
                     </td>
                 </tr>
@@ -713,6 +714,7 @@ if ($resProcessosProgramacao) {
         const compradoresMap = {
             thailis: { nome: 'Thailis Domingues', email: 'thailisdomingues.br@yapp.com', phone: '+55 19 99946-2526' },
             emanoele: { nome: 'Emanoele Costa', email: 'emanoelecosta.br@yapp.com', phone: '+55 11 96496-8608' },
+            maria: { nome: 'Maria Lima', email: 'marialima.br@yapp.com', phone: '+55 51 9325-7300' },
         };
 
         function aplicarComprador() {
