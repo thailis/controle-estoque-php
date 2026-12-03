@@ -919,7 +919,7 @@ if ($resProcessosProgramacao) {
                 <td class="f-part"></td>
                 <td class="f-desc"></td>
                 <td class="center col-release f-pickup" data-vazio=""></td>
-                <td class="center"><input type="text" class="f-eta" placeholder="${formatoInternacional ? 'mm/dd/yyyy' : 'dd/mm/aaaa'}" oninput="recalcularRelease(${idx})"></td>
+                <td class="center"><input type="text" class="f-eta" placeholder="${formatoInternacional ? 'mm/dd/yyyy' : 'dd/mm/aaaa'}" oninput="recalcularRelease(${idx})" onchange="ordenarPorEta()"></td>
                 <td class="center"><input type="text" class="f-unm" value="UN"></td>
                 <td class="num f-qtd"></td>
                 <td class="num col-normal"><input type="text" class="f-preco" placeholder="0,00" oninput="recalcularLinha(${idx})"></td>
@@ -1008,6 +1008,22 @@ if ($resProcessosProgramacao) {
             recalcularNet();
         }
 
+        // ETA at YAPP: do mais antigo pro mais novo. Linhas sem ETA válida vão pro fim
+        // (na ordem em que estavam). Roda ao carregar a PO e ao sair do campo ETA.
+        function ordenarPorEta() {
+            const corpo = document.getElementById('corpo-itens');
+            const linhas = Array.from(corpo.querySelectorAll('tr'));
+            const chave = (tr) => {
+                const d = lerDataPo(tr.querySelector('.f-eta').value);
+                return d ? d.getTime() : Infinity;
+            };
+            linhas
+                .map((tr, i) => ({ tr, i, k: chave(tr) }))
+                .sort((a, b) => (a.k - b.k) || (a.i - b.i))
+                .forEach(({ tr }) => corpo.appendChild(tr));
+            renumerarLinhas();
+        }
+
         function renumerarLinhas() {
             const linhas = document.querySelectorAll('#corpo-itens tr');
             linhas.forEach((linha, i) => {
@@ -1057,6 +1073,7 @@ if ($resProcessosProgramacao) {
                     contadorLinhas = 0;
                     if (dados.itens && dados.itens.length) {
                         dados.itens.forEach(item => adicionarLinha(item));
+                        ordenarPorEta();
                     } else {
                         adicionarLinha();
                         alert('Essa PO não tem componentes lançados na Programação ainda.');
