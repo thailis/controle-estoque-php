@@ -309,6 +309,8 @@ if ($resProcessosProgramacao) {
         table.po-tabela th.w-status { width: 7%; }
         .status-f { color: #1f5fbf; font-weight: 750; }   /* F = azul */
         .status-p { color: #f4a259; font-weight: 750; }   /* P = laranja claro */
+        /* DELAYED = Pick up (ou ETA) já passou: célula inteira em vermelho */
+        table.po-tabela td.status-delayed { background: #dc3545 !important; color: #fff !important; font-weight: 800; font-size: .7rem; white-space: nowrap; letter-spacing: .02em; }
         .modo-release-sem-preco { display: none !important; }
         table.po-tabela { width: 100%; border-collapse: collapse; font-size: .8rem; table-layout: fixed; }
         table.po-tabela th {
@@ -550,7 +552,7 @@ if ($resProcessosProgramacao) {
         </div>
 
         <div class="po-material-titulo">
-            <label class="po-formato-intl po-release no-print" title="Release: troca Net Price/Total por Pick up (ETA − Transit Time), Order e Status (F = Frozen Zone / P = pode alterar)">
+            <label class="po-formato-intl po-release no-print" title="Release: troca Net Price/Total por Pick up (ETA − Transit Time), Order e Status (F = Frozen Zone / P = pode alterar / DELAYED = data retroativa)">
                 <input type="checkbox" id="modo_release" onchange="alternarRelease()">
                 Release
             </label>
@@ -573,7 +575,7 @@ if ($resProcessosProgramacao) {
                     <th class="w-preco col-normal">Net Price</th>
                     <th class="w-preco col-normal">Total</th>
                     <th class="w-order col-release">Order</th>
-                    <th class="w-status col-release" title="F = dentro do Frozen Zone (congelado) · P = fora (pode alterar)">Status</th>
+                    <th class="w-status col-release" title="F = dentro do Frozen Zone (congelado) · P = fora (pode alterar) · DELAYED = Pick up (ou ETA) já passou">Status</th>
                     <th class="col-acao no-print"></th>
                 </tr>
             </thead>
@@ -1160,7 +1162,17 @@ if ($resProcessosProgramacao) {
                 pintarStatus(celStatus);
                 return;
             }
-            celStatus.classList.remove('status-f', 'status-p');
+            celStatus.classList.remove('status-f', 'status-p', 'status-delayed');
+            // DELAYED: data retroativa — o Pick up (ou a ETA, se não houver Pick up) já passou
+            const hojeRel = new Date(); hojeRel.setHours(0, 0, 0, 0);
+            const pickupData = lerDataPo(campoPickup.dataset.valor || '');
+            const dataRef = pickupData || eta;
+            if (dataRef && dataRef < hojeRel) {
+                definirValorPull(celStatus, 'DELAYED');
+                celStatus.classList.add('status-delayed');
+                celStatus.title = (pickupData ? 'Pick up ' : 'ETA ') + escreverDataPo(dataRef) + ' já passou (data retroativa)';
+                return;
+            }
             if (eta && cong !== null && !isNaN(cong)) {
                 const hoje = new Date(); hoje.setHours(0, 0, 0, 0);
                 const limite = new Date(hoje); limite.setDate(limite.getDate() + cong);
@@ -1176,10 +1188,11 @@ if ($resProcessosProgramacao) {
 
         // F = azul, P = laranja claro (vale também pro Status digitado à mão)
         function pintarStatus(cel) {
-            cel.classList.remove('status-f', 'status-p');
+            cel.classList.remove('status-f', 'status-p', 'status-delayed');
             const v = (cel.dataset.valor || '').toUpperCase();
             if (v === 'F') cel.classList.add('status-f');
             if (v === 'P') cel.classList.add('status-p');
+            if (v === 'DELAYED') cel.classList.add('status-delayed');
         }
 
         function alternarRelease() {
