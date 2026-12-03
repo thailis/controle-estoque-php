@@ -60,10 +60,8 @@ if ($codigo === '') {
 }
 
 $hoje = new DateTimeImmutable('today');
-// Horizonte rolante (hoje + 180 dias) — antes era uma data fixa (31/03/2027), que ia
-// encolhendo conforme o tempo passava até sumir. Rolante mantém sempre a mesma "distância"
-// pra frente, e fica entre o Dashboard (90 dias) e o Planejamento/MRP (12 meses).
-$dataLimite = $hoje->modify('+180 days');
+// Horizonte rolante (hoje + 12 meses) — mesmo horizonte do Planejamento/MRP.
+$dataLimite = $hoje->modify('+12 months');
 
 // Substituição de código (coluna "Substitui" da BOM)
 $subs = carregarSubstituicoes($conn);
@@ -298,8 +296,8 @@ if ($erroDetalhe === null) {
     // (calcularParcelasCompraPlanejamento, em mrp_calculo.php), mas só pra este componente
     // e sem gravar nada — é uma simulação, não uma programação real. O horizonte usa 12
     // meses rolantes (igual ao Planejamento) pra achar a real data de necessidade, mesmo
-    // que a tabela exibida (Evolução do Estoque) use um horizonte mais curto ($dataLimite,
-    // hoje + 180 dias rolantes).
+    // que a tabela exibida (Evolução do Estoque) use o mesmo horizonte ($dataLimite,
+    // hoje + 12 meses rolantes).
     if ($parametrosCompra !== null && $substituidoPor === null) {
         $setupComp = $parametrosCompra['setup'] !== null ? (float) $parametrosCompra['setup'] : 0.0;
         $segurancaQtd = calcularEstoqueSegurancaQtd(
