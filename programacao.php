@@ -588,6 +588,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_al
         echo json_encode(['ok' => false, 'erro' => '⚠️ Preencha a Planta desta linha antes de marcar como Atendido — sem planta a quantidade não vai para o estoque.']);
         exit;
     }
+    // Sem Quantidade Recebida preenchida não dá baixa (não sabe quanto entrou no estoque).
+    if (!$jaAtendido && $itemProg['quantidade_recebida'] === null) {
+        echo json_encode(['ok' => false, 'erro' => '⚠️ Preencha a Quantidade Recebida desta linha (duplo clique na coluna) antes de marcar como Atendido.']);
+        exit;
+    }
 
     mysqli_begin_transaction($conn);
     try {
@@ -706,6 +711,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'alterna
 
         if ($itemProg && (int) $itemProg['atendido'] !== 1 && trim((string) ($itemProg['planta'] ?? '')) === '') {
             header('Location: programacao.php?flash=erro_sem_planta#linha-' . $idAlternar);
+            exit;
+        }
+        if ($itemProg && (int) $itemProg['atendido'] !== 1 && $itemProg['quantidade_recebida'] === null) {
+            header('Location: programacao.php?flash=erro_sem_qtd_recebida#linha-' . $idAlternar);
             exit;
         }
 
@@ -903,6 +912,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'situaca
         $semPlantaLote = $marcarAtendido
             ? count(array_filter($linhasLote, fn($l) => trim((string) ($l['planta'] ?? '')) === ''))
             : 0;
+        // "Situação → Atendido" exige Quantidade Recebida preenchida em todas as linhas
+        // ("Assumir quantidade" preenche sozinho, então não entra nessa trava)
+        $semQtdRecebidaLote = ($marcarAtendido && !$assumirQuantidade)
+            ? count(array_filter($linhasLote, fn($l) => $l['quantidade_recebida'] === null))
+            : 0;
 
         if ($assumirQuantidade && $dataAssumir === null) {
             $flashLote = 'lote_data_invalida';
@@ -913,6 +927,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'situaca
             // Bloqueia o lote inteiro: nenhuma linha vai para o estoque enquanto houver linha sem planta.
             $flashLote = 'lote_sem_planta';
             $qtdLote = $semPlantaLote;
+        } elseif ($semQtdRecebidaLote > 0) {
+            // Bloqueia o lote inteiro: linha sem Quantidade Recebida não dá baixa.
+            $flashLote = 'lote_sem_qtd_recebida';
+            $qtdLote = $semQtdRecebidaLote;
         } else {
             mysqli_begin_transaction($conn);
             try {
@@ -1651,6 +1669,8 @@ $flashMap = [
     'lote_liberado' => ['success', '✅ ' . (int) ($_GET['lote_qtd'] ?? 0) . ' linha(s) Liberada(s) — voltam a aparecer na Evolução geral e no Detalhe do componente.'],
     'lote_excluido' => ['success', '🗑️ ' . (int) ($_GET['lote_qtd'] ?? 0) . ' linha(s) excluída(s) (e as entradas de estoque geradas por elas removidas).'],
     'lote_data_invalida' => ['danger', '❌ Data inválida. Use dd/mm/aaaa.'],
+    'erro_sem_qtd_recebida' => ['warning', '⚠️ Preencha a Quantidade Recebida desta linha (duplo clique na coluna) antes de marcar como Atendido.'],
+    'lote_sem_qtd_recebida' => ['warning', '⚠️ ' . (int) ($_GET['lote_qtd'] ?? 0) . ' linha(s) desse Processo/PO estão sem Quantidade Recebida. Preencha antes de marcar como Atendido (ou use "Assumir quantidade → Atendido") — nada foi baixado.'],
     'erro_sem_planta' => ['warning', '⚠️ Preencha a Planta desta linha antes de marcar como Atendido — sem planta a quantidade não vai para o estoque.'],
     'lote_sem_planta' => ['warning', '⚠️ ' . (int) ($_GET['lote_qtd'] ?? 0) . ' linha(s) desse Processo/PO estão sem Planta. Preencha a Planta antes de marcar como Atendido — nada foi enviado ao estoque.'],
     'lote_nada'     => ['warning', '⚠️ Nenhuma linha pra alterar — confira se o Processo/PO foi digitado exatamente igual, ou se as linhas já estão nessa situação.'],
@@ -2164,7 +2184,7 @@ $hojePeriodo = new DateTimeImmutable('today');
                     <button type="submit" class="btn btn-success btn-sm">Aplicar a todos</button>
                 </div>
             </form>
-            <small class="text-muted d-block mt-2">Busca exata pelo Processo ou PO. Atendido soma no estoque a Quantidade Recebida de cada linha (vazia entra como 0) — igual ao clique individual. "Assumir quantidade → Atendido" pede a data: só as linhas pendentes com essa data têm a Quantidade e a Data copiadas para Quantidade Recebida e Data Recebida e são marcadas Atendido (as outras datas do pedido não mudam). "Data" troca a data de todas as linhas <strong>pendentes</strong> do Processo/PO (as já atendidas não mudam). "Excluir" apaga todas as linhas do Processo/PO e as entradas de estoque que elas geraram. "Status" Liberado/Bloqueado vale pra todas as linhas (Bloqueado só some da Evolução geral e do Detalhe do componente).</small>
+            <small class="text-muted d-block mt-2">Busca exata pelo Processo ou PO. Atendido soma no estoque a Quantidade Recebida de cada linha — se alguma linha estiver sem Quantidade Recebida, nada é baixado (igual ao clique individual). "Assumir quantidade → Atendido" pede a data: só as linhas pendentes com essa data têm a Quantidade e a Data copiadas para Quantidade Recebida e Data Recebida e são marcadas Atendido (as outras datas do pedido não mudam). "Data" troca a data de todas as linhas <strong>pendentes</strong> do Processo/PO (as já atendidas não mudam). "Excluir" apaga todas as linhas do Processo/PO e as entradas de estoque que elas geraram. "Status" Liberado/Bloqueado vale pra todas as linhas (Bloqueado só some da Evolução geral e do Detalhe do componente).</small>
             </div>
             <div class="painel-prog px-2 pb-2" data-painel="novo" hidden>
                 <div class="small fw-bold mt-2 mb-2">➕ Nova programação (entrada manual)</div>
