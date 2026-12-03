@@ -283,8 +283,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_ed
     $delta = $novoValor - $valorAtual;
 
     if (abs($delta) > 0.0001) {
-        $stmtDescAtual = mysqli_prepare($conn, "SELECT MAX(descricao) AS descricao FROM estoque WHERE codigo_componente = ?");
-        mysqli_stmt_bind_param($stmtDescAtual, 's', $codigoAjuste);
+        $stmtDescAtual = mysqli_prepare($conn, "SELECT COALESCE(
+                (SELECT MAX(NULLIF(TRIM(descricao), '')) FROM bomnova WHERE TRIM(codigo_componente) = TRIM(?)),
+                (SELECT MAX(descricao) FROM estoque WHERE codigo_componente = ?)
+            ) AS descricao");
+        mysqli_stmt_bind_param($stmtDescAtual, 'ss', $codigoAjuste, $codigoAjuste);
         mysqli_stmt_execute($stmtDescAtual);
         $descricaoParaAjuste = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtDescAtual))['descricao'] ?? null;
         mysqli_stmt_close($stmtDescAtual);
@@ -359,8 +362,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'editar_
 
         // Descrição não é editável aqui — usa a que já existe no componente,
         // só pra a linha de ajuste ficar legível se alguém consultar o banco.
-        $stmtDescAtual = mysqli_prepare($conn, "SELECT MAX(descricao) AS descricao FROM estoque WHERE codigo_componente = ?");
-        mysqli_stmt_bind_param($stmtDescAtual, 's', $codigoAjuste);
+        $stmtDescAtual = mysqli_prepare($conn, "SELECT COALESCE(
+                (SELECT MAX(NULLIF(TRIM(descricao), '')) FROM bomnova WHERE TRIM(codigo_componente) = TRIM(?)),
+                (SELECT MAX(descricao) FROM estoque WHERE codigo_componente = ?)
+            ) AS descricao");
+        mysqli_stmt_bind_param($stmtDescAtual, 'ss', $codigoAjuste, $codigoAjuste);
         mysqli_stmt_execute($stmtDescAtual);
         $descricaoParaAjuste = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtDescAtual))['descricao'] ?? null;
         mysqli_stmt_close($stmtDescAtual);
@@ -410,6 +416,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'inserir
         exit;
     }
 
+    // Componente da BOM: a descrição é SEMPRE a da BOM (o que for digitado só vale
+    // para componente que não está na BOM).
+    $stmtSoBom = mysqli_prepare($conn, "SELECT MAX(NULLIF(TRIM(descricao), '')) AS descricao FROM bomnova WHERE TRIM(codigo_componente) = ?");
+    mysqli_stmt_bind_param($stmtSoBom, 's', $codigoNovo);
+    mysqli_stmt_execute($stmtSoBom);
+    $descricaoDaBom = (string) (mysqli_fetch_assoc(mysqli_stmt_get_result($stmtSoBom))['descricao'] ?? '');
+    mysqli_stmt_close($stmtSoBom);
+    if ($descricaoDaBom !== '') {
+        $descricaoNova = $descricaoDaBom;
+    }
+
     if ($descricaoNova === '') {
         $stmtDescBom = mysqli_prepare($conn, "
             SELECT COALESCE(
@@ -435,6 +452,39 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'inserir
     header('Location: estoque.php?busca=' . urlencode($codigoNovo) . '&inserido=1#linha-' . urlencode($codigoNovo));
     exit;
 }
+
+// Descrição do estoque = descrição da BOM. Grava no banco a descrição atual da BOM
+// em todas as linhas do estoque cujo componente está na BOM (só as que estão
+// diferentes). Componente que não está na BOM mantém a descrição que já tinha.
+// Mesma regra da tela: prefere a descrição das linhas com MRP <> 'N'.
+function sincronizarDescricaoEstoqueComBom(mysqli $conn): int
+{
+    $sql = "
+        UPDATE estoque e
+        JOIN (
+            SELECT TRIM(codigo_componente) AS codigo,
+                   COALESCE(
+                       MAX(CASE WHEN mrp IS NULL OR UPPER(TRIM(mrp)) <> 'N' THEN NULLIF(TRIM(descricao), '') END),
+                       MAX(NULLIF(TRIM(descricao), ''))
+                   ) AS descricao
+            FROM bomnova
+            WHERE codigo_componente IS NOT NULL AND TRIM(codigo_componente) <> ''
+            GROUP BY TRIM(codigo_componente)
+        ) b ON b.codigo = TRIM(e.codigo_componente)
+        SET e.descricao = b.descricao
+        WHERE b.descricao IS NOT NULL
+          AND (e.descricao IS NULL OR e.descricao <> b.descricao)
+    ";
+    try {
+        if (mysqli_query($conn, $sql)) {
+            return (int) mysqli_affected_rows($conn);
+        }
+    } catch (Throwable $erroSync) {
+        error_log('Sincronizar descrição estoque x BOM: ' . $erroSync->getMessage());
+    }
+    return 0;
+}
+$descricoesAtualizadas = sincronizarDescricaoEstoqueComBom($conn);
 
 $porPagina = 50;
 $pagina = isset($_GET['pagina']) ? max(1, (int)$_GET['pagina']) : 1;
@@ -806,6 +856,9 @@ if (!empty($componentes)) {
             </div>
         </div>
 
+        <?php if (!empty($descricoesAtualizadas)): ?>
+            <div class="alert alert-info py-2">🔄 Descrição atualizada pela BOM em <?php echo number_format($descricoesAtualizadas, 0, ',', '.'); ?> linha(s) do estoque.</div>
+        <?php endif; ?>
         <?php if (isset($_GET['ajustado'])): ?>
             <div class="alert alert-success">✅ Estoque ajustado com sucesso.</div>
         <?php elseif (isset($_GET['sem_mudanca'])): ?>
