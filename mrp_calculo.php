@@ -194,9 +194,85 @@ if (!function_exists('projetarJanelasEntrega')) {
         return $datas;
     }
 }
+if (!function_exists('gerarJanelasRegra')) {
+    // Regra "a cada N semanas a partir de dd/mm": todas as datas da regra entre $de e $ate.
+    function gerarJanelasRegra(string $inicio, int $semanas, DateTimeImmutable $de, DateTimeImmutable $ate): array
+    {
+        $semanas = max(1, $semanas);
+        $passo = $semanas * 7;
+        $ini = new DateTimeImmutable($inicio);
+        $diff = (int) floor(($de->getTimestamp() - $ini->getTimestamp()) / 86400);
+        $cursor = $diff > 0 ? $ini->modify('+' . (intdiv($diff, $passo) * $passo) . ' days') : $ini;
+        $datas = [];
+        for ($g = 0; $g < 400 && $cursor <= $ate; $g++) {
+            if ($cursor >= $de) {
+                $datas[] = $cursor->format('Y-m-d');
+            }
+            $cursor = $cursor->modify("+{$passo} days");
+        }
+        return $datas;
+    }
+}
+if (!function_exists('aprenderJanelasHistorico')) {
+    // Aprende a janela pelas ENTREGAS já recebidas (Programação Atendida ou com data
+    // recebida) dos últimos 6 meses, por fornecedor (da BOM) e planta. Cada entrega conta
+    // pela segunda-feira da semana. Só vale com 4+ semanas de entrega e intervalo regular
+    // (60%+ dos intervalos iguais ao mais comum); senão o fornecedor fica "livre".
+    // Devolve 'FORNECEDOR|planta' => ['passo' => semanas, 'ancora' => 'Y-m-d', 'entregas' => n, 'regular' => %].
+    function aprenderJanelasHistorico(mysqli $conn, DateTimeImmutable $hoje): array
+    {
+        if (!tabelaTemColunaMrp($conn, 'programacao', 'planta')) {
+            return [];
+        }
+        $temRecebida = tabelaTemColunaMrp($conn, 'programacao', 'data_recebida');
+        $exprData = $temRecebida ? 'COALESCE(p.data_recebida, p.data)' : 'p.data';
+        $condRecebida = $temRecebida ? 'OR p.data_recebida IS NOT NULL' : '';
+        $desde = $hoje->modify('-6 months')->format('Y-m-d');
+        $res = mysqli_query($conn, "
+            SELECT b.fornecedor, TRIM(p.planta) AS planta, $exprData AS data
+            FROM programacao p
+            JOIN (SELECT TRIM(codigo_componente) AS c, MAX(UPPER(TRIM(fornecedor))) AS fornecedor
+                  FROM bomnova WHERE fornecedor IS NOT NULL AND TRIM(fornecedor) <> ''
+                  GROUP BY TRIM(codigo_componente)) b ON b.c = TRIM(p.codigo_componente)
+            WHERE (COALESCE(p.atendido, 0) = 1 $condRecebida)
+              AND NULLIF(TRIM(p.planta), '') IS NOT NULL
+              AND $exprData >= '$desde' AND $exprData <= '" . $hoje->format('Y-m-d') . "'
+        ");
+        $semanasPorChave = [];
+        while ($res && ($l = mysqli_fetch_assoc($res))) {
+            $d = new DateTimeImmutable(substr((string) $l['data'], 0, 10));
+            $segunda = $d->modify('-' . ((int) $d->format('N') - 1) . ' days')->format('Y-m-d');
+            $semanasPorChave[chaveJanelaEntrega((string) $l['fornecedor'], (string) $l['planta'])][$segunda] = true;
+        }
+        $aprendidas = [];
+        foreach ($semanasPorChave as $chave => $semanas) {
+            $datas = array_keys($semanas);
+            sort($datas);
+            if (count($datas) < 4) {
+                continue;
+            }
+            $gaps = [];
+            for ($i = 1; $i < count($datas); $i++) {
+                $gaps[] = max(1, (int) round((strtotime($datas[$i]) - strtotime($datas[$i - 1])) / 86400 / 7));
+            }
+            $contagem = array_count_values($gaps);
+            arsort($contagem);
+            $passo = (int) array_key_first($contagem);
+            $regular = (int) round(reset($contagem) / count($gaps) * 100);
+            if ($regular < 60 || $passo <= 1) {
+                continue; // irregular, ou entrega toda semana = sem restrição
+            }
+            $aprendidas[$chave] = ['passo' => $passo, 'ancora' => end($datas), 'entregas' => count($datas), 'regular' => $regular];
+        }
+        return $aprendidas;
+    }
+}
 if (!function_exists('carregarJanelasEntrega')) {
-    // Mapa 'FORNECEDOR|planta' => ['Y-m-d', ...] (cadastradas + projetadas até $fim).
-    // Sem a tabela janela_entrega, devolve [] (tudo continua como antes).
+    // Mapa 'FORNECEDOR|planta' => ['Y-m-d', ...] até $fim. Prioridade:
+    //   1) regra cadastrada (tela Janelas de entrega: a cada N semanas a partir de uma data);
+    //   2) planilha importada (com o padrão repetido depois da última data);
+    //   3) aprendida do histórico de entregas.
+    // Sem nada disso, o fornecedor entrega a qualquer momento.
     function carregarJanelasEntrega(mysqli $conn, DateTimeImmutable $fim): array
     {
         static $cache = null;
@@ -204,16 +280,27 @@ if (!function_exists('carregarJanelasEntrega')) {
             return $cache;
         }
         $cache = [];
-        if (!tabelaTemColunaMrp($conn, 'janela_entrega', 'data')) {
-            return $cache;
+        $hoje = new DateTimeImmutable('today');
+        $de = $hoje->modify('-14 days');
+        foreach (aprenderJanelasHistorico($conn, $hoje) as $chave => $a) {
+            $cache[$chave] = gerarJanelasRegra($a['ancora'], $a['passo'], $de, $fim);
         }
-        $res = mysqli_query($conn, "SELECT fornecedor, planta, data FROM janela_entrega ORDER BY data");
-        $porChave = [];
-        while ($res && ($l = mysqli_fetch_assoc($res))) {
-            $porChave[chaveJanelaEntrega((string) $l['fornecedor'], (string) $l['planta'])][] = substr((string) $l['data'], 0, 10);
+        if (tabelaTemColunaMrp($conn, 'janela_entrega', 'data')) {
+            $res = mysqli_query($conn, "SELECT fornecedor, planta, data FROM janela_entrega ORDER BY data");
+            $porChave = [];
+            while ($res && ($l = mysqli_fetch_assoc($res))) {
+                $porChave[chaveJanelaEntrega((string) $l['fornecedor'], (string) $l['planta'])][] = substr((string) $l['data'], 0, 10);
+            }
+            foreach ($porChave as $chave => $datas) {
+                $cache[$chave] = projetarJanelasEntrega($datas, $fim);
+            }
         }
-        foreach ($porChave as $chave => $datas) {
-            $cache[$chave] = projetarJanelasEntrega($datas, $fim);
+        if (tabelaTemColunaMrp($conn, 'janela_regra', 'intervalo_semanas')) {
+            $res = mysqli_query($conn, "SELECT fornecedor, planta, intervalo_semanas, data_inicio FROM janela_regra");
+            while ($res && ($l = mysqli_fetch_assoc($res))) {
+                $cache[chaveJanelaEntrega((string) $l['fornecedor'], (string) $l['planta'])] =
+                    gerarJanelasRegra(substr((string) $l['data_inicio'], 0, 10), (int) $l['intervalo_semanas'], $de, $fim);
+            }
         }
         return $cache;
     }
@@ -263,6 +350,213 @@ if (!function_exists('ajustarDataNaJanela')) {
             }
         }
         return $escolhida ?? $data;
+    }
+}
+
+// ---------- Lote de compra (MOQ × unit pack da importação) ----------
+// Arredonda pra cima pro próximo múltiplo e garante o mínimo. Sem mínimo separado,
+// o próprio múltiplo é o mínimo (regra antiga: MOQ como lote fechado).
+if (!function_exists('arredondarLoteMrp')) {
+    function arredondarLoteMrp(float $quantidade, float $multiplo, float $minimo = 0.0): float
+    {
+        $minimo = $minimo > 0 ? $minimo : $multiplo;
+        $q = $multiplo > 0 ? ceil(round($quantidade / $multiplo, 6)) * $multiplo : $quantidade;
+        return max($minimo, $q);
+    }
+}
+
+// Conexão (só leitura) com o banco do site de Importação — mesmas variáveis IMPORT_DB_*
+// do importacao/conexao.php. null se não configurado/indisponível (o MRP segue sem).
+if (!function_exists('conectarImportacaoMrp')) {
+    function conectarImportacaoMrp(): ?mysqli
+    {
+        static $c = false;
+        if ($c !== false) {
+            return $c;
+        }
+        $c = null;
+        try {
+            $host = getenv('IMPORT_DB_HOST') ?: '';
+            $user = getenv('IMPORT_DB_USER') ?: '';
+            if ($host === '' || $user === '') {
+                return null;
+            }
+            $x = mysqli_init();
+            mysqli_options($x, MYSQLI_OPT_CONNECT_TIMEOUT, 5);
+            mysqli_ssl_set($x, null, null, getenv('IMPORT_DB_SSL_CA') ?: '/etc/ssl/certs/ca-certificates.crt', null, null);
+            if (@mysqli_real_connect($x, $host, $user, getenv('IMPORT_DB_PASSWORD') ?: '', getenv('IMPORT_DB_NAME') ?: 'controle_importacao', (int) (getenv('IMPORT_DB_PORT') ?: 4000), null, MYSQLI_CLIENT_SSL)) {
+                mysqli_set_charset($x, 'utf8mb4');
+                $c = $x;
+            }
+        } catch (Throwable $e) {
+            $c = null;
+        }
+        return $c;
+    }
+}
+
+// Parâmetros de Importação por componente: unit pack (múltiplo de compra), medidas da
+// embalagem (cm), peso. cbm_pack = L × W × H ÷ 1.000.000 (mesma conta da Release).
+if (!function_exists('carregarParametrosImportacaoMrp')) {
+    function carregarParametrosImportacaoMrp(): array
+    {
+        static $cache = null;
+        if ($cache !== null) {
+            return $cache;
+        }
+        $cache = [];
+        $ci = conectarImportacaoMrp();
+        if ($ci === null) {
+            return $cache;
+        }
+        try {
+            $res = mysqli_query($ci, "SELECT TRIM(codigo_componente) AS c, unit_pack, length_cm, width_cm, height_cm, peso_unitario, g_weight, u_price FROM parametros_importacao");
+            while ($res && ($l = mysqli_fetch_assoc($res))) {
+                $up = (float) ($l['unit_pack'] ?? 0);
+                $L = (float) ($l['length_cm'] ?? 0); $W = (float) ($l['width_cm'] ?? 0); $H = (float) ($l['height_cm'] ?? 0);
+                $cache[(string) $l['c']] = [
+                    'unit_pack' => $up > 0 ? $up : null,
+                    'length' => $L, 'width' => $W, 'height' => $H,
+                    'cbm_pack' => ($L > 0 && $W > 0 && $H > 0) ? $L * $W * $H / 1000000 : null,
+                    'peso' => $l['peso_unitario'] !== null ? (float) $l['peso_unitario'] : null,
+                    'g_weight' => $l['g_weight'] !== null ? (float) $l['g_weight'] : null,
+                    'u_price' => $l['u_price'] !== null ? (float) $l['u_price'] : null,
+                ];
+            }
+        } catch (Throwable $e) {
+            $cache = [];
+        }
+        return $cache;
+    }
+}
+
+// Lote efetivo: com unit pack na Importação, ele é o MÚLTIPLO e o MOQ vira o MÍNIMO
+// (arredondado pra pack fechado). Sem unit pack, vale a regra antiga (MOQ = múltiplo).
+if (!function_exists('loteCompraMrp')) {
+    function loteCompraMrp(float $moq, ?array $paramImp): array
+    {
+        $up = (float) ($paramImp['unit_pack'] ?? 0);
+        if ($up > 0) {
+            $min = $moq > 0 ? ceil(round($moq / $up, 6)) * $up : $up;
+            return ['multiplo' => $up, 'minimo' => $min, 'origem' => 'unit_pack'];
+        }
+        return ['multiplo' => $moq, 'minimo' => $moq, 'origem' => 'moq'];
+    }
+}
+
+// CBM de uma quantidade: PACK = quantidade ÷ unit pack; CBM = PACK × volume do pack.
+if (!function_exists('cbmQuantidadeMrp')) {
+    function cbmQuantidadeMrp(?array $paramImp, float $quantidade): ?float
+    {
+        if (!$paramImp || empty($paramImp['unit_pack']) || empty($paramImp['cbm_pack'])) {
+            return null;
+        }
+        return ceil(round($quantidade / $paramImp['unit_pack'], 6)) * $paramImp['cbm_pack'];
+    }
+}
+
+// ---------- Notas do componente (tela Detalhe) ----------
+// Tipos: nota (só aviso), defeito (a quantidade sai do estoque do MRP — compra repõe),
+// parado (não sugere compra; o consumo continua contando). Só notas ATIVAS valem.
+if (!function_exists('carregarNotasComponentes')) {
+    function carregarNotasComponentes(mysqli $conn): array
+    {
+        static $cache = null;
+        if ($cache !== null) {
+            return $cache;
+        }
+        $cache = [];
+        if (!tabelaTemColunaMrp($conn, 'componente_nota', 'tipo')) {
+            return $cache;
+        }
+        $res = mysqli_query($conn, "SELECT id, TRIM(codigo_componente) AS c, COALESCE(TRIM(planta), '') AS planta, tipo, quantidade, texto, criado_por, criado_em FROM componente_nota WHERE ativo = 1 ORDER BY criado_em DESC");
+        while ($res && ($l = mysqli_fetch_assoc($res))) {
+            $c = (string) $l['c'];
+            $cache[$c] ??= ['defeito' => 0.0, 'defeito_planta' => [], 'parado' => false, 'notas' => []];
+            if ($l['tipo'] === 'defeito' && (float) $l['quantidade'] > 0) {
+                $cache[$c]['defeito'] += (float) $l['quantidade'];
+                $pl = normalizarPlantaMrp($l['planta']);
+                $cache[$c]['defeito_planta'][$pl] = ($cache[$c]['defeito_planta'][$pl] ?? 0.0) + (float) $l['quantidade'];
+            }
+            if ($l['tipo'] === 'parado') {
+                $cache[$c]['parado'] = true;
+            }
+            $cache[$c]['notas'][] = $l;
+        }
+        return $cache;
+    }
+}
+
+// Texto curto das notas ativas (tooltip das telas)
+if (!function_exists('textoNotasComponente')) {
+    function textoNotasComponente(?array $info): string
+    {
+        if (!$info) {
+            return '';
+        }
+        $rot = ['nota' => 'Nota', 'defeito' => 'Defeito', 'parado' => 'Parado'];
+        $partes = [];
+        foreach ($info['notas'] as $n) {
+            $t = ($rot[$n['tipo']] ?? $n['tipo']);
+            if ($n['tipo'] === 'defeito') {
+                $t .= ' ' . rtrim(rtrim(number_format((float) $n['quantidade'], 2, ',', '.'), '0'), ',');
+            }
+            $partes[] = $t . ': ' . trim((string) $n['texto']);
+        }
+        return implode(' | ', $partes);
+    }
+}
+
+// ---------- Fim de projeto (tela Excesso e obsolescência) ----------
+// Demanda do EDI DEPOIS do fim do projeto da linha da BOM é ignorada. Usar logo
+// depois do JOIN edi (junto com condicaoPlantaEdiBomSql). '' se a tabela não existir.
+if (!function_exists('condicaoFimProjetoSql')) {
+    function condicaoFimProjetoSql(mysqli $conn, string $aliasBom = 'b', string $aliasEdi = 'e'): string
+    {
+        if (!tabelaTemColunaMrp($conn, 'projeto_fim', 'data_fim')) {
+            return '';
+        }
+        return " AND NOT EXISTS (SELECT 1 FROM projeto_fim pf WHERE UPPER(TRIM(pf.projeto)) = UPPER(TRIM({$aliasBom}.projeto)) AND {$aliasEdi}.data_inicio > pf.data_fim)";
+    }
+}
+
+// Componente cujos projetos (linhas da BOM que planejam) TODOS têm fim cadastrado →
+// data do último fim. Depois dela não sugere compra. Quem tem algum projeto sem fim fica de fora.
+if (!function_exists('carregarFimProjetoComponentes')) {
+    function carregarFimProjetoComponentes(mysqli $conn): array
+    {
+        static $cache = null;
+        if ($cache !== null) {
+            return $cache;
+        }
+        $cache = [];
+        if (!tabelaTemColunaMrp($conn, 'projeto_fim', 'data_fim')) {
+            return $cache;
+        }
+        $res = mysqli_query($conn, "SELECT TRIM(b.codigo_componente) AS c, MIN(CASE WHEN pf.data_fim IS NULL THEN 0 ELSE 1 END) AS todos, MAX(pf.data_fim) AS fim
+            FROM bomnova b
+            LEFT JOIN projeto_fim pf ON UPPER(TRIM(pf.projeto)) = UPPER(TRIM(b.projeto))
+            WHERE b.codigo_componente IS NOT NULL AND TRIM(b.codigo_componente) <> ''
+              AND (b.mrp IS NULL OR UPPER(TRIM(b.mrp)) <> 'N')
+            GROUP BY TRIM(b.codigo_componente)");
+        while ($res && ($l = mysqli_fetch_assoc($res))) {
+            if ((int) $l['todos'] === 1 && $l['fim']) {
+                $cache[(string) $l['c']] = substr((string) $l['fim'], 0, 10);
+            }
+        }
+        return $cache;
+    }
+}
+
+// Horizonte de cálculo limitado ao fim do projeto (componente só de projetos encerrados)
+if (!function_exists('horizonteComFimProjeto')) {
+    function horizonteComFimProjeto(DateTimeImmutable $horizonte, ?string $fim): DateTimeImmutable
+    {
+        if (!$fim) {
+            return $horizonte;
+        }
+        $f = new DateTimeImmutable($fim);
+        return $f < $horizonte ? $f : $horizonte;
     }
 }
 
@@ -402,7 +696,8 @@ function calcularParcelasCompraPlanejamento(
     int $maxDias,
     float $setupPercentual = 0.0,
     float $segurancaQtd = 0.0,
-    array $janelasChegada = [] // ['Y-m-d', ...] janelas de entrega do fornecedor (chegada); [] = entrega livre
+    array $janelasChegada = [], // ['Y-m-d', ...] janelas de entrega do fornecedor (chegada); [] = entrega livre
+    float $minimoCompra = 0.0 // > 0 = pedido mínimo separado do múltiplo (MOQ com unit pack da importação)
 ): array {
     sort($janelasChegada);
     $dias = [];
@@ -580,6 +875,15 @@ function calcularParcelasCompraPlanejamento(
         // Antes, revisões futuras comparavam só com "hoje" e podiam sugerir uma chegada
         // ANTERIOR à própria revisão (ex.: revisão de 08/11 com chegada em 22/10), o que
         // gerava parcelas fantasmas (só o MOQ) e deixava a falta real sem cobertura.
+        // ESTOQUE MÍNIMO MANDA NA CHEGADA: se o saldo já fura o Estoque Mínimo antes de
+        // "demanda − 15 dias", a compra tem que chegar no PRIMEIRO dia que fura — senão o
+        // saldo ficava abaixo do mínimo (até zerado) entre uma compra e outra.
+        if ($iPrimeiroDeficit !== null && $iPrimeiroDeficit < $iDisponibilidade) {
+            $iDisponibilidade = $iPrimeiroDeficit;
+            $dataNecessidade = $dias[$iDisponibilidade];
+            $dataSugerida = $dataNecessidade->modify("-{$leadDias} days");
+        }
+
         $recalculadaRetroativa = false;
         $dataNecessidadeOriginal = $dataNecessidade;
         if ($dataSugerida < $checkpoint) {
@@ -715,7 +1019,17 @@ function calcularParcelasCompraPlanejamento(
                 $coberturaMinima = -$saldoLocal[$k];
             }
         }
-        $tetoCompra = max($tetoCompra, $coberturaMinima);
+        // O ESTOQUE MÍNIMO tem prioridade sobre o Máximo: a compra tem que manter o saldo
+        // no piso (Estoque Mínimo + segurança) até a próxima compra poder atender — não só
+        // acima de zero. Antes o teto do Máximo podia deixar o saldo zerado entre compras.
+        $coberturaPiso = 0.0;
+        for ($k = $iDisponibilidade; $k < $iLimiteReacao; $k++) {
+            $faltaPiso = $pisoNoDia($k) - $saldoLocal[$k];
+            if ($faltaPiso > $coberturaPiso) {
+                $coberturaPiso = $faltaPiso;
+            }
+        }
+        $tetoCompra = max($tetoCompra, $coberturaMinima, $coberturaPiso);
 
         // PRECISA AGORA? Só cria a parcela nesta revisão se o saldo furar o piso antes da
         // próxima compra poder atender (ver $iLimiteReacao). Se o furo só acontece depois
@@ -752,9 +1066,7 @@ function calcularParcelasCompraPlanejamento(
         // 120 → 500. A quantidade FÍSICA que chega é a final — é ela que volta pra
         // simulação pra achar a próxima parcela (a sobra do arredondamento já entra
         // no saldo e adia/reduz a próxima compra).
-        $quantidadeFinal = $moq > 0
-            ? max($moq, ceil(round($quantidadeComSetup / $moq, 6)) * $moq)
-            : $quantidadeComSetup;
+        $quantidadeFinal = arredondarLoteMrp($quantidadeComSetup, $moq, $minimoCompra);
 
         // REGRA DOS 30 DIAS: não sugere parcela que dure menos de
         // MRP_DIAS_COBERTURA_MINIMA_PARCELA dias contando SÓ a quantidade da compra contra
@@ -771,8 +1083,10 @@ function calcularParcelasCompraPlanejamento(
             - $prefixoDemanda[$iDisponibilidade];
         if ($diasCoberturaMinimaParcela > 0 && $quantidadeFinal + 0.0001 < $demanda30Dias) {
             $faltaSeAdiar = false;
-            for ($k = $iDisponibilidade; $k <= $iLimiteReacao; $k++) {
-                if ($saldoLocal[$k] < -0.0001) {
+            // Adiar só se o saldo continuar no Estoque Mínimo (piso) até a próxima compra
+            // poder atender — antes bastava não ficar negativo, e o mínimo era furado.
+            for ($k = $iDisponibilidade; $k < $iLimiteReacao; $k++) {
+                if ($pisoNoDia($k) - $saldoLocal[$k] > 0.0001) {
                     $faltaSeAdiar = true;
                     break;
                 }
@@ -797,9 +1111,7 @@ function calcularParcelasCompraPlanejamento(
             if ($quantidadeFinal + 0.0001 < $necessidadeMinimaComSetup) {
                 $quantidadeBase = $necessidadeMinima;
                 $quantidadeComSetup = $necessidadeMinimaComSetup;
-                $quantidadeFinal = $moq > 0
-                    ? max($moq, ceil(round($quantidadeComSetup / $moq, 6)) * $moq)
-                    : $quantidadeComSetup;
+                $quantidadeFinal = arredondarLoteMrp($quantidadeComSetup, $moq, $minimoCompra);
                 $ajustada30Dias = true;
             }
         }
