@@ -80,6 +80,8 @@ $demandaPorData = [];
 $parametrosCompra = null;
 $parcelasSugeridas = [];
 $saldoComSugestaoPorData = [];
+$janelasDet = [];        // janelas de entrega do fornecedor (vazio = entrega livre)
+$plantaJanelaDet = '';
 $segurancaQtd = 0.0;
 $estoqueMinQtd = 0.0;
 $estoqueMaxQtd = 0.0;
@@ -212,9 +214,12 @@ try {
     mysqli_stmt_bind_param($stmtDemanda, $tiposGrupo, ...$codigosGrupo);
     mysqli_stmt_execute($stmtDemanda);
     $resDemanda = mysqli_stmt_get_result($stmtDemanda);
+    $demandaPorPlantaDet = [];
     while ($linha = mysqli_fetch_assoc($resDemanda)) {
         if (!$entraNaPlanta($linha['planta'])) { continue; }
         $demandaPorData[$linha['data']] = ($demandaPorData[$linha['data']] ?? 0.0) + (float) $linha['quantidade'];
+        $plDet = normalizarPlantaMrp((string) $linha['planta']);
+        if ($plDet !== '') { $demandaPorPlantaDet[$plDet] = ($demandaPorPlantaDet[$plDet] ?? 0.0) + (float) $linha['quantidade']; }
     }
     ksort($demandaPorData);
     mysqli_stmt_close($stmtDemanda);
@@ -331,6 +336,10 @@ if ($erroDetalhe === null) {
         }
 
         $horizontePreview = $hoje->modify('+12 months');
+        // Janela de entrega do fornecedor: planta escolhida; em "Todas", a de maior demanda
+        arsort($demandaPorPlantaDet);
+        $plantaJanelaDet = $plantaSel !== '' ? $plantaSel : (string) (array_key_first($demandaPorPlantaDet) ?? ($plantasComp[0] ?? ''));
+        $janelasDet = janelasDoComponente(carregarJanelasEntrega($conn, $horizontePreview), $infoComponente['fornecedores'] ?? '', $plantaJanelaDet);
         $resultadoPreview = calcularParcelasCompraPlanejamento(
             $estoqueAtual,
             $programacaoTodasPorData, // bloqueadas entram: o Planejamento/MRP não muda com o bloqueio
@@ -343,7 +352,8 @@ if ($erroDetalhe === null) {
             (int) $parametrosCompra['estoque_min_dias'],
             (int) $parametrosCompra['estoque_max_dias'],
             $setupComp,
-            $segurancaQtd
+            $segurancaQtd,
+            $janelasDet
         );
         $parcelasSugeridas = $resultadoPreview['parcelas'];
         $saldoComSugestaoPorData = $resultadoPreview['saldo_por_dia'];
@@ -577,7 +587,7 @@ if ($erroDetalhe === null) {
                                         <?php endif; ?>
                                     </td>
                                     <td><?php echo h($p['data']->format('d/m/Y')); ?></td>
-                                    <td><?php echo h($p['data_necessidade']->format('d/m/Y')); ?></td>
+                                    <td><?php echo h($p['data_necessidade']->format('d/m/Y')); ?><?php if (!empty($janelasDet)): ?> <small class="text-primary" title="<?php echo h('Fornecedor com janela de entrega na planta ' . $plantaJanelaDet . (!empty($p['janela_ajustada']) ? ': chegada movida de ' . $p['data_necessidade_sem_janela']->format('d/m/Y') . ' para a janela' : '')); ?>">🗓</small><?php endif; ?></td>
                                     <td><?php echo numeroBr($p['quantidade'], 0); ?></td>
                                     <td><?php echo h(textoDiasCobertura(diasDeCobertura($demandaPorData, $p['data_necessidade'], (float) $p['quantidade']))); ?></td>
                                 </tr>

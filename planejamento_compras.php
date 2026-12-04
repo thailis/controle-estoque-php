@@ -493,6 +493,9 @@ try {
             ];
         }
 
+        // Janelas de entrega dos fornecedores (tela Janelas de entrega) — ver mrp_calculo.php
+        $mapaJanelas = carregarJanelasEntrega($conn, $horizonteCalculo);
+
         foreach ($componentes as $codigo => $comp) {
           $codigo = (string) $codigo;
           $multiPlanta = count($estoquePorLinha[$codigo]) >= 2;
@@ -513,6 +516,12 @@ try {
                 $setupComp
             );
 
+            // Planta que define a janela: a da linha; componente em 2+ plantas = a de maior demanda
+            $plantaJanela = $chaveLinha !== '' ? $chaveLinha
+                : (($participacaoPlanta[$codigo]['principal'] ?? '') !== '' ? $participacaoPlanta[$codigo]['principal']
+                : (($plantasPorComponente[$codigo] ?? [''])[0] ?? ''));
+            $janelasComp = janelasDoComponente($mapaJanelas, $comp['fornecedores'] ?? '', $plantaJanela);
+
             $resultadoCalculo = calcularParcelasCompraPlanejamento(
                 (float) $comp['estoque_atual'],
                 $programacaoLinha,
@@ -525,7 +534,8 @@ try {
                 (int) $comp['estoque_min_dias'],
                 (int) $comp['estoque_max_dias'],
                 $setupComp,
-                $segurancaQtd
+                $segurancaQtd,
+                $janelasComp
             );
             $parcelas = $resultadoCalculo['parcelas'];
 
@@ -593,6 +603,10 @@ try {
                     'moq' => (float) $comp['moq'],
                     'ajustada_30_dias' => $p['ajustada_30_dias'] ?? false,
                     'atraso_nao_reposto' => (float) ($p['atraso_nao_reposto'] ?? 0.0),
+                    'janela_ajustada' => !empty($p['janela_ajustada']),
+                    'data_sem_janela' => $p['data_necessidade_sem_janela'] ?? null,
+                    'tem_janela' => !empty($janelasComp),
+                    'planta_janela' => $plantaJanela,
                     'estoque_seguranca_qtd' => $segurancaQtd,
                     'dias_estoque' => $diasEstoque,
                     // Dias (programação): quanto SÓ a compra sugerida dura contra a demanda,
@@ -638,6 +652,25 @@ try {
                         $linhaPl['quantidade_base'] = $qtdTotalSug > 0 ? $p['quantidade_base'] * $qPlanta / $qtdTotalSug : 0.0;
                         $linhaPl['dias_forecast'] = diasDeCobertura($partPl['datas'][$plK] ?? [], $p['data_necessidade'], $qPlanta);
                         $linhaPl['participacao'] = '';
+                        // Parte de outra planta: entrega na janela do fornecedor DESSA planta
+                        if ((string) $plK !== (string) $plantaJanela) {
+                            $janelasPl = janelasDoComponente($mapaJanelas, $comp['fornecedores'] ?? '', (string) $plK);
+                            $linhaPl['tem_janela'] = !empty($janelasPl);
+                            $linhaPl['planta_janela'] = (string) $plK;
+                            $linhaPl['janela_ajustada'] = false;
+                            if (!empty($janelasPl)) {
+                                $minimoPl = $hoje->modify('+' . $leadTotalDias . ' days')->format('Y-m-d');
+                                $dataPl = ajustarDataNaJanela($janelasPl, $p['data_necessidade']->format('Y-m-d'), $minimoPl);
+                                if ($dataPl !== $p['data_necessidade']->format('Y-m-d')) {
+                                    $linhaPl['janela_ajustada'] = true;
+                                    $linhaPl['data_sem_janela'] = $p['data_necessidade'];
+                                    $linhaPl['data'] = new DateTimeImmutable($dataPl);
+                                    if ($p['status'] !== 'urgente') {
+                                        $linhaPl['data_pedido'] = max($hoje, $linhaPl['data']->modify("-{$leadTotalDias} days"));
+                                    }
+                                }
+                            }
+                        }
                         $resultados[] = $linhaPl;
                     }
                 } else {
@@ -799,6 +832,7 @@ switch ($_GET['sim'] ?? '') {
                 <a class="btn btn-outline-light btn-sm" href="evolucao_geral.php">Evolução geral</a>
                 <a class="btn btn-outline-light btn-sm" href="planejamento_compras.php">Planejamento de compras</a>
                 <a class="btn btn-outline-light btn-sm" href="pedido_compra.php">📄 Pedido de Compra</a>
+                <a class="btn btn-outline-light btn-sm" href="janelas_entrega.php">🗓 Janelas de entrega</a>
             </nav>
         </div>
     </header>
@@ -955,6 +989,9 @@ switch ($_GET['sim'] ?? '') {
                                     <td class="text-center"><?php echo h(textoDiasCobertura($r['dias_forecast'])); ?></td>
                                     <td class="text-center">
                                         <?php echo h($r['data']->format('d/m/Y')); ?>
+                                        <?php if (!empty($r['tem_janela'])): ?>
+                                            <small class="d-block text-primary" style="font-size:.68rem" title="<?php echo h('Fornecedor com janela de entrega na planta ' . ($r['planta_janela'] ?? '') . (!empty($r['janela_ajustada']) && $r['data_sem_janela'] ? ': chegada movida de ' . $r['data_sem_janela']->format('d/m/Y') . ' para a janela de ' . $r['data']->format('d/m/Y') : ': a data já cai numa janela')); ?>">🗓 janela</small>
+                                        <?php endif; ?>
                                     </td>
                                     <?php
                                         // Planta usada ao Confirmar: só quando é UMA planta

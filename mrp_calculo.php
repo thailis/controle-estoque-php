@@ -110,7 +110,7 @@ if (!function_exists('normalizarPlantaMrp')) {
         if (preg_match('/\b(24\d{2})\b/', $p, $m)) {
             return $m[1];
         }
-        $porSigla = ['GVT' => '2401', 'GUA' => '2402'];
+        $porSigla = ['GVT' => '2401', 'GUA' => '2402', 'GRU' => '2402'];
         return $porSigla[$p] ?? trim((string) $planta);
     }
 }
@@ -148,6 +148,121 @@ if (!function_exists('condicaoPlantaEdiBomSql')) {
             return '';
         }
         return " AND (NULLIF(TRIM({$aliasEdi}.planta), '') IS NULL OR NULLIF(TRIM({$aliasBom}.planta), '') IS NULL OR TRIM({$aliasBom}.planta) = TRIM({$aliasEdi}.planta))";
+    }
+}
+
+// ---------- Janelas de entrega (fornecedor × planta) ----------
+// Alguns fornecedores só entregam em semanas definidas (planilha de janelas, tela
+// "Janelas de entrega"). A data da janela = CHEGADA na Yapp. Fornecedor/planta sem
+// janela cadastrada entrega a qualquer momento (comportamento normal).
+// Depois da última data cadastrada, o padrão se repete sozinho: o intervalo mais
+// comum (mediana, em semanas) entre as janelas cadastradas daquele fornecedor/planta.
+if (!function_exists('chaveJanelaEntrega')) {
+    function chaveJanelaEntrega(string $fornecedor, string $planta): string
+    {
+        return mb_strtoupper(trim(preg_replace('/\s+/', ' ', $fornecedor)), 'UTF-8') . '|' . normalizarPlantaMrp($planta);
+    }
+}
+if (!function_exists('projetarJanelasEntrega')) {
+    // $datas = ['Y-m-d', ...] ordenadas. Devolve as datas cadastradas + as projetadas até $fim.
+    function projetarJanelasEntrega(array $datas, DateTimeImmutable $fim): array
+    {
+        $datas = array_values(array_unique($datas));
+        sort($datas);
+        $n = count($datas);
+        if ($n === 0) {
+            return [];
+        }
+        $passoSemanas = 1;
+        if ($n >= 2) {
+            $gaps = [];
+            for ($i = 1; $i < $n; $i++) {
+                $gaps[] = max(1, (int) round((strtotime($datas[$i]) - strtotime($datas[$i - 1])) / 86400 / 7));
+            }
+            sort($gaps);
+            $passoSemanas = $gaps[intdiv(count($gaps), 2)];
+        }
+        $cursor = new DateTimeImmutable($datas[$n - 1]);
+        $fimChave = $fim->format('Y-m-d');
+        for ($guarda = 0; $guarda < 200; $guarda++) {
+            $cursor = $cursor->modify('+' . ($passoSemanas * 7) . ' days');
+            if ($cursor->format('Y-m-d') > $fimChave) {
+                break;
+            }
+            $datas[] = $cursor->format('Y-m-d');
+        }
+        return $datas;
+    }
+}
+if (!function_exists('carregarJanelasEntrega')) {
+    // Mapa 'FORNECEDOR|planta' => ['Y-m-d', ...] (cadastradas + projetadas até $fim).
+    // Sem a tabela janela_entrega, devolve [] (tudo continua como antes).
+    function carregarJanelasEntrega(mysqli $conn, DateTimeImmutable $fim): array
+    {
+        static $cache = null;
+        if ($cache !== null) {
+            return $cache;
+        }
+        $cache = [];
+        if (!tabelaTemColunaMrp($conn, 'janela_entrega', 'data')) {
+            return $cache;
+        }
+        $res = mysqli_query($conn, "SELECT fornecedor, planta, data FROM janela_entrega ORDER BY data");
+        $porChave = [];
+        while ($res && ($l = mysqli_fetch_assoc($res))) {
+            $porChave[chaveJanelaEntrega((string) $l['fornecedor'], (string) $l['planta'])][] = substr((string) $l['data'], 0, 10);
+        }
+        foreach ($porChave as $chave => $datas) {
+            $cache[$chave] = projetarJanelasEntrega($datas, $fim);
+        }
+        return $cache;
+    }
+}
+if (!function_exists('janelasDoComponente')) {
+    // Janelas que valem pro componente: o primeiro fornecedor da lista (BOM, separados
+    // por vírgula) que tiver janela cadastrada naquela planta. [] = entrega livre.
+    function janelasDoComponente(array $mapaJanelas, ?string $fornecedores, ?string $planta): array
+    {
+        $planta = normalizarPlantaMrp((string) $planta);
+        if ($planta === '' || empty($mapaJanelas)) {
+            return [];
+        }
+        foreach (explode(',', (string) $fornecedores) as $forn) {
+            $chave = chaveJanelaEntrega($forn, $planta);
+            if (trim($forn) !== '' && !empty($mapaJanelas[$chave])) {
+                return $mapaJanelas[$chave];
+            }
+        }
+        return [];
+    }
+}
+if (!function_exists('ajustarDataNaJanela')) {
+    // Chegada na janela: a última janela ATÉ $data (antes, pra não chegar atrasado),
+    // desde que não seja antes de $minimo (não dá pra chegar antes disso). Se não houver,
+    // a primeira janela a partir de $minimo. Sem janelas, devolve $data.
+    function ajustarDataNaJanela(array $janelas, string $data, string $minimo): string
+    {
+        if (empty($janelas)) {
+            return $data;
+        }
+        $escolhida = null;
+        foreach ($janelas as $j) {
+            if ($j > $data) {
+                break;
+            }
+            if ($j >= $minimo) {
+                $escolhida = $j;
+            }
+        }
+        if ($escolhida === null) {
+            foreach ($janelas as $j) {
+                if ($j >= $minimo) {
+                    $escolhida = $j;
+                    break;
+                }
+            }
+        }
+        return $escolhida ?? $data;
     }
 }
 
@@ -286,8 +401,10 @@ function calcularParcelasCompraPlanejamento(
     int $minDias,
     int $maxDias,
     float $setupPercentual = 0.0,
-    float $segurancaQtd = 0.0
+    float $segurancaQtd = 0.0,
+    array $janelasChegada = [] // ['Y-m-d', ...] janelas de entrega do fornecedor (chegada); [] = entrega livre
 ): array {
+    sort($janelasChegada);
     $dias = [];
     $cursor = $hoje;
     while ($cursor <= $horizonteFim) {
@@ -472,6 +589,39 @@ function calcularParcelasCompraPlanejamento(
             $iDisponibilidade = min($n - 1, $iCheckpoint + $leadDias);
         }
 
+        // JANELA DE ENTREGA: com janelas cadastradas, a chegada vai pra última janela ATÉ a
+        // data de necessidade (mais cedo, nunca atrasado). O pedido pode ser feito em
+        // qualquer dia a partir de hoje (a revisão mensal é só a simulação), então a janela
+        // anterior vale se ainda der tempo: hoje + Lead Time + Transit Time. Se não der,
+        // usa a primeira janela possível.
+        $dataNecessidadeSemJanela = $dataNecessidade;
+        $ajustadaJanela = false;
+        if (!empty($janelasChegada)) {
+            $minimoChegada = $hoje->modify("+{$leadDias} days")->format('Y-m-d');
+            $janelaChegada = ajustarDataNaJanela($janelasChegada, $dataNecessidade->format('Y-m-d'), $minimoChegada);
+            if (isset($indicePorData[$janelaChegada]) && $janelaChegada !== $dataNecessidade->format('Y-m-d')) {
+                $ajustadaJanela = true;
+                $dataNecessidade = new DateTimeImmutable($janelaChegada);
+                $dataSugerida = $dataNecessidade->modify("-{$leadDias} days");
+                $iDisponibilidade = $indicePorData[$janelaChegada];
+            }
+        }
+
+        // Próxima compra possível: próxima revisão + Lead Time + Transit Time; com janelas,
+        // a primeira janela a partir daí (a compra de agora tem que durar até ela chegar).
+        $iProximaChegada = min($n - 1, ($indicePorData[$checkpoint->modify($passoRevisao)->format('Y-m-d')] ?? ($n - 1)) + $leadDias);
+        if (!empty($janelasChegada)) {
+            $proxChegadaChave = $dias[$iProximaChegada]->format('Y-m-d');
+            $iProximaChegada = $n - 1;
+            foreach ($janelasChegada as $j) {
+                if ($j >= $proxChegadaChave && isset($indicePorData[$j])) {
+                    $iProximaChegada = $indicePorData[$j];
+                    break;
+                }
+            }
+        }
+        $iLimiteReacao = min($n - 1, $iProximaChegada + MRP_DIAS_RECEBIMENTO_ANTES_DEMANDA);
+
         // QUANTIDADE A PARTIR DA CHEGADA: o pior déficit usado pra dimensionar a compra
         // é procurado SÓ do dia em que o material chega ($iDisponibilidade) em diante —
         // até o fim da janela da revisão (ou, no mínimo, a janela do Estoque Mínimo
@@ -480,6 +630,10 @@ function calcularParcelasCompraPlanejamento(
         // não resolve fisicamente). Como o saldo é acumulado, o saldo do dia da chegada
         // já carrega tudo o que faltou antes dela — então nada fica sem cobrir.
         $fimQuantidade = min($n - 1, max($iFimUrgencia, $iDisponibilidade + max($minDias, 1)));
+        if (!empty($janelasChegada)) {
+            // Com janelas, a compra cobre até a próxima janela possível (+ recebimento)
+            $fimQuantidade = max($fimQuantidade, $iLimiteReacao);
+        }
         $piorDeficit = null;
         for ($k = $iDisponibilidade; $k <= $fimQuantidade; $k++) {
             $deficitK = $pisoNoDia($k) - $saldoPorDia[$k];
@@ -555,8 +709,6 @@ function calcularParcelasCompraPlanejamento(
         // folga de recebimento. Antes esse limite não somava a folga (a janela de urgência,
         // $fimUrgencia, já somava): a revisão adiava, a seguinte caía no caminho
         // "retroativo" e a folga de recebimento era perdida.
-        $iProximaChegada = min($n - 1, ($indicePorData[$checkpoint->modify($passoRevisao)->format('Y-m-d')] ?? ($n - 1)) + $leadDias);
-        $iLimiteReacao = min($n - 1, $iProximaChegada + MRP_DIAS_RECEBIMENTO_ANTES_DEMANDA);
         $coberturaMinima = 0.0;
         for ($k = $iDisponibilidade; $k <= $iLimiteReacao; $k++) {
             if (-$saldoLocal[$k] > $coberturaMinima) {
@@ -658,6 +810,22 @@ function calcularParcelasCompraPlanejamento(
         // de decidir.
         $status = $dataSugerida <= $hoje->modify('+7 days') ? 'urgente' : 'programada';
 
+        // Com janelas, duas revisões podem cair na MESMA janela: junta numa parcela só
+        // (mesma chegada = um pedido; senão o Confirmar acharia a 2ª "duplicada").
+        $ultimaParcela = empty($parcelas) ? null : array_key_last($parcelas);
+        if ($ultimaParcela !== null && !empty($janelasChegada)
+            && $parcelas[$ultimaParcela]['data_necessidade']->format('Y-m-d') === $dataNecessidade->format('Y-m-d')) {
+            $parcelas[$ultimaParcela]['quantidade'] += $quantidadeFinal;
+            $parcelas[$ultimaParcela]['quantidade_base'] += $quantidadeBase;
+            $parcelas[$ultimaParcela]['ajustada_30_dias'] = $parcelas[$ultimaParcela]['ajustada_30_dias'] || $ajustada30Dias;
+            $parcelas[$ultimaParcela]['atraso_nao_reposto'] += $atrasoNaoReposto;
+            $saldoPorDia = $saldoLocal;
+            for ($k = $iDisponibilidade; $k < $n; $k++) {
+                $saldoPorDia[$k] += $quantidadeFinal;
+            }
+            continue;
+        }
+
         $parcelas[] = [
             'status' => $status,
             'data' => $status === 'urgente' ? $hoje : $dataSugerida,
@@ -675,6 +843,9 @@ function calcularParcelasCompraPlanejamento(
             // Quanto de demanda em atraso foi BAIXADO (não reposto) nesta parcela —
             // pra tela avisar (só com MRP_REPOR_ATRASO = false)
             'atraso_nao_reposto' => $atrasoNaoReposto,
+            // Janela de entrega do fornecedor: true = a chegada foi movida pra uma janela
+            'janela_ajustada' => $ajustadaJanela,
+            'data_necessidade_sem_janela' => $dataNecessidadeSemJanela,
         ];
 
         // Injeta a quantidade a partir de $iDisponibilidade — o dia em que o material

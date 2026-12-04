@@ -439,8 +439,13 @@ try {
             mysqli_stmt_close($stmtProgMrp);
 
             $demandaPorComponenteMrp = [];
+            // Demanda por planta (só pra saber qual planta pesa mais — janelas de entrega)
+            $demandaPlantaMrp = [];
+            $exprPlantaDemIdx = $condPlantaEdi !== ''
+                ? "COALESCE(NULLIF(TRIM(b.planta), ''), NULLIF(TRIM(e.planta), ''), '')"
+                : (tabelaTemColunaMrp($conn, 'bomnova', 'planta') ? "COALESCE(NULLIF(TRIM(b.planta), ''), '')" : "''");
             $stmtDemandaMrp = mysqli_prepare($conn, "
-                SELECT TRIM(b.codigo_componente) AS codigo_componente, e.data_inicio AS data,
+                SELECT TRIM(b.codigo_componente) AS codigo_componente, e.data_inicio AS data, $exprPlantaDemIdx AS planta,
                        SUM(
                            COALESCE(CAST(e.quantidade AS DECIMAL(18,4)), 0)
                            * COALESCE(CAST(NULLIF(REPLACE(TRIM(b.consumo), ',', '.'), '') AS DECIMAL(18,6)), 0)
@@ -449,13 +454,21 @@ try {
                 JOIN edi e ON TRIM(b.material) = TRIM(e.material){$condPlantaEdi}
                 WHERE TRIM(b.codigo_componente) IN ($placeholdersP) AND (b.mrp IS NULL OR UPPER(TRIM(b.mrp)) <> 'N')
                   AND (e.atendido = 0 OR e.atendido IS NULL)
-                GROUP BY TRIM(b.codigo_componente), e.data_inicio
+                GROUP BY TRIM(b.codigo_componente), e.data_inicio, $exprPlantaDemIdx
             ");
             mysqli_stmt_bind_param($stmtDemandaMrp, $tiposCodigosP, ...$codigosComParametros);
             mysqli_stmt_execute($stmtDemandaMrp);
             $resDemandaMrp = mysqli_stmt_get_result($stmtDemandaMrp);
             while ($linhaDem = mysqli_fetch_assoc($resDemandaMrp)) {
-                $demandaPorComponenteMrp[$linhaDem['codigo_componente']][$linhaDem['data']] = (float) $linhaDem['quantidade'];
+                $cDem = $linhaDem['codigo_componente'];
+                $demandaPorComponenteMrp[$cDem][$linhaDem['data']] = ($demandaPorComponenteMrp[$cDem][$linhaDem['data']] ?? 0.0) + (float) $linhaDem['quantidade'];
+                $plDem = normalizarPlantaMrp((string) $linhaDem['planta']);
+                if ($plDem !== '') {
+                    $demandaPlantaMrp[$cDem][$plDem] = ($demandaPlantaMrp[$cDem][$plDem] ?? 0.0) + (float) $linhaDem['quantidade'];
+                }
+            }
+            foreach ($demandaPorComponenteMrp as $cDem => $datasDem) {
+                ksort($demandaPorComponenteMrp[$cDem]);
             }
             mysqli_stmt_close($stmtDemandaMrp);
 
@@ -474,6 +487,8 @@ try {
 
             $hojeMrp = new DateTimeImmutable('today');
             $horizonteMrp = $hojeMrp->modify('+12 months'); // horizonte rolante (sempre 12 meses à frente de hoje)
+            // Janelas de entrega do fornecedor (planta com mais demanda) — ver mrp_calculo.php
+            $mapaJanelasMrp = carregarJanelasEntrega($conn, $horizonteMrp);
 
             foreach ($linhas as &$linhaRef) {
                 $codigo = $linhaRef['codigo_componente'];
@@ -488,6 +503,9 @@ try {
                     continue;
                 }
                 $p = $parametrosCompra[$codigo];
+                $plantasDem = $demandaPlantaMrp[$codigo] ?? [];
+                arsort($plantasDem);
+                $janelasComp = janelasDoComponente($mapaJanelasMrp, $linhaRef['fornecedores'] ?? '', (string) (array_key_first($plantasDem) ?? ''));
                 $progComp = $programacaoPorComponenteMrp[$codigo] ?? [];
                 $demComp = $demandaPorComponenteMrp[$codigo] ?? [];
                 $setupComp = $p['setup'] !== null ? (float) $p['setup'] : 0.0;
@@ -533,7 +551,8 @@ try {
                     (int) $p['estoque_min_dias'],
                     (int) $p['estoque_max_dias'],
                     $setupComp,
-                    $segurancaQtd
+                    $segurancaQtd,
+                    $janelasComp
                 );
                 $primeiraParcela90 = $resultadoMrp90['parcelas'][0] ?? null;
                 $statusMrp90 = $primeiraParcela90 !== null
@@ -588,7 +607,8 @@ try {
                     (int) $p['estoque_min_dias'],
                     (int) $p['estoque_max_dias'],
                     $setupComp,
-                    $segurancaQtd
+                    $segurancaQtd,
+                    $janelasComp
                 );
                 $primeiraParcelaLarga = $resultadoMrpLargo['parcelas'][0] ?? null;
                 $resultadoMrp = $primeiraParcelaLarga !== null
