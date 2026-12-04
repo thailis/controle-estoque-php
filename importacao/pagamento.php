@@ -199,8 +199,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv_pagament
                 $limparAntes = isset($_POST['limpar_pagamento']);
                 if ($limparAntes) {
                     mysqli_begin_transaction($conn);
-                    mysqli_query($conn, "DELETE FROM pagamento");
+                    // Finalizados (liquidacao_na = fechado) NÃO são apagados
+                    mysqli_query($conn, "DELETE FROM pagamento WHERE LOWER(TRIM(COALESCE(liquidacao_na, ''))) <> 'fechado'");
                 }
+                // Processos que JÁ têm pagamento (depois da limpeza, se houve): linha do
+                // CSV com o mesmo processo é ignorada. Várias linhas do mesmo processo
+                // NOVO dentro do arquivo (parcelas) entram todas.
+                $processosJaExistentes = [];
+                $resJa = mysqli_query($conn, "SELECT DISTINCT UPPER(TRIM(processo)) AS p FROM pagamento WHERE processo IS NOT NULL");
+                while ($resJa && ($lj = mysqli_fetch_assoc($resJa))) {
+                    $processosJaExistentes[(string) $lj['p']] = true;
+                }
+                $puladosProcesso = 0;
                 $stmtProcCsv = mysqli_prepare($conn, "SELECT processo, status, po, fornecedor, moeda, total FROM (" . SQL_PROCESSO_AGRUPADO . ") pa WHERE UPPER(TRIM(processo)) = UPPER(TRIM(?)) LIMIT 1");
                 $avulsosCsv = 0;
                 $stmtDupCsv = mysqli_prepare($conn, "
@@ -259,6 +269,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv_pagament
                         ];
                     }
 
+                    if (isset($processosJaExistentes[mb_strtoupper(trim($processoCsv), 'UTF-8')])) {
+                        $puladosProcesso++;
+                        continue;
+                    }
+
                     $dataTwinBruta = $pegar('data_twin');
                     $vencBruto = $pegar('numerario_inicial');
                     $valorBruto = $pegar('valor_inicial');
@@ -312,14 +327,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv_pagament
                 if ($limparAntes) {
                     if ($importados > 0) {
                         mysqli_commit($conn);
-                        $mensagens[] = '🗑️ Histórico de pagamento apagado e substituído pelo conteúdo do arquivo.';
+                        $mensagens[] = '🗑️ Pagamentos em aberto apagados e substituídos pelo conteúdo do arquivo (os Finalizados foram mantidos).';
                     } else {
                         mysqli_rollback($conn);
-                        $mensagens[] = '↩️ Nenhuma linha do arquivo pôde ser importada — a limpeza foi DESFEITA e o histórico de pagamento continua como estava.';
+                        $mensagens[] = '↩️ Nenhuma linha do arquivo pôde ser importada — a limpeza foi DESFEITA e os pagamentos continuam como estavam.';
                     }
                 }
                 $mensagens[] = "✅ Importação concluída: $importados pagamento(s) incluído(s)"
                     . ($avulsosCsv > 0 ? " ($avulsosCsv avulso(s))" : '')
+                    . ($puladosProcesso > 0 ? ", $puladosProcesso ignorado(s) por processo já existente em Pagamento" : '')
                     . ($pulados > 0 ? ", $pulados já existente(s) pulado(s)" : '')
                     . ", $erros erro(s).";
             }
@@ -740,7 +756,7 @@ $totais = mysqli_fetch_assoc(mysqli_query($conn, "
             <details <?php echo isset($_FILES['arquivo_csv_pagamento']) ? 'open' : ''; ?>>
                 <summary class="fw-bold" style="cursor:pointer;">📥 Importar pagamentos (.csv)</summary>
                 <form method="POST" enctype="multipart/form-data" class="row g-3 mt-2 align-items-end"
-                      onsubmit="return !this.limpar_pagamento.checked || confirm('ATENÇÃO: isso vai APAGAR todo o histórico de pagamento e substituir pelo conteúdo do arquivo. Continuar?');">
+                      onsubmit="return !this.limpar_pagamento.checked || confirm('ATENÇÃO: isso vai APAGAR todos os pagamentos em ABERTO e substituir pelo conteúdo do arquivo (os Finalizados ficam). Continuar?');">
                     <div class="col-md-6">
                         <label class="form-label">Arquivo CSV</label>
                         <input type="file" name="arquivo_csv_pagamento" accept=".csv" class="form-control" required>
@@ -748,7 +764,7 @@ $totais = mysqli_fetch_assoc(mysqli_query($conn, "
                     <div class="col-md-3">
                         <div class="form-check mb-2">
                             <input class="form-check-input" type="checkbox" name="limpar_pagamento" id="limpar_pagamento">
-                            <label class="form-check-label" for="limpar_pagamento">Limpar tabela antes de importar</label>
+                            <label class="form-check-label" for="limpar_pagamento">Limpar tabela antes de importar <small class="text-muted">(mantém os Finalizados)</small></label>
                         </div>
                     </div>
                     <div class="col-md-2">
@@ -760,8 +776,8 @@ $totais = mysqli_fetch_assoc(mysqli_query($conn, "
                     também aceita os nomes da tela: <code>Cod. Twin., Data, Vencimento, Valor, RB, OA</code>. Só <code>processo</code> é obrigatório
                     e ele precisa existir em Processos (Status, PO, Fornecedor, Moeda e Total vêm de lá). Opcional: <code>situacao</code> (aberto ou finalizado).
                     <strong>Avulso</strong> (não está em Processos): preencha <code>avulso</code> = sim e, se quiser, <code>po, fornecedor, moeda, total</code> — entra como aberto.
-                    Datas em dd/mm/aaaa; valores como 1.234,56. Linha igual a uma já cadastrada (mesmo processo, Cod. Twin, Vencimento e Valor) é pulada.
-                    <strong>Limpar tabela</strong>: apaga todos os pagamentos e substitui pelo arquivo (se nenhuma linha for importada, a limpeza é desfeita).
+                    Datas em dd/mm/aaaa; valores como 1.234,56. <strong>Processo que já tem pagamento cadastrado é ignorado</strong> (várias linhas de um processo novo no mesmo arquivo entram todas).
+                    <strong>Limpar tabela</strong>: apaga os pagamentos em aberto e substitui pelo arquivo — os <strong>Finalizados são mantidos</strong> (se nenhuma linha for importada, a limpeza é desfeita).
                     Separador vírgula ou ponto e vírgula. O "Exportar CSV" desta tela serve de modelo.
                 </small>
             </details>
