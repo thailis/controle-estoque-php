@@ -2091,12 +2091,12 @@ unset($r);
                     <?php if ($ediTemPlanta): ?>
                     <div class="col-auto">
                         <label class="form-label small mb-1">Planta <span class="text-danger">*</span></label>
-                        <select name="planta_manual" class="form-select form-select-sm" style="width:130px" required>
-                            <option value="">—</option>
+                        <input type="text" name="planta_manual" list="lista_plantas_edi" class="form-control form-control-sm" style="width:110px" placeholder="ex.: 2403" maxlength="10" autocomplete="off" required>
+                        <datalist id="lista_plantas_edi">
                             <?php foreach ($plantasEdiOpcoes as $codPlanta => $nomePlanta): ?>
-                                <option value="<?php echo htmlspecialchars($codPlanta); ?>"><?php echo htmlspecialchars($nomePlanta); ?></option>
+                                <option value="<?php echo htmlspecialchars((string) $codPlanta); ?>"><?php echo htmlspecialchars($nomePlanta); ?></option>
                             <?php endforeach; ?>
-                        </select>
+                        </datalist>
                     </div>
                     <?php endif; ?>
                     <div class="col-auto">
