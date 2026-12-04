@@ -122,6 +122,44 @@ if ($tabelaOk && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '')
     exit;
 }
 
+// ---------- Regra: editar com duplo clique (intervalo ou 1ª janela) ----------
+if ($tabelaRegraOk && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_editar_regra') {
+    header('Content-Type: application/json; charset=UTF-8');
+    if (!ehComprador()) {
+        echo json_encode(['ok' => false, 'erro' => 'Você está como Visualizador e não pode editar.']);
+        exit;
+    }
+    [$fEd, $pEd] = array_pad(explode('|', (string) ($_POST['id'] ?? ''), 2), 2, '');
+    $campoEd = (string) ($_POST['campo'] ?? '');
+    $valorEd = trim((string) ($_POST['valor'] ?? ''));
+    if ($campoEd === 'intervalo') {
+        $sem = (int) preg_replace('/\D/', '', $valorEd);
+        if ($sem < 1 || $sem > 26) {
+            echo json_encode(['ok' => false, 'erro' => 'Informe de 1 a 26 semanas.']);
+            exit;
+        }
+        $stmt = mysqli_prepare($conn, "UPDATE janela_regra SET intervalo_semanas = ? WHERE UPPER(TRIM(fornecedor)) = UPPER(?) AND TRIM(planta) = ?");
+        mysqli_stmt_bind_param($stmt, 'iss', $sem, $fEd, $pEd);
+        $exibido = 'a cada ' . $sem . ' semana' . ($sem > 1 ? 's' : '');
+    } elseif ($campoEd === 'inicio') {
+        $dt = DateTimeImmutable::createFromFormat('!d/m/Y', $valorEd) ?: DateTimeImmutable::createFromFormat('!d/m/y', $valorEd) ?: DateTimeImmutable::createFromFormat('!Y-m-d', $valorEd);
+        if (!$dt) {
+            echo json_encode(['ok' => false, 'erro' => 'Data inválida. Use dd/mm/aaaa.']);
+            exit;
+        }
+        $dIni = $dt->format('Y-m-d');
+        $stmt = mysqli_prepare($conn, "UPDATE janela_regra SET data_inicio = ? WHERE UPPER(TRIM(fornecedor)) = UPPER(?) AND TRIM(planta) = ?");
+        mysqli_stmt_bind_param($stmt, 'sss', $dIni, $fEd, $pEd);
+        $exibido = $dt->format('d/m/Y');
+    } else {
+        echo json_encode(['ok' => false, 'erro' => 'Requisição inválida.']);
+        exit;
+    }
+    mysqli_stmt_execute($stmt);
+    echo json_encode(['ok' => true, 'exibido' => $exibido]);
+    exit;
+}
+
 // ---------- Regra: salvar / excluir ----------
 if ($tabelaRegraOk && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'salvar_regra') {
     exigirComprador();
@@ -262,16 +300,18 @@ $nomePlanta = ['2401' => 'GVT', '2402' => 'GRU', '2403' => 'Americana', '2404' =
             <datalist id="lista-fornecedores-bom"><?php foreach (array_keys($fornecedoresBom) as $fb): ?><option value="<?php echo hj($fb); ?>"><?php endforeach; ?></datalist>
             <div class="table-responsive">
                 <table class="table tabela-janelas mb-0">
-                    <thead><tr><th class="text-start">Fornecedor</th><th>Planta</th><th>Intervalo</th><th class="text-start">Próximas janelas</th><th></th></tr></thead>
+                    <thead><tr><th class="text-start">Fornecedor</th><th>Planta</th><th title="Duplo clique para editar">Intervalo ✎</th><th title="Duplo clique para editar">A partir de ✎</th><th class="text-start">Próximas janelas</th><th></th></tr></thead>
                     <tbody>
                     <?php if (empty($regras)): ?>
-                        <tr><td colspan="5" class="text-muted">Nenhuma regra cadastrada.</td></tr>
+                        <tr><td colspan="6" class="text-muted">Nenhuma regra cadastrada.</td></tr>
                     <?php else: foreach ($regras as $r):
                         $proxR = gerarJanelasRegra(substr((string) $r['data_inicio'], 0, 10), (int) $r['intervalo_semanas'], $hoje, $fim); ?>
                         <tr>
                             <td class="text-start"><strong><?php echo hj($r['fornecedor']); ?></strong><?php if (!isset($fornecedoresBom[mb_strtoupper($r['fornecedor'], 'UTF-8')])): ?> <span class="badge bg-warning-subtle text-dark border" title="Esse nome não aparece na coluna Fornecedor da BOM — a regra não vai ser usada até o nome bater">não está na BOM</span><?php endif; ?></td>
                             <td><?php echo hj($r['planta'] . (isset($nomePlanta[$r['planta']]) ? ' — ' . $nomePlanta[$r['planta']] : '')); ?></td>
-                            <td>a cada <?php echo (int) $r['intervalo_semanas']; ?> semana<?php echo (int) $r['intervalo_semanas'] > 1 ? 's' : ''; ?></td>
+                            <?php $idRegra = $r['fornecedor'] . '|' . $r['planta']; ?>
+                            <td class="celula-editavel" data-id="<?php echo hj($idRegra); ?>" data-campo="intervalo" data-valor-bruto="<?php echo (int) $r['intervalo_semanas']; ?>" title="Duplo clique para editar (semanas)">a cada <?php echo (int) $r['intervalo_semanas']; ?> semana<?php echo (int) $r['intervalo_semanas'] > 1 ? 's' : ''; ?></td>
+                            <td class="celula-editavel" data-id="<?php echo hj($idRegra); ?>" data-campo="inicio" data-valor-bruto="<?php echo hj(date('d/m/Y', strtotime((string) $r['data_inicio']))); ?>" title="Duplo clique para editar (dd/mm/aaaa) — qualquer janela já conhecida serve de referência"><?php echo hj(date('d/m/Y', strtotime((string) $r['data_inicio']))); ?></td>
                             <td class="text-start"><?php foreach (array_slice($proxR, 0, 10) as $d): ?><span class="jan"><?php echo hj(date('d/m/y', strtotime($d))); ?></span><?php endforeach; ?></td>
                             <td>
                                 <form method="POST" class="m-0" onsubmit="return confirm('Excluir a regra de <?php echo hj($r['fornecedor'] . ' ' . $r['planta']); ?>?');">
@@ -418,5 +458,12 @@ $nomePlanta = ['2401' => 'GVT', '2402' => 'GRU', '2403' => 'Americana', '2404' =
         <?php endif; ?>
         </details>
     </main>
+    <script>
+        window.INLINE_EDIT_ENDPOINT = 'janelas_entrega.php';
+        window.INLINE_EDIT_ACAO = 'ajax_editar_regra';
+        // Depois de salvar, recarrega pra atualizar as próximas janelas
+        document.addEventListener('inline-edit:salvo', () => { setTimeout(() => window.location.reload(), 500); });
+    </script>
+    <script src="assets/inline-edit.js"></script>
 </body>
 </html>
