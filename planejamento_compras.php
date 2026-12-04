@@ -126,10 +126,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POST['acao'] ?? '', ['si
             $stmtInsProg = mysqli_prepare($conn, "INSERT INTO programacao (codigo_componente, data, quantidade, moeda, planta) VALUES (?, ?, ?, 'BRL', ?)");
             $criadas = 0; $duplicadas = 0; $semPlanta = 0;
             $idsConfirmados = []; // criadas + as que já existiam (pra abrir a Programação filtrada nelas)
+            // Tira da simulação do usuário o mesmo componente + data, QUALQUER planta
+            // (a planta pode ter sido trocada entre Simular e Confirmar)
+            $stmtTiraSim = ($temTabelaSimulacao && $usuarioIdSim > 0)
+                ? mysqli_prepare($conn, "DELETE FROM programacao_simulada WHERE usuario_id = ? AND TRIM(codigo_componente) = ? AND data = ?")
+                : null;
             mysqli_begin_transaction($conn);
             foreach ($itensSim as $it) {
                 // Programação exige UMA planta (componente em 2+ plantas sem linha por planta fica de fora)
                 if ($it['planta'] === '' || str_contains($it['planta'], ',')) { $semPlanta++; continue; }
+                // Confirmada (criada agora ou já existente na Programação) = sai da simulação,
+                // senão a Evolução soma duas vezes (Programação + verde)
+                if ($stmtTiraSim) {
+                    mysqli_stmt_bind_param($stmtTiraSim, 'iss', $usuarioIdSim, $it['codigo'], $it['data']);
+                    mysqli_stmt_execute($stmtTiraSim);
+                }
                 mysqli_stmt_bind_param($stmtExiste, 'sss', $it['codigo'], $it['data'], $it['planta']);
                 mysqli_stmt_execute($stmtExiste);
                 $linhaJaExiste = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtExiste));
@@ -148,15 +159,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POST['acao'] ?? '', ['si
                     mysqli_stmt_execute($stmtCp);
                     mysqli_stmt_close($stmtCp);
                 }
-                // Virou programação real: sai da simulação
-                if ($temTabelaSimulacao && $usuarioIdSim > 0) {
-                    $stmtTiraSim = mysqli_prepare($conn, "DELETE FROM programacao_simulada WHERE usuario_id = ? AND TRIM(codigo_componente) = ? AND data = ? AND TRIM(COALESCE(planta, '')) = ?");
-                    mysqli_stmt_bind_param($stmtTiraSim, 'isss', $usuarioIdSim, $it['codigo'], $it['data'], $it['planta']);
-                    mysqli_stmt_execute($stmtTiraSim);
-                    mysqli_stmt_close($stmtTiraSim);
-                }
             }
             mysqli_commit($conn);
+            if ($stmtTiraSim) { mysqli_stmt_close($stmtTiraSim); }
             mysqli_stmt_close($stmtExiste);
             mysqli_stmt_close($stmtInsProg);
             $flashSim = ['sim' => 'confirmado', 'sim_n' => $criadas, 'sim_dup' => $duplicadas, 'sim_sp' => $semPlanta];
