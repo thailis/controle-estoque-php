@@ -566,8 +566,11 @@ if (!empty($rows)) {
                ) AS demanda_90d
         FROM bomnova b
         JOIN edi e ON TRIM(b.material) = TRIM(e.material)
+          -- mesma regra de planta do MRP (condicaoPlantaEdiBomSql): EDI da 2401 só na BOM da 2401
+          AND (NULLIF(TRIM(e.planta), '') IS NULL OR NULLIF(TRIM(b.planta), '') IS NULL OR TRIM(b.planta) = TRIM(e.planta))
         WHERE TRIM(b.codigo_componente) IN ($placeholdersSeg)
           AND (b.mrp IS NULL OR UPPER(TRIM(b.mrp)) <> 'N')
+          AND (b.planejamento IS NULL OR UPPER(TRIM(b.planejamento)) <> 'N')
           AND (e.atendido = 0 OR e.atendido IS NULL)
           AND e.data_inicio BETWEEN ? AND ?
         GROUP BY TRIM(b.codigo_componente)
