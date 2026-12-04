@@ -798,6 +798,8 @@ try {
                     'ajustada_30_dias' => $p['ajustada_30_dias'] ?? false,
                     'atraso_nao_reposto' => (float) ($p['atraso_nao_reposto'] ?? 0.0),
                     'janela_ajustada' => !empty($p['janela_ajustada']),
+                    'sem_janela' => !empty($p['sem_janela_possivel']),
+                    'acima_maximo' => (string) ($p['acima_maximo'] ?? ''),
                     'data_sem_janela' => $p['data_necessidade_sem_janela'] ?? null,
                     'tem_janela' => !empty($janelasComp),
                     'planta_janela' => $plantaJanela,
@@ -1282,10 +1284,11 @@ switch ($_GET['sim'] ?? '') {
                                     <td title="<?php echo h($r['compradores'] ?: '—'); ?>"><?php echo h($r['compradores'] ?: '—'); ?></td>
                                     <td class="text-center"<?php if ($r['por_planta']): ?> title="Estoque da planta <?php echo h($r['planta']); ?>"<?php endif; ?>><?php echo numeroBr($r['estoque_atual'], 0); ?></td>
                                     <td class="text-center"><?php echo h(textoDiasCobertura($r['dias_estoque'])); ?></td>
-                                    <td class="text-center" title="Necessidade: <?php echo numeroBr($r['quantidade_base'], 0); ?><?php if ($r['setup'] > 0): ?> + <?php echo numeroBr($r['setup'], 0); ?>% de setup<?php endif; ?><?php if ($r['ajustada_30_dias']): ?> (aumentada pra cobrir 30 dias: adiar causaria falta)<?php endif; ?><?php if ($r['atraso_nao_reposto'] > 0): ?> • ATENÇÃO: <?php echo numeroBr($r['atraso_nao_reposto'], 0); ?> de demanda em atraso NÃO foi incluída (fica negativa na Evolução)<?php endif; ?><?php if ($r['lote_origem'] === 'unit_pack'): ?> → múltiplo do unit pack (<?php echo numeroBr($r['moq'], 0); ?>, Parâmetros de Importação), mínimo <?php echo numeroBr($r['lote_minimo'], 0); ?><?php if ($r['moq_cadastrado'] > 0): ?> (MOQ <?php echo numeroBr($r['moq_cadastrado'], 0); ?>)<?php endif; ?><?php elseif ($r['moq'] > 0): ?> → arredondado pro múltiplo do MOQ (<?php echo numeroBr($r['moq'], 0); ?>)<?php endif; ?><?php if (!empty($r['planta_dividida'])): ?> • parte da planta <?php echo h($r['planta']); ?> no total de <?php echo numeroBr($r['quantidade_total'], 0); ?><?php endif; ?>">
+                                    <td class="text-center" title="Necessidade: <?php echo numeroBr($r['quantidade_base'], 0); ?><?php if ($r['setup'] > 0): ?> + <?php echo numeroBr($r['setup'], 0); ?>% de setup<?php endif; ?><?php if ($r['ajustada_30_dias']): ?> (aumentada pra cobrir 30 dias: adiar causaria falta)<?php endif; ?><?php if ($r['atraso_nao_reposto'] > 0): ?> • ATENÇÃO: <?php echo numeroBr($r['atraso_nao_reposto'], 0); ?> de demanda em atraso NÃO foi incluída (fica negativa na Evolução)<?php endif; ?><?php if ($r['lote_origem'] === 'unit_pack'): ?> → múltiplo do unit pack (<?php echo numeroBr($r['moq'], 0); ?>, Parâmetros de Importação), mínimo <?php echo numeroBr($r['lote_minimo'], 0); ?><?php if ($r['moq_cadastrado'] > 0): ?> (MOQ <?php echo numeroBr($r['moq_cadastrado'], 0); ?>)<?php endif; ?><?php elseif ($r['moq'] > 0): ?> → arredondado pro múltiplo do MOQ (<?php echo numeroBr($r['moq'], 0); ?>)<?php endif; ?><?php if (!empty($r['planta_dividida'])): ?> • parte da planta <?php echo h($r['planta']); ?> no total de <?php echo numeroBr($r['quantidade_total'], 0); ?><?php endif; ?><?php if ($r['acima_maximo'] === 'abastecimento'): ?> • ACIMA DO MÁXIMO por abastecimento: só o Máximo deixaria faltar ou furar o Estoque Mínimo antes da próxima compra poder chegar<?php elseif ($r['acima_maximo'] === 'lote'): ?> • ACIMA DO MÁXIMO só pelo lote do fornecedor (MOQ / unit pack)<?php endif; ?>">
                                         <span class="qtd-sugerida-wrap">
                                             <span class="qtd-sugerida-num"><?php echo numeroBr($r['quantidade'], 0); ?></span>
                                             <?php if ($r['setup'] > 0): ?><span class="badge bg-light text-secondary border qtd-sugerida-badge">+<?php echo numeroBr($r['setup'], 0); ?>%</span><?php endif; ?>
+                                            <?php if ($r['acima_maximo'] !== ''): ?><small class="d-block text-warning" style="font-size:.68rem" title="<?php echo $r['acima_maximo'] === 'lote' ? 'Passou do Estoque Máximo só pelo lote do fornecedor (MOQ / unit pack)' : 'Passou do Estoque Máximo pra não faltar / manter o Estoque Mínimo até a próxima compra'; ?>">↑ máx (<?php echo $r['acima_maximo'] === 'lote' ? 'lote' : 'abastec.'; ?>)</small><?php endif; ?>
                                             <?php if ($r['atraso_nao_reposto'] > 0): ?><small class="d-block text-danger" style="font-size:.68rem">atraso −<?php echo numeroBr($r['atraso_nao_reposto'], 0); ?> fora</small><?php endif; ?>
                                             <?php if ($r['cbm'] !== null): ?><small class="d-block text-muted" style="font-size:.68rem" title="<?php echo h(numeroBr($r['packs'], 0) . ' pack(s) × ' . numeroBr($r['param_imp']['cbm_pack'], 4) . ' m³'); ?>"><?php echo numeroBr($r['cbm'], 2); ?> m³</small><?php endif; ?>
                                         </span>
@@ -1293,7 +1296,9 @@ switch ($_GET['sim'] ?? '') {
                                     <td class="text-center"><?php echo h(textoDiasCobertura($r['dias_forecast'])); ?></td>
                                     <td class="text-center">
                                         <?php echo h($r['data']->format('d/m/Y')); ?>
-                                        <?php if (!empty($r['tem_janela'])): ?>
+                                        <?php if (!empty($r['tem_janela']) && !empty($r['sem_janela'])): ?>
+                                            <small class="d-block text-danger" style="font-size:.68rem" title="O fornecedor trabalha com janela, mas não existe janela possível até essa data (regra/planilha/histórico acabam antes). Confirme a data com o fornecedor.">🗓 sem janela possível</small>
+                                        <?php elseif (!empty($r['tem_janela'])): ?>
                                             <small class="d-block text-primary" style="font-size:.68rem" title="<?php echo h('Fornecedor com janela de entrega na planta ' . ($r['planta_janela'] ?? '') . (!empty($r['janela_ajustada']) && $r['data_sem_janela'] ? ': chegada movida de ' . $r['data_sem_janela']->format('d/m/Y') . ' para a janela de ' . $r['data']->format('d/m/Y') : ': a data já cai numa janela')); ?>">🗓 janela</small>
                                         <?php endif; ?>
                                     </td>

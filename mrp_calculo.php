@@ -2,7 +2,9 @@
 
 // Folga entre o RECEBIMENTO do material e o dia da DEMANDA (receber, conferir e
 // disponibilizar): data de necessidade = data da demanda − este número de dias.
-// Era 30; passou pra 20; agora 15. (Os comentários abaixo que falam em "30 dias" se referem a esta folga.)
+// Era 30; passou pra 20; agora 15. Nos comentários abaixo, "folga de recebimento" = esta
+// constante. NÃO confundir com MRP_DIAS_COBERTURA_MINIMA_PARCELA (30, regra dos 30 dias)
+// nem com MRP_DIAS_CHECAR_ANTES_PRODUCAO (30, início do Checar) — são coisas diferentes.
 if (!defined('MRP_DIAS_RECEBIMENTO_ANTES_DEMANDA')) {
     define('MRP_DIAS_RECEBIMENTO_ANTES_DEMANDA', 15);
 }
@@ -234,7 +236,8 @@ if (!function_exists('aprenderJanelasHistorico')) {
             FROM programacao p
             JOIN (SELECT TRIM(codigo_componente) AS c, MAX(UPPER(TRIM(fornecedor))) AS fornecedor
                   FROM bomnova WHERE fornecedor IS NOT NULL AND TRIM(fornecedor) <> ''
-                  GROUP BY TRIM(codigo_componente)) b ON b.c = TRIM(p.codigo_componente)
+                  GROUP BY TRIM(codigo_componente)
+                  HAVING COUNT(DISTINCT UPPER(TRIM(fornecedor))) = 1) b ON b.c = TRIM(p.codigo_componente)
             WHERE (COALESCE(p.atendido, 0) = 1 $condRecebida)
               AND NULLIF(TRIM(p.planta), '') IS NOT NULL
               AND $exprData >= '$desde' AND $exprData <= '" . $hoje->format('Y-m-d') . "'
@@ -862,10 +865,10 @@ function calcularParcelasCompraPlanejamento(
         }
 
         // Só age agora se o furo acontecer dentro do prazo de reação (até a próxima
-        // revisão mensal + Lead Time + os 30 dias de receber/conferir/disponibilizar) — um
-        // furo mais distante espera a revisão do mês dele. Os 30 dias entram aqui porque a
-        // cadeia completa é: evento de demanda → -30 dias = data de necessidade
-        // (recebimento) → -Lead Time = data sugerida do pedido. Sem somar os 30 dias, a
+        // revisão mensal + Lead Time + a folga de recebimento) — um furo mais distante
+        // espera a revisão do mês dele. A folga entra aqui porque a cadeia completa é:
+        // evento de demanda → − folga de recebimento = data de necessidade
+        // (recebimento) → −Lead Time = data sugerida do pedido. Sem somar a folga, a
         // janela cortava o evento antes do ponto em que a DECISÃO de compra (data sugerida)
         // ainda cairia dentro do prazo desta revisão, deixando a necessidade escapar pra
         // revisão seguinte mesmo quando já era hora de agir.
@@ -929,13 +932,13 @@ function calcularParcelasCompraPlanejamento(
         $dataSugerida = $dataNecessidade->modify("-{$leadDias} days");
 
         // $iEvento é o dia da DEMANDA, não o dia em que o material fica disponível — a
-        // disponibilidade (receber + conferir) acontece 30 dias ANTES da demanda, que é
-        // exatamente o que $dataNecessidade já calcula acima. $iDisponibilidade é o índice
-        // correspondente a essa mesma data dentro de $dias (os dias são consecutivos a
-        // partir de $hoje, então "30 dias antes" em data equivale a "-30" em índice).
+        // disponibilidade (receber + conferir) acontece a folga de recebimento ANTES da
+        // demanda, que é exatamente o que $dataNecessidade já calcula acima. $iDisponibilidade
+        // é o índice correspondente a essa mesma data dentro de $dias (os dias são
+        // consecutivos a partir de $hoje, então "N dias antes" em data = "−N" em índice).
         // Usar $iEvento aqui — como o código fazia antes — descreve a disponibilidade como
         // se fosse o próprio dia da demanda, sem nenhuma folga: o teto do Máximo e a
-        // injeção no saldo ficavam 30 dias atrasados em relação à data de necessidade já
+        // injeção no saldo ficavam atrasados (a folga inteira) em relação à data de necessidade já
         // calculada, deixando o saldo simulado artificialmente baixo durante esse período
         // (o material já estaria fisicamente disponível, mas a simulação não "sabia" disso).
         $iDisponibilidade = max(0, $iEvento - MRP_DIAS_RECEBIMENTO_ANTES_DEMANDA);
@@ -986,6 +989,9 @@ function calcularParcelasCompraPlanejamento(
                 $iDisponibilidade = $indicePorData[$janelaChegada];
             }
         }
+        // Fornecedor com janela, mas nenhuma janela possível até o fim do horizonte: a
+        // chegada fica na data de necessidade e a tela avisa (não é uma janela do fornecedor).
+        $semJanelaPossivel = !empty($janelasChegada) && !in_array($dataNecessidade->format('Y-m-d'), $janelasChegada, true);
 
         // Próxima compra possível: próxima revisão + Lead Time + Transit Time; com janelas,
         // a primeira janela a partir daí (a compra de agora tem que durar até ela chegar).
@@ -1055,6 +1061,7 @@ function calcularParcelasCompraPlanejamento(
         // (O atraso de antes da 1ª chegada possível é baixado UMA vez, no começo — ver
         // $atrasoInicial. Aqui nenhuma revisão baixa atraso.)
         $tetoCompra = max(0.0, $maxQtdNoDia - $saldoLocal[$iDisponibilidade]);
+        $tetoMaximo = $tetoCompra; // só o Estoque Máximo, antes das prioridades (falta e mínimo)
 
         // O Estoque Máximo nunca pode CAUSAR falta: a compra tem que ser no mínimo o
         // suficiente pra o saldo não ficar negativo até a próxima compra poder atender.
@@ -1168,6 +1175,15 @@ function calcularParcelasCompraPlanejamento(
             }
         }
 
+        // Acima do Estoque Máximo? Motivo pra tela: 'abastecimento' = a necessidade (falta,
+        // Estoque Mínimo ou regra dos 30 dias) já passa do Máximo; 'lote' = só o
+        // arredondamento do MOQ / unit pack passou. Prioridade: não faltar > Mínimo >
+        // Máximo; o lote do fornecedor sempre é respeitado.
+        $acimaMaximo = '';
+        if ($quantidadeFinal > $tetoMaximo + 0.0001) {
+            $acimaMaximo = $quantidadeComSetup > $tetoMaximo + 0.0001 ? 'abastecimento' : 'lote';
+        }
+
         // Urgente =a data sugerida já passou OU cai dentro dos próximos 7 dias (ainda dá
         // tempo de agir esta semana, mas não sobra folga pra esperar a próxima revisão
         // mensal). A partir de 8 dias de folga, entra como "planejar" — normal, com tempo
@@ -1182,6 +1198,9 @@ function calcularParcelasCompraPlanejamento(
             $parcelas[$ultimaParcela]['quantidade'] += $quantidadeFinal;
             $parcelas[$ultimaParcela]['quantidade_base'] += $quantidadeBase;
             $parcelas[$ultimaParcela]['ajustada_30_dias'] = $parcelas[$ultimaParcela]['ajustada_30_dias'] || $ajustada30Dias;
+            if ($acimaMaximo !== '' && ($parcelas[$ultimaParcela]['acima_maximo'] ?? '') !== 'abastecimento') {
+                $parcelas[$ultimaParcela]['acima_maximo'] = $acimaMaximo;
+            }
             $saldoPorDia = $saldoLocal;
             for ($k = $iDisponibilidade; $k < $n; $k++) {
                 $saldoPorDia[$k] += $quantidadeFinal;
@@ -1208,16 +1227,18 @@ function calcularParcelasCompraPlanejamento(
             'atraso_nao_reposto' => 0.0, // a 1ª parcela recebe o $atrasoInicial no fim
             // Janela de entrega do fornecedor: true = a chegada foi movida pra uma janela
             'janela_ajustada' => $ajustadaJanela,
+            'sem_janela_possivel' => $semJanelaPossivel,
+            'acima_maximo' => $acimaMaximo,
             'data_necessidade_sem_janela' => $dataNecessidadeSemJanela,
         ];
 
         // Injeta a quantidade a partir de $iDisponibilidade — o dia em que o material
         // realmente fica disponível (dataSugerida + Lead Time = $dataNecessidade, que é o
-        // recebimento físico; +30 dias de receber/conferir/disponibilizar seria a demanda,
-        // então a disponibilidade em si é 30 dias ANTES do dia da demanda, $iEvento) — e
+        // recebimento físico; + a folga de recebimento seria a demanda, então a
+        // disponibilidade em si é a folga ANTES do dia da demanda, $iEvento) — e
         // não a partir do dia da demanda em si, nem do dia em que o piso apenas DETECTOU
         // o problema ($iPrimeiroDeficit). Injetar em $iEvento (como o código fazia antes)
-        // atrasava a disponibilidade em 30 dias, deixando o saldo simulado artificialmente
+        // atrasava a disponibilidade (a folga inteira), deixando o saldo simulado artificialmente
         // baixo nesse intervalo mesmo com o material já fisicamente disponível.
         // Grava a cópia ajustada (baixa do atraso, se houver) e injeta a compra.
         $saldoPorDia = $saldoLocal;
