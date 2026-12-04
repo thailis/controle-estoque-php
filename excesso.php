@@ -29,6 +29,33 @@ function nx($v, int $d = 0): string
 }
 
 $tabelaFimOk = tabelaTemColunaMrp($conn, 'projeto_fim', 'data_fim');
+$tabelaNotaOk = tabelaTemColunaMrp($conn, 'componente_nota', 'tipo');
+
+// ---------- Nota do componente direto da lista (mesma tabela das Notas do Detalhe) ----------
+if ($tabelaNotaOk && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'salvar_nota_controle') {
+    exigirComprador();
+    $codNota = trim((string) ($_POST['codigo'] ?? ''));
+    $voltaQs = (string) ($_POST['voltar'] ?? '');
+    $volta = 'excesso.php' . ($voltaQs !== '' ? '?' . $voltaQs : '');
+    $tipoNota = (string) ($_POST['tipo_nota'] ?? 'nota');
+    if (!in_array($tipoNota, ['nota', 'defeito', 'parado'], true)) { $tipoNota = 'nota'; }
+    $txtNota = mb_substr(trim((string) ($_POST['texto'] ?? '')), 0, 2000);
+    $qtdTxt = str_replace(['.', ','], ['', '.'], trim((string) ($_POST['quantidade'] ?? '')));
+    $qtdNota = $tipoNota === 'defeito' && is_numeric($qtdTxt) ? (float) $qtdTxt : null;
+    if ($codNota === '' || $txtNota === '' || ($tipoNota === 'defeito' && ($qtdNota === null || $qtdNota <= 0))) {
+        header('Location: ' . $volta . (str_contains($volta, '?') ? '&' : '?') . 'nota=erro#c-' . rawurlencode($codNota));
+        exit;
+    }
+    $autor = mb_substr(trim(nomeUsuarioLogado()), 0, 100);
+    $agoraSp = (new DateTimeImmutable('now', new DateTimeZone('America/Sao_Paulo')))->format('Y-m-d H:i:s');
+    $plNull = null;
+    $stmtN = mysqli_prepare($conn, "INSERT INTO componente_nota (codigo_componente, planta, tipo, quantidade, texto, criado_por, criado_em, ativo) VALUES (?, ?, ?, ?, ?, ?, ?, 1)");
+    mysqli_stmt_bind_param($stmtN, 'sssdsss', $codNota, $plNull, $tipoNota, $qtdNota, $txtNota, $autor, $agoraSp);
+    mysqli_stmt_execute($stmtN);
+    mysqli_stmt_close($stmtN);
+    header('Location: ' . $volta . '#c-' . rawurlencode($codNota));
+    exit;
+}
 
 // ---------- Fim de projeto: salvar / excluir ----------
 if ($tabelaFimOk && $_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POST['acao'] ?? '', ['salvar_fim', 'excluir_fim'], true)) {
@@ -172,6 +199,7 @@ try {
             'tipos' => $tipos, 'qtd_parada' => $qtdParada, 'valor_parado' => $preco !== null ? $qtdParada * $preco : null,
             'fim' => $fim, 'sobra_fim' => $sobraFim, 'valor_sobra' => $preco !== null && $sobraFim > 0 ? $sobraFim * $preco : null,
             'antigos' => $antigos, 'parado' => !empty($notas[$c]['parado']),
+            'notas' => $notas[$c]['notas'] ?? [],
         ];
     }
     usort($linhas, fn($a, $b) => [max($b['valor_parado'] ?? 0, $b['valor_sobra'] ?? 0), $a['codigo']] <=> [max($a['valor_parado'] ?? 0, $a['valor_sobra'] ?? 0), $b['codigo']]);
@@ -194,18 +222,18 @@ if (($_GET['exportar'] ?? '') === 'csv' && $erro === null) {
     header('Content-Disposition: attachment; filename="controle-estoque-parado-' . date('Y-m-d') . '.csv"');
     echo "\xEF\xBB\xBF";
     $o = fopen('php://output', 'w');
-    fputcsv($o, ['Componente', 'Descricao', 'Fornecedor', 'Projeto', 'Tipo', 'Estoque', 'Defeito', 'A chegar', 'Demanda 6 meses', 'Demanda total EDI', 'Cobertura (meses)', 'Qtd parada', 'Moeda', 'Net price', 'Valor parado', 'Fim projeto', 'Sobra no fim', 'Valor sobra'], ';', '"', '');
+    fputcsv($o, ['Componente', 'Descricao', 'Fornecedor', 'Projeto', 'Tipo', 'Estoque', 'Defeito', 'A chegar', 'Demanda 6 meses', 'Demanda total EDI', 'Cobertura (meses)', 'Qtd parada', 'Moeda', 'Net price', 'Valor parado', 'Fim projeto', 'Notas'], ';', '"', '');
     foreach ($linhas as $l) {
         fputcsv($o, [$l['codigo'], $l['descricao'], $l['fornecedores'], $l['projetos'], implode(' + ', $l['tipos']), nx($l['estoque']), nx($l['defeito']), nx($l['programado']), nx($l['dem6']), nx($l['dem_total']),
             $l['cobertura'] !== null ? nx($l['cobertura'], 1) : 'sem demanda', nx($l['qtd_parada']), $l['moeda'], $l['preco'] !== null ? nx($l['preco'], 4) : '', $l['valor_parado'] !== null ? nx($l['valor_parado'], 2) : '',
-            $l['fim'] ? date('d/m/Y', strtotime($l['fim'])) : '', $l['fim'] ? nx($l['sobra_fim']) : '', $l['valor_sobra'] !== null ? nx($l['valor_sobra'], 2) : ''], ';', '"', '');
+            $l['fim'] ? date('d/m/Y', strtotime($l['fim'])) : '', implode(' | ', array_map(fn($n) => $n['tipo'] . ': ' . $n['texto'], $l['notas']))], ';', '"', '');
     }
     fclose($o);
     exit;
 }
 $rotTipo = ['obsoleto' => ['Obsoleto', 'danger', 'Estoque sem nenhuma demanda pendente no EDI'], 'excesso' => ['Excesso', 'warning', 'Estoque acima da demanda dos próximos ' . EXCESSO_MESES . ' meses'], 'sobra_fim' => ['Sobra no fim', 'secondary', 'Vai sobrar no fim do projeto (estoque + a chegar − consumo até o fim)']];
 $qsBase = $_GET;
-unset($qsBase['fim']);
+unset($qsBase['fim'], $qsBase['nota']);
 ?>
 <!DOCTYPE html>
 <html lang="pt-BR">
@@ -224,6 +252,9 @@ unset($qsBase['fim']);
         .tabela-exc td.desc { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
         .tabela-exc td.forn { max-width: 130px; overflow: hidden; text-overflow: ellipsis; }
         .tabela-exc td.proj { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+        .tabela-exc td.col-nota-tipo { min-width: 120px; }
+        .tabela-exc td.col-nota { min-width: 280px; max-width: 360px; white-space: normal; }
+        .tabela-exc .nota-ativa { max-width: 360px; margin-bottom: 2px; }
     </style>
 </head>
 <body>
@@ -245,6 +276,7 @@ unset($qsBase['fim']);
 
     <main class="container-fluid dashboard-container py-4">
         <?php if ($erro): ?><div class="alert alert-danger"><?php echo hx($erro); ?></div><?php endif; ?>
+        <?php if (($_GET['nota'] ?? '') === 'erro'): ?><div class="alert alert-danger py-2">Escreva a nota (e a quantidade, se for Defeito).</div><?php endif; ?>
         <?php if (($_GET['fim'] ?? '') === 'ok'): ?><div class="alert alert-success py-2">✅ Fim de projeto salvo — já vale no Planejamento, Dashboard, Detalhe e Evolução.</div><?php endif; ?>
         <?php if (($_GET['fim'] ?? '') === 'erro'): ?><div class="alert alert-danger py-2">Escolha o projeto e a data de fim.</div><?php endif; ?>
         <?php if (($_GET['fim'] ?? '') === 'excluido'): ?><div class="alert alert-secondary py-2">Fim de projeto excluído.</div><?php endif; ?>
@@ -302,25 +334,6 @@ unset($qsBase['fim']);
             <?php endif; ?>
         </section>
 
-        <section class="metrics-grid mb-4">
-            <?php foreach ($rotTipo as $t => $rt): ?>
-                <a class="metric-card text-decoration-none <?php echo $tipoFiltro === $t ? 'border border-primary' : ''; ?>" href="?<?php echo hx(http_build_query(array_merge($qsBase, ['tipo' => $tipoFiltro === $t ? 'todos' : $t]))); ?>" title="<?php echo hx($rt[2]); ?>">
-                    <span class="metric-label"><?php echo hx($rt[0]); ?></span>
-                    <strong><?php echo (int) $contagem[$t]; ?></strong>
-                    <small><?php echo hx($rt[2]); ?></small>
-                </a>
-            <?php endforeach; ?>
-            <article class="metric-card">
-                <span class="metric-label">Valor parado hoje</span>
-                <strong style="font-size:1.1rem"><?php echo empty($totais) ? '—' : hx(implode(' · ', array_map(fn($m, $v) => $m . ' ' . nx($v['parado'], 0), array_keys($totais), $totais))); ?></strong>
-                <small>Obsoleto + excesso × Net Price</small>
-            </article>
-            <article class="metric-card">
-                <span class="metric-label">Sobra no fim dos projetos</span>
-                <strong style="font-size:1.1rem"><?php echo empty($totais) ? '—' : hx(implode(' · ', array_map(fn($m, $v) => $m . ' ' . nx($v['sobra'], 0), array_keys($totais), $totais))); ?></strong>
-                <small>Estoque + a chegar − consumo até o fim</small>
-            </article>
-        </section>
 
         <section class="table-card">
             <div class="table-toolbar">
@@ -331,7 +344,10 @@ unset($qsBase['fim']);
                 </div>
                 <div class="d-flex gap-2">
                     <form method="GET" class="d-flex gap-2">
-                        <input type="hidden" name="tipo" value="<?php echo hx($tipoFiltro); ?>">
+                        <select class="form-select form-select-sm" name="tipo" title="Tipo">
+                            <option value="todos">Tipo: todos</option>
+                            <?php foreach ($rotTipo as $t => $rt): ?><option value="<?php echo hx($t); ?>" <?php echo $tipoFiltro === $t ? 'selected' : ''; ?>><?php echo hx($rt[0]); ?> (<?php echo (int) $contagem[$t]; ?>)</option><?php endforeach; ?>
+                        </select>
                         <input class="form-control form-control-sm" name="busca" value="<?php echo hx($busca); ?>" placeholder="Código ou descrição">
                         <select class="form-select form-select-sm" name="fornecedor">
                             <option value="">Fornecedor: todos</option>
@@ -351,14 +367,14 @@ unset($qsBase['fim']);
                             <th class="text-end">Demanda <?php echo EXCESSO_MESES; ?>m</th><th class="text-end" title="Estoque ÷ média mensal da demanda dos próximos <?php echo EXCESSO_MESES; ?> meses">Cobertura</th>
                             <th class="text-end" title="Obsoleto: todo o estoque. Excesso: estoque − demanda <?php echo EXCESSO_MESES; ?> meses">Qtd parada</th>
                             <th class="text-end">Net price</th><th class="text-end">Valor parado</th>
-                            <th class="text-center">Fim projeto</th><th class="text-end">Sobra no fim</th><th class="text-end">Valor sobra</th><th></th>
+                            <th class="text-center">Fim projeto</th><th title="Nota do componente (a mesma do Detalhe)">Tipo nota</th><th>Nota</th><th></th>
                         </tr>
                     </thead>
                     <tbody>
                     <?php if (empty($linhas)): ?>
-                        <tr><td colspan="16" class="empty-state">Nada parado com esse filtro.</td></tr>
+                        <tr><td colspan="17" class="empty-state">Nada parado com esse filtro.</td></tr>
                     <?php else: foreach ($linhas as $l): ?>
-                        <tr>
+                        <tr id="c-<?php echo hx($l['codigo']); ?>">
                             <td><?php foreach ($l['tipos'] as $t): ?><span class="badge bg-<?php echo hx($rotTipo[$t][1]); ?> me-1" title="<?php echo hx($rotTipo[$t][2]); ?>"><?php echo hx($rotTipo[$t][0]); ?></span><?php endforeach; ?></td>
                             <td><strong><?php echo hx($l['codigo']); ?></strong><?php if ($l['antigos']): ?> <small class="text-muted">(+<?php echo hx(implode(', ', $l['antigos'])); ?>)</small><?php endif; ?><?php if ($l['parado']): ?> <span class="badge bg-light text-dark border">⏸</span><?php endif; ?></td>
                             <td class="desc" title="<?php echo hx($l['descricao']); ?>"><?php echo hx($l['descricao']); ?></td>
@@ -372,8 +388,34 @@ unset($qsBase['fim']);
                             <td class="text-end"><?php echo $l['preco'] !== null ? hx($l['moeda']) . ' ' . nx($l['preco'], 4) : '<span class="text-muted" title="Sem Net Price na BOM">—</span>'; ?></td>
                             <td class="text-end"><strong><?php echo $l['valor_parado'] !== null && $l['qtd_parada'] > 0 ? hx($l['moeda']) . ' ' . nx($l['valor_parado'], 2) : '—'; ?></strong></td>
                             <td class="text-center"><?php echo $l['fim'] ? hx(date('d/m/Y', strtotime($l['fim']))) : '—'; ?></td>
-                            <td class="text-end"><?php echo $l['fim'] && $l['sobra_fim'] > 0 ? nx($l['sobra_fim']) : '—'; ?></td>
-                            <td class="text-end"><?php echo $l['valor_sobra'] !== null ? hx($l['moeda']) . ' ' . nx($l['valor_sobra'], 2) : '—'; ?></td>
+                            <?php $fNota = 'fn-' . md5($l['codigo']); ?>
+                            <td class="col-nota-tipo">
+                                <?php if ($tabelaNotaOk): ?>
+                                <select name="tipo_nota" form="<?php echo $fNota; ?>" class="form-select form-select-sm js-tipo-nota">
+                                    <option value="nota">📝 Nota</option>
+                                    <option value="defeito">⚠ Defeito</option>
+                                    <option value="parado">⏸ Parado</option>
+                                </select>
+                                <?php endif; ?>
+                            </td>
+                            <td class="col-nota">
+                                <?php foreach ($l['notas'] as $n): ?>
+                                    <div class="small text-truncate nota-ativa" title="<?php echo hx(($n['criado_por'] ?: '') . ' · ' . date('d/m/Y', strtotime((string) $n['criado_em'])) . ': ' . $n['texto']); ?>">
+                                        <span class="badge <?php echo $n['tipo'] === 'defeito' ? 'bg-danger' : ($n['tipo'] === 'parado' ? 'bg-warning text-dark' : 'bg-secondary'); ?>"><?php echo $n['tipo'] === 'defeito' ? '⚠ ' . nx($n['quantidade']) : ($n['tipo'] === 'parado' ? '⏸' : '📝'); ?></span>
+                                        <?php echo hx($n['texto']); ?>
+                                    </div>
+                                <?php endforeach; ?>
+                                <?php if ($tabelaNotaOk): ?>
+                                <form method="POST" id="<?php echo $fNota; ?>" class="d-flex gap-1 m-0">
+                                    <input type="hidden" name="acao" value="salvar_nota_controle">
+                                    <input type="hidden" name="codigo" value="<?php echo hx($l['codigo']); ?>">
+                                    <input type="hidden" name="voltar" value="<?php echo hx(http_build_query($qsBase)); ?>">
+                                    <input type="text" name="quantidade" class="form-control form-control-sm js-qtd-nota" placeholder="qtd" inputmode="decimal" style="width:70px;display:none">
+                                    <input type="text" name="texto" class="form-control form-control-sm" placeholder="Escrever nota…" maxlength="2000" required>
+                                    <button class="btn btn-primary btn-sm" type="submit" title="Salvar nota">💾</button>
+                                </form>
+                                <?php endif; ?>
+                            </td>
                             <td><a class="btn btn-outline-primary btn-sm" href="detalhe_componente.php?codigo=<?php echo urlencode($l['codigo']); ?>">Detalhe</a></td>
                         </tr>
                     <?php endforeach; endif; ?>
@@ -382,5 +424,14 @@ unset($qsBase['fim']);
             </div>
         </section>
     </main>
+    <script>
+        // Defeito pede a quantidade
+        document.querySelectorAll('.js-tipo-nota').forEach((sel) => {
+            const f = document.getElementById(sel.getAttribute('form'));
+            const q = f ? f.querySelector('.js-qtd-nota') : null;
+            const at = () => { if (q) { q.style.display = sel.value === 'defeito' ? '' : 'none'; q.required = sel.value === 'defeito'; } };
+            sel.addEventListener('change', at); at();
+        });
+    </script>
 </body>
 </html>
