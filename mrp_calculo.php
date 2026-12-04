@@ -14,6 +14,16 @@ if (!defined('MRP_DIAS_COBERTURA_MINIMA_PARCELA')) {
     define('MRP_DIAS_COBERTURA_MINIMA_PARCELA', 30);
 }
 
+// Demanda que fica descoberta ANTES da compra poder chegar (atraso/backlog do EDI):
+//   false = não repõe (comportamento atual): a falta é "baixada" da simulação e a compra
+//           cobre só a demanda a partir da chegada. ATENÇÃO: a linha do EDI continua
+//           atendido = 0, então a Evolução geral segue mostrando o saldo negativo e
+//           nenhuma revisão futura compra essa quantidade.
+//   true  = repõe: a compra cobre também o atraso (o EDI em aberto ainda vai ser cobrado).
+if (!defined('MRP_REPOR_ATRASO')) {
+    define('MRP_REPOR_ATRASO', false);
+}
+
 // ---------- Frozen Zone / Checar (pedidos da Programação) ----------
 // Lead Time = tempo de PRODUÇÃO. A partir da data de CHEGADA do pedido:
 //   embarque           = chegada − Transit Time
@@ -399,37 +409,9 @@ function calcularParcelasCompraPlanejamento(
             continue; // nenhum dia fura o piso dinâmico nesta janela — nada a fazer
         }
 
-        // Antes de sugerir uma compra NOVA, verifica se a programação que JÁ FOI colocada
-        // (mesmo atrasada — ela ainda vai chegar) resolve esse mergulho sozinha. A checagem
-        // parte do PRIMEIRO dia que já fura ($iPrimeiroDeficit), não do pior — um furo
-        // detectado bem na borda da janela (porque o piso de 30 dias já "enxerga" um evento
-        // futuro) nunca conseguiria ver uma recuperação que só acontece um pouco depois
-        // dessa borda, mesmo que ela já esteja garantida por uma entrada programada. A janela
-        // de recuperação usa o mesmo horizonte do Estoque Mínimo (minDias): se dentro desse
-        // prazo o saldo volta a ficar igual ou acima do piso (também recalculado dia a dia),
-        // é só um problema de PRAZO de entrega — não dispara uma compra nova em cima da que
-        // já está a caminho.
-        $fimRecuperacao = min($n - 1, $iPrimeiroDeficit + $minDias);
-        $recuperaSozinho = false;
-        // Só conta como "recupera sozinho" se o SALDO subir (entrou programação) — não
-        // quando é o PISO que cai. Logo depois de um dia de demanda, a janela do Mínimo
-        // pode ficar vazia por alguns dias e o piso despenca pro Estoque de Segurança;
-        // antes, isso era confundido com recuperação e a revisão pulava a compra,
-        // empurrando a necessidade pra revisão seguinte (já atrasada).
-        for ($k = $iPrimeiroDeficit; $k <= $fimRecuperacao; $k++) {
-            if ($saldoPorDia[$k] >= $pisoNoDia($k)) {
-                $recuperaSozinho = true;
-                break;
-            }
-        }
-        // A checagem "recupera sozinho" acima ficou só como referência e NÃO pula
-        // mais a revisão: ela se enganava (uma entrada que sobe o saldo por poucos
-        // dias, ou o piso caindo logo depois de uma demanda, contavam como
-        // "resolvido") e fazia revisões inteiras serem puladas — em item de lead
-        // time longo isso gerava furo (ex.: 12051184). Agora quem decide é a regra
-        // "precisa agora?" mais abaixo, que já considera a programação colocada,
-        // porque o déficit é medido a partir da chegada.
-        unset($recuperaSozinho);
+        // (Removida a antiga checagem "recupera sozinho": era calculada e descartada.
+        // Quem decide se compra agora é a regra "precisa agora?" mais abaixo, que já
+        // considera a programação colocada — ex.: furo do 12051184.)
 
         // O evento de demanda real que gera a necessidade: caminha a partir do PRIMEIRO
         // furo ($iPrimeiroDeficit) — não do pior — até achar o primeiro dia com demanda
@@ -521,25 +503,37 @@ function calcularParcelasCompraPlanejamento(
         // efetivamente chega na simulação (ver injeção mais abaixo). Se o MOQ sozinho já
         // exigir mais que esse teto, o MOQ vence — é o mínimo que o fornecedor aceita,
         // mesmo passando do Máximo.
+        // CORREÇÃO: o teto soma o Estoque de Segurança, igual ao piso (pisoNoDia). Antes,
+        // com segurança > 0 e Máximo perto do Mínimo, o teto ficava ABAIXO do piso: a compra
+        // nunca levava o saldo ao mínimo e toda revisão gerava mais uma compra pequena.
+        // CORREÇÃO: Estoque Máximo = 0 significa "sem teto" (antes virava teto zero e a
+        // compra só cobria saldo negativo, nunca o Estoque Mínimo).
         $maxQtdNoDia = $maxDias > 0
-            ? ($prefixoDemanda[min($n, $iDisponibilidade + $maxDias)] - $prefixoDemanda[$iDisponibilidade])
-            : 0.0;
+            ? ($prefixoDemanda[min($n, $iDisponibilidade + $maxDias)] - $prefixoDemanda[$iDisponibilidade]) + $segurancaQtd
+            : INF;
 
-        // ATRASO NÃO É REPOSTO: se o saldo já está negativo no dia anterior à chegada
-        // (demanda que ficou descoberta antes desta compra poder chegar), essa falta NÃO
-        // entra na compra — a compra cobre só a demanda a partir da chegada, limitada ao
-        // Estoque Máximo. A demanda descoberta é "baixada" da simulação a partir da chegada
-        // (senão o saldo seguiria negativo e as revisões seguintes comprariam esse atraso).
-        $saldoAntesChegada = $iDisponibilidade > 0 ? $saldoPorDia[$iDisponibilidade - 1] : $saldoInicialPlanejamento;
-        $atrasoNaoReposto = max(0.0, -$saldoAntesChegada);
+        // CORREÇÃO: os ajustes abaixo (baixa do atraso) são feitos numa CÓPIA do saldo e só
+        // gravados se a parcela for de fato criada. Antes a baixa era gravada direto em
+        // $saldoPorDia e várias saídas ("continue") mais abaixo deixavam o saldo alterado sem
+        // nenhuma compra — a revisão seguinte e o 'saldo_por_dia' devolvido ficavam errados.
+        $saldoLocal = $saldoPorDia;
+
+        // ATRASO (ver MRP_REPOR_ATRASO): se o saldo já está negativo no dia anterior à
+        // chegada (demanda que ficou descoberta antes desta compra poder chegar):
+        //  - não repor (padrão atual): a falta é baixada da simulação a partir da chegada e
+        //    a compra cobre só a demanda dali em diante;
+        //  - repor: nada é baixado — a "cobertura mínima" abaixo obriga a compra a zerar
+        //    o negativo, ou seja, a compra cobre também o atraso.
+        $saldoAntesChegada = $iDisponibilidade > 0 ? $saldoLocal[$iDisponibilidade - 1] : $saldoInicialPlanejamento;
+        $atrasoNaoReposto = MRP_REPOR_ATRASO ? 0.0 : max(0.0, -$saldoAntesChegada);
         if ($atrasoNaoReposto > 0) {
             for ($k = $iDisponibilidade; $k < $n; $k++) {
-                $saldoPorDia[$k] += $atrasoNaoReposto;
+                $saldoLocal[$k] += $atrasoNaoReposto;
             }
             // Recalcula o déficit (já sem o atraso) pra dimensionar a compra.
             $piorDeficit = null;
             for ($k = $iDisponibilidade; $k <= $fimQuantidade; $k++) {
-                $deficitK = $pisoNoDia($k) - $saldoPorDia[$k];
+                $deficitK = $pisoNoDia($k) - $saldoLocal[$k];
                 if ($piorDeficit === null || $deficitK > $piorDeficit) {
                     $piorDeficit = $deficitK;
                     $iPior = $k;
@@ -550,30 +544,33 @@ function calcularParcelasCompraPlanejamento(
                 continue;
             }
         }
-        $tetoCompra = max(0.0, $maxQtdNoDia - $saldoPorDia[$iDisponibilidade]);
+        $tetoCompra = max(0.0, $maxQtdNoDia - $saldoLocal[$iDisponibilidade]);
 
         // O Estoque Máximo nunca pode CAUSAR falta: a compra tem que ser no mínimo o
-        // suficiente pra o saldo não ficar negativo até a próxima compra poder chegar
-        // (próxima revisão mensal + Lead Time + Transit Time). Sem isso, como a chegada
-        // é 30 dias antes da demanda, um Máximo curto (ex.: 45 dias) deixava de fora uma
-        // demanda grande logo depois da janela — e a revisão seguinte já não conseguia
-        // mais cobri-la a tempo (ex.: furo de 01/01 com a compra chegando só em 02/01).
+        // suficiente pra o saldo não ficar negativo até a próxima compra poder atender.
+        // CORREÇÃO: "poder atender" = chegada da próxima compra (próxima revisão + Lead
+        // Time + Transit Time) MAIS os dias de recebimento (MRP_DIAS_RECEBIMENTO_ANTES_DEMANDA).
+        // Como toda demanda precisa do material recebido X dias antes, uma demanda que cai
+        // nesses X dias depois da próxima chegada já não pode ser atendida por ela com a
+        // folga de recebimento. Antes esse limite não somava a folga (a janela de urgência,
+        // $fimUrgencia, já somava): a revisão adiava, a seguinte caía no caminho
+        // "retroativo" e a folga de recebimento era perdida.
         $iProximaChegada = min($n - 1, ($indicePorData[$checkpoint->modify($passoRevisao)->format('Y-m-d')] ?? ($n - 1)) + $leadDias);
+        $iLimiteReacao = min($n - 1, $iProximaChegada + MRP_DIAS_RECEBIMENTO_ANTES_DEMANDA);
         $coberturaMinima = 0.0;
-        for ($k = $iDisponibilidade; $k <= $iProximaChegada; $k++) {
-            if (-$saldoPorDia[$k] > $coberturaMinima) {
-                $coberturaMinima = -$saldoPorDia[$k];
+        for ($k = $iDisponibilidade; $k <= $iLimiteReacao; $k++) {
+            if (-$saldoLocal[$k] > $coberturaMinima) {
+                $coberturaMinima = -$saldoLocal[$k];
             }
         }
         $tetoCompra = max($tetoCompra, $coberturaMinima);
 
-        // PRECISA AGORA? Só cria a parcela nesta revisão se o saldo furar o piso
-        // ANTES da próxima compra poder chegar (próxima revisão + Lead Time +
-        // Transit Time). Se o furo só acontece depois disso, a próxima revisão
-        // ainda resolve a tempo — evita antecipar compra sem necessidade.
+        // PRECISA AGORA? Só cria a parcela nesta revisão se o saldo furar o piso antes da
+        // próxima compra poder atender (ver $iLimiteReacao). Se o furo só acontece depois
+        // disso, a próxima revisão ainda resolve a tempo — evita antecipar compra.
         $precisaAgora = false;
-        for ($k = $iDisponibilidade; $k < $iProximaChegada; $k++) {
-            if ($pisoNoDia($k) - $saldoPorDia[$k] > 0.0001) {
+        for ($k = $iDisponibilidade; $k < $iLimiteReacao; $k++) {
+            if ($pisoNoDia($k) - $saldoLocal[$k] > 0.0001) {
                 $precisaAgora = true;
                 break;
             }
@@ -584,7 +581,8 @@ function calcularParcelasCompraPlanejamento(
 
         // Estoque já no teto do Máximo e sem risco de ficar negativo: não há o que
         // comprar. Sem isso, o MOQ forçava compras "picadas" (só o MOQ, ex.: 100 un).
-        if ($tetoCompra <= 0.0001 && $coberturaMinima <= 0.0001) {
+        // ($tetoCompra já é >= $coberturaMinima, então basta olhar o teto.)
+        if ($tetoCompra <= 0.0001) {
             continue;
         }
 
@@ -621,8 +619,8 @@ function calcularParcelasCompraPlanejamento(
             - $prefixoDemanda[$iDisponibilidade];
         if ($diasCoberturaMinimaParcela > 0 && $quantidadeFinal + 0.0001 < $demanda30Dias) {
             $faltaSeAdiar = false;
-            for ($k = $iDisponibilidade; $k <= $iProximaChegada; $k++) {
-                if ($saldoPorDia[$k] < -0.0001) {
+            for ($k = $iDisponibilidade; $k <= $iLimiteReacao; $k++) {
+                if ($saldoLocal[$k] < -0.0001) {
                     $faltaSeAdiar = true;
                     break;
                 }
@@ -635,15 +633,18 @@ function calcularParcelasCompraPlanejamento(
             $fimCoberturaMinima = min($n - 1, $iDisponibilidade + $diasCoberturaMinimaParcela - 1);
             $necessidadeMinima = 0.0;
             for ($k = $iDisponibilidade; $k <= $fimCoberturaMinima; $k++) {
-                if (-$saldoPorDia[$k] > $necessidadeMinima) {
-                    $necessidadeMinima = -$saldoPorDia[$k];
+                if (-$saldoLocal[$k] > $necessidadeMinima) {
+                    $necessidadeMinima = -$saldoLocal[$k];
                 }
             }
-            if ($quantidadeFinal + 0.0001 < $necessidadeMinima) {
-                $quantidadeComSetup = $necessidadeMinima;
-                $quantidadeBase = $setupPercentual > 0
-                    ? $necessidadeMinima / (1 + $setupPercentual / 100)
-                    : $necessidadeMinima;
+            // CORREÇÃO: setup aplicado POR CIMA da necessidade, igual ao caminho normal
+            // (antes aqui o setup era descontado de dentro da necessidade).
+            $necessidadeMinimaComSetup = $setupPercentual > 0
+                ? $necessidadeMinima * (1 + $setupPercentual / 100)
+                : $necessidadeMinima;
+            if ($quantidadeFinal + 0.0001 < $necessidadeMinimaComSetup) {
+                $quantidadeBase = $necessidadeMinima;
+                $quantidadeComSetup = $necessidadeMinimaComSetup;
                 $quantidadeFinal = $moq > 0
                     ? max($moq, ceil(round($quantidadeComSetup / $moq, 6)) * $moq)
                     : $quantidadeComSetup;
@@ -671,6 +672,9 @@ function calcularParcelasCompraPlanejamento(
             'setup' => $setupPercentual,
             // true = aumentada pra cobrir 30 dias (adiar pra próxima causaria falta)
             'ajustada_30_dias' => $ajustada30Dias,
+            // Quanto de demanda em atraso foi BAIXADO (não reposto) nesta parcela —
+            // pra tela avisar (só com MRP_REPOR_ATRASO = false)
+            'atraso_nao_reposto' => $atrasoNaoReposto,
         ];
 
         // Injeta a quantidade a partir de $iDisponibilidade — o dia em que o material
@@ -681,6 +685,8 @@ function calcularParcelasCompraPlanejamento(
         // o problema ($iPrimeiroDeficit). Injetar em $iEvento (como o código fazia antes)
         // atrasava a disponibilidade em 30 dias, deixando o saldo simulado artificialmente
         // baixo nesse intervalo mesmo com o material já fisicamente disponível.
+        // Grava a cópia ajustada (baixa do atraso, se houver) e injeta a compra.
+        $saldoPorDia = $saldoLocal;
         for ($k = $iDisponibilidade; $k < $n; $k++) {
             $saldoPorDia[$k] += $quantidadeFinal;
         }

@@ -360,6 +360,8 @@ try {
 
         $temPlantaProg = tabelaTemColunaMrp($conn, 'programacao', 'planta');
         $exprPlantaProg = $temPlantaProg ? "COALESCE(NULLIF(TRIM(planta), ''), '')" : "''";
+        // Programação BLOQUEADA continua contando como entrada: o Planejamento considera
+        // que ela vai chegar (só a Evolução/Detalhe deixam de mostrar no saldo).
         $programacaoBruta = [];
         $stmtProg = mysqli_prepare($conn, "
             SELECT TRIM(codigo_componente) AS codigo_componente, $exprPlantaProg AS planta, data, SUM(quantidade) AS quantidade
@@ -580,6 +582,7 @@ try {
                     'setup' => $p['setup'],
                     'moq' => (float) $comp['moq'],
                     'ajustada_30_dias' => $p['ajustada_30_dias'] ?? false,
+                    'atraso_nao_reposto' => (float) ($p['atraso_nao_reposto'] ?? 0.0),
                     'estoque_seguranca_qtd' => $segurancaQtd,
                     'dias_estoque' => $diasEstoque,
                     // Dias (programação): quanto SÓ a compra sugerida dura contra a demanda,
@@ -932,10 +935,11 @@ switch ($_GET['sim'] ?? '') {
                                     <td title="<?php echo h($r['compradores'] ?: '—'); ?>"><?php echo h($r['compradores'] ?: '—'); ?></td>
                                     <td class="text-center"<?php if ($r['por_planta']): ?> title="Estoque da planta <?php echo h($r['planta']); ?>"<?php endif; ?>><?php echo numeroBr($r['estoque_atual'], 0); ?></td>
                                     <td class="text-center"><?php echo h(textoDiasCobertura($r['dias_estoque'])); ?></td>
-                                    <td class="text-center" title="Necessidade: <?php echo numeroBr($r['quantidade_base'], 0); ?><?php if ($r['setup'] > 0): ?> + <?php echo numeroBr($r['setup'], 0); ?>% de setup<?php endif; ?><?php if ($r['ajustada_30_dias']): ?> (aumentada pra cobrir 30 dias: adiar causaria falta)<?php endif; ?><?php if ($r['moq'] > 0): ?> → arredondado pro múltiplo do MOQ (<?php echo numeroBr($r['moq'], 0); ?>)<?php endif; ?><?php if (!empty($r['planta_dividida'])): ?> • parte da planta <?php echo h($r['planta']); ?> no total de <?php echo numeroBr($r['quantidade_total'], 0); ?><?php endif; ?>">
+                                    <td class="text-center" title="Necessidade: <?php echo numeroBr($r['quantidade_base'], 0); ?><?php if ($r['setup'] > 0): ?> + <?php echo numeroBr($r['setup'], 0); ?>% de setup<?php endif; ?><?php if ($r['ajustada_30_dias']): ?> (aumentada pra cobrir 30 dias: adiar causaria falta)<?php endif; ?><?php if ($r['atraso_nao_reposto'] > 0): ?> • ATENÇÃO: <?php echo numeroBr($r['atraso_nao_reposto'], 0); ?> de demanda em atraso NÃO foi incluída (fica negativa na Evolução)<?php endif; ?><?php if ($r['moq'] > 0): ?> → arredondado pro múltiplo do MOQ (<?php echo numeroBr($r['moq'], 0); ?>)<?php endif; ?><?php if (!empty($r['planta_dividida'])): ?> • parte da planta <?php echo h($r['planta']); ?> no total de <?php echo numeroBr($r['quantidade_total'], 0); ?><?php endif; ?>">
                                         <span class="qtd-sugerida-wrap">
                                             <span class="qtd-sugerida-num"><?php echo numeroBr($r['quantidade'], 0); ?></span>
                                             <?php if ($r['setup'] > 0): ?><span class="badge bg-light text-secondary border qtd-sugerida-badge">+<?php echo numeroBr($r['setup'], 0); ?>%</span><?php endif; ?>
+                                            <?php if ($r['atraso_nao_reposto'] > 0): ?><small class="d-block text-danger" style="font-size:.68rem">atraso −<?php echo numeroBr($r['atraso_nao_reposto'], 0); ?> fora</small><?php endif; ?>
                                         </span>
                                     </td>
                                     <td class="text-center"><?php echo h(textoDiasCobertura($r['dias_forecast'])); ?></td>

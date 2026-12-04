@@ -330,12 +330,15 @@ try {
         mysqli_stmt_close($stmtDemanda);
 
         // Quantidade BRUTA do EDI por data (sem multiplicar por consumo), só pra exibir
-        // ao lado da bolinha de evento. Usa DISTINCT material+data+quantidade pra não
-        // contar a mesma linha de EDI várias vezes quando vários componentes compartilham o material.
+        // ao lado da bolinha de evento. DISTINCT pela LINHA do EDI (_tidb_rowid) pra não
+        // contar a mesma linha várias vezes quando vários componentes compartilham o material.
+        // CORREÇÃO: antes o DISTINCT era material+data+quantidade, que juntava duas linhas
+        // DIFERENTES do EDI com mesmo material, data e quantidade (ex.: plantas 2401 e 2402)
+        // e mostrava só metade.
         $stmtDemandaBruta = mysqli_prepare($conn, "
             SELECT data, SUM(quantidade) AS quantidade
             FROM (
-                SELECT DISTINCT e.material, e.data_inicio AS data, e.quantidade
+                SELECT DISTINCT e._tidb_rowid AS linha_edi, e.data_inicio AS data, e.quantidade
                 FROM bomnova b
                 JOIN edi e ON TRIM(b.material) = TRIM(e.material){$condPlantaEdi}
                 WHERE TRIM(b.codigo_componente) IN ($placeholders) AND (b.mrp IS NULL OR UPPER(TRIM(b.mrp)) <> 'N')
