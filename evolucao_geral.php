@@ -7,6 +7,8 @@ require_once 'auth.php';
 exigirLogin();
 // EDI x BOM pela planta (2401/2402) — ver condicaoPlantaEdiBomSql() em mrp_calculo.php
 $condPlantaEdi = condicaoPlantaEdiBomSql($conn);
+// Fim de projeto (tela Excesso): demanda do EDI depois do fim do projeto não conta
+$condFimProjeto = condicaoFimProjetoSql($conn);
 
 function h(mixed $valor): string
 {
@@ -233,7 +235,13 @@ try {
     }
     mysqli_stmt_execute($stmtBase);
     $resBase = mysqli_stmt_get_result($stmtBase);
+    // Notas do componente: DEFEITO sai do estoque (mesma regra do Planejamento)
+    $notasEvo = carregarNotasComponentes($conn);
     while ($linha = mysqli_fetch_assoc($resBase)) {
+        $defeitoEvo = (float) ($notasEvo[trim((string) $linha['codigo_componente'])]['defeito'] ?? 0);
+        if ($defeitoEvo > 0) {
+            $linha['estoque_atual'] = (float) $linha['estoque_atual'] - $defeitoEvo;
+        }
         $componentes[] = $linha;
     }
     mysqli_stmt_close($stmtBase);
@@ -318,7 +326,7 @@ try {
                        * COALESCE(CAST(NULLIF(REPLACE(TRIM(b.consumo), ',', '.'), '') AS DECIMAL(18,6)), 0)
                    ) AS quantidade
             FROM bomnova b
-            JOIN edi e ON TRIM(b.material) = TRIM(e.material){$condPlantaEdi}
+            JOIN edi e ON TRIM(b.material) = TRIM(e.material){$condPlantaEdi}{$condFimProjeto}
             WHERE TRIM(b.codigo_componente) IN ($placeholders) AND (b.mrp IS NULL OR UPPER(TRIM(b.mrp)) <> 'N')
               AND (e.atendido = 0 OR e.atendido IS NULL)
             GROUP BY TRIM(b.codigo_componente), e.data_inicio
@@ -342,7 +350,7 @@ try {
             FROM (
                 SELECT DISTINCT e._tidb_rowid AS linha_edi, e.data_inicio AS data, e.quantidade
                 FROM bomnova b
-                JOIN edi e ON TRIM(b.material) = TRIM(e.material){$condPlantaEdi}
+                JOIN edi e ON TRIM(b.material) = TRIM(e.material){$condPlantaEdi}{$condFimProjeto}
                 WHERE TRIM(b.codigo_componente) IN ($placeholders) AND (b.mrp IS NULL OR UPPER(TRIM(b.mrp)) <> 'N')
                   AND (e.atendido = 0 OR e.atendido IS NULL)
             ) AS materiais_distintos
@@ -364,7 +372,7 @@ try {
             SELECT e.data_inicio AS data,
                    GROUP_CONCAT(DISTINCT NULLIF(TRIM(b.projeto), '') ORDER BY TRIM(b.projeto) SEPARATOR ', ') AS projetos
             FROM bomnova b
-            JOIN edi e ON TRIM(b.material) = TRIM(e.material){$condPlantaEdi}
+            JOIN edi e ON TRIM(b.material) = TRIM(e.material){$condPlantaEdi}{$condFimProjeto}
             WHERE TRIM(b.codigo_componente) IN ($placeholders) AND (b.mrp IS NULL OR UPPER(TRIM(b.mrp)) <> 'N')
               AND (e.atendido = 0 OR e.atendido IS NULL)
             GROUP BY e.data_inicio
