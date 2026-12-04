@@ -1869,7 +1869,8 @@ if ($periodoFiltro !== '') {
     //   pendente = todo o resto que ainda não firmou (antes do Checar OU depois do
     //              Checar e antes de começar a produzir)
     $antesChecar = (int) MRP_DIAS_CHECAR_ANTES_PRODUCAO;
-    $fimChecar = $antesChecar - (int) MRP_DIAS_JANELA_CHECAR;
+    // Janela de N dias corridos contando o 1º dia (ex.: 5 dias = 21/12 a 25/12)
+    $fimChecar = $antesChecar - max(0, (int) MRP_DIAS_JANELA_CHECAR - 1);
     $exprBase = "(pcf.frozen_zone_dias + pcf.transit_time_dias)";
     $condPeriodo = [
         'firmado'  => "p.data <= DATE_ADD(?, INTERVAL $exprBase DAY)",
@@ -2886,7 +2887,7 @@ $hojePeriodo = new DateTimeImmutable('today');
             const embarque = somaDias(chegada, -tt);
             const producao = somaDias(embarque, -lt);
             const checarIni = somaDias(producao, -DIAS_CHECAR_ANTES);
-            const checarFim = somaDias(checarIni, DIAS_JANELA_CHECAR);
+            const checarFim = somaDias(checarIni, Math.max(0, DIAS_JANELA_CHECAR - 1)); // 5 dias corridos contando o 1º
             let html = '', fim;
             if (hoje >= producao) { html = '<span class="badge badge-firmado">Firmado</span>'; fim = ' — FIRMADO, não pode alterar'; }
             else if (hoje >= checarIni && hoje <= checarFim) { html = '<span class="badge badge-periodo-checar">Checar</span>'; fim = ' — CHECAR: confirmar ou alterar até ' + fmtData(checarFim); }

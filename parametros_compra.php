@@ -727,7 +727,7 @@ if (!empty($rows)) {
                         O pedido firma quando começa a produzir: chegada − Transit Time (embarque) − Lead Time = início da produção. A partir daí não pode mais ser alterado, até chegar.
                         Na Programação: 🟠 Pendente = pode alterar; 🟡 Checar = 30 dias antes de começar a produzir, por 5 dias (confirmar ou alterar o pedido); em branco = Checar já passou; 🔵 Firmado = começou a produzir.
                         Na Evolução do estoque: 🟡 firmado e 🟠 pode alterar.
-                        Ex.: chegada 05/04/2027, Lead Time 30, Transit Time 45, Frozen Zone 30 → embarque 19/02/2027; começa a produzir 20/01/2027 (Frozen Zone de 20/01 a 18/02/2027); Checar de 21/12 a 26/12/2026.
+                        Ex.: chegada 05/04/2027, Lead Time 30, Transit Time 45, Frozen Zone 30 → embarque 19/02/2027; começa a produzir 20/01/2027 (Frozen Zone de 20/01 a 18/02/2027); Checar de 21/12 a 25/12/2026.
                         Não entra no cálculo da compra. Célula vazia mantém o valor atual.<br>
                         (A coluna do componente também aceita o cabeçalho <code>componente</code>, igual nas outras telas de importação do sistema.)<br>
                         (O CSV exportado pela tela usa títulos amigáveis — "MOQ", "Lead Time (dias)" etc. — e pode ser reimportado normalmente; os dois formatos de cabeçalho são aceitos.)<br>

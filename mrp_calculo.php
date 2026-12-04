@@ -38,7 +38,7 @@ if (!defined('MRP_REPOR_ATRASO')) {
 //   'aguardando' depois do Checar e antes de produzir — fica em branco
 //   'firmado'    começou a produzir (ou já embarcou) — não pode alterar
 // Ex.: chegada 05/04/2027, LT 30, TT 45, FZ 30 → embarque 19/02/2027, produção 20/01/2027,
-// Checar 21/12 a 26/12/2026, firmado a partir de 20/01/2027 (Frozen Zone 20/01 a 18/02/2027).
+// Checar 21/12 a 25/12/2026, firmado a partir de 20/01/2027 (Frozen Zone 20/01 a 18/02/2027).
 if (!defined('MRP_DIAS_CHECAR_ANTES_PRODUCAO')) {
     define('MRP_DIAS_CHECAR_ANTES_PRODUCAO', 30);
 }
@@ -60,7 +60,8 @@ if (!function_exists('classificarFrozenZone')) {
         $embarque = $chegada->modify("-{$transitDias} days");
         $inicioProducao = $embarque->modify("-{$leadDias} days");
         $checarInicio = $inicioProducao->modify('-' . MRP_DIAS_CHECAR_ANTES_PRODUCAO . ' days');
-        $checarFim = $checarInicio->modify('+' . MRP_DIAS_JANELA_CHECAR . ' days');
+        // 5 dias corridos contando o 1º dia (ex.: 21/12 a 25/12)
+        $checarFim = $checarInicio->modify('+' . max(0, MRP_DIAS_JANELA_CHECAR - 1) . ' days');
         $frozenFim = ($frozenDias !== null && $frozenDias > 0) ? $inicioProducao->modify('+' . ($frozenDias - 1) . ' days') : null;
 
         if ($hoje >= $inicioProducao) {
