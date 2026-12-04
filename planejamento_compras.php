@@ -94,12 +94,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POST['acao'] ?? '', ['si
             if (!$temTabelaSimulacao || $usuarioIdSim <= 0) {
                 $flashSim = ['sim' => 'sem_tabela'];
             } else {
-                // Mesma sugestão simulada de novo (componente + data) substitui a anterior
-                $stmtDelSim = mysqli_prepare($conn, "DELETE FROM programacao_simulada WHERE usuario_id = ? AND TRIM(codigo_componente) = ? AND data = ?");
+                // Mesma sugestão simulada de novo (componente + planta + data) substitui a anterior
+                $stmtDelSim = mysqli_prepare($conn, "DELETE FROM programacao_simulada WHERE usuario_id = ? AND TRIM(codigo_componente) = ? AND data = ? AND TRIM(COALESCE(planta, '')) = ?");
                 $stmtInsSim = mysqli_prepare($conn, "INSERT INTO programacao_simulada (usuario_id, codigo_componente, planta, data, quantidade) VALUES (?, ?, ?, ?, ?)");
                 foreach ($itensSim as $it) {
                     $plantaSim = $it['planta'] !== '' ? $it['planta'] : null;
-                    mysqli_stmt_bind_param($stmtDelSim, 'iss', $usuarioIdSim, $it['codigo'], $it['data']);
+                    mysqli_stmt_bind_param($stmtDelSim, 'isss', $usuarioIdSim, $it['codigo'], $it['data'], $it['planta']);
                     mysqli_stmt_execute($stmtDelSim);
                     mysqli_stmt_bind_param($stmtInsSim, 'isssd', $usuarioIdSim, $it['codigo'], $plantaSim, $it['data'], $it['quantidade']);
                     mysqli_stmt_execute($stmtInsSim);
@@ -119,6 +119,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POST['acao'] ?? '', ['si
                 SELECT id FROM programacao
                 WHERE TRIM(codigo_componente) = ? AND data = ?
                   AND TRIM(COALESCE(po, '')) = '' AND TRIM(COALESCE(processo, '')) = ''
+                  AND TRIM(COALESCE(planta, '')) = ?
                   AND COALESCE(atendido, 0) = 0
                 LIMIT 1
             ");
@@ -129,7 +130,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POST['acao'] ?? '', ['si
             foreach ($itensSim as $it) {
                 // Programação exige UMA planta (componente em 2+ plantas sem linha por planta fica de fora)
                 if ($it['planta'] === '' || str_contains($it['planta'], ',')) { $semPlanta++; continue; }
-                mysqli_stmt_bind_param($stmtExiste, 'ss', $it['codigo'], $it['data']);
+                mysqli_stmt_bind_param($stmtExiste, 'sss', $it['codigo'], $it['data'], $it['planta']);
                 mysqli_stmt_execute($stmtExiste);
                 $linhaJaExiste = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtExiste));
                 if ($linhaJaExiste) { $duplicadas++; $idsConfirmados[] = (int) $linhaJaExiste['id']; continue; }
@@ -149,8 +150,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POST['acao'] ?? '', ['si
                 }
                 // Virou programação real: sai da simulação
                 if ($temTabelaSimulacao && $usuarioIdSim > 0) {
-                    $stmtTiraSim = mysqli_prepare($conn, "DELETE FROM programacao_simulada WHERE usuario_id = ? AND TRIM(codigo_componente) = ? AND data = ?");
-                    mysqli_stmt_bind_param($stmtTiraSim, 'iss', $usuarioIdSim, $it['codigo'], $it['data']);
+                    $stmtTiraSim = mysqli_prepare($conn, "DELETE FROM programacao_simulada WHERE usuario_id = ? AND TRIM(codigo_componente) = ? AND data = ? AND TRIM(COALESCE(planta, '')) = ?");
+                    mysqli_stmt_bind_param($stmtTiraSim, 'isss', $usuarioIdSim, $it['codigo'], $it['data'], $it['planta']);
                     mysqli_stmt_execute($stmtTiraSim);
                     mysqli_stmt_close($stmtTiraSim);
                 }
@@ -449,15 +450,18 @@ try {
             $listaPl = $plantasPorComponente[$codigoPart] ?? [];
             if (count($listaPl) < 2) { continue; }
             $somaPl = array_fill_keys($listaPl, 0.0);
+            $datasPl = array_fill_keys($listaPl, []);
             foreach (array_merge([$codigoPart], $antigosPorComponente[$codigoPart] ?? []) as $codOrigemPart) {
                 foreach ($demandaBruta[$codOrigemPart] ?? [] as $plBruta => $datasPart) {
                     $plNorm = normalizarPlantaMrp((string) $plBruta);
                     if (!in_array($plNorm, $listaPl, true)) { $plNorm = $listaPl[0]; }
                     foreach ($datasPart as $dtPart => $qtdPart) {
                         if ($dtPart <= $limiteParticipacao && $qtdPart > 0) { $somaPl[$plNorm] += $qtdPart; }
+                        $datasPl[$plNorm][$dtPart] = ($datasPl[$plNorm][$dtPart] ?? 0.0) + $qtdPart;
                     }
                 }
             }
+            foreach ($datasPl as $plK => $dK) { ksort($datasPl[$plK]); }
             $totalPl = array_sum($somaPl);
             $pctPl = [];
             foreach ($somaPl as $plKey => $qPl) {
@@ -471,6 +475,8 @@ try {
             $participacaoPlanta[$codigoPart] = [
                 'texto' => implode(' · ', array_map(fn($k) => $k . ': ' . $pctPl[$k] . '%', $listaPl)),
                 'qtd' => $somaPl,
+                'datas' => $datasPl,
+                'total' => $totalPl,
                 'principal' => $totalPl > 0 ? $principalPl : '',
             ];
         }
@@ -543,7 +549,7 @@ try {
                     }
                 }
 
-                $resultados[] = [
+                $linhaResultado = [
                     'codigo_componente' => $codigo,
                     'data_pedido' => $dataPedido,
                     'lead_total_dias' => $leadTotalDias,
@@ -582,6 +588,48 @@ try {
                     'parcela' => $indice + 1,
                     'total_parcelas' => $totalParcelas,
                 ];
+
+                // Componente em 2+ plantas: a compra é calculada pelo TOTAL e depois
+                // DIVIDIDA numa linha por planta, na proporção da demanda de cada uma
+                // (12 meses). A divisão é feita em lotes do MOQ (cada linha fica múltipla
+                // do MOQ e a soma das linhas = a sugestão total). Planta sem parte fica de fora.
+                $partPl = $participacaoPlanta[$codigo] ?? null;
+                if ($partPl !== null && $partPl['total'] > 0) {
+                    $qtdTotalSug = (float) $p['quantidade'];
+                    $loteSug = (float) $comp['moq'] > 0 ? (float) $comp['moq'] : 1.0;
+                    $lotesTotal = (int) round($qtdTotalSug / $loteSug);
+                    $restoSug = $qtdTotalSug - $lotesTotal * $loteSug; // sobra se não for múltiplo exato
+                    $lotesPl = [];
+                    $fracPl = [];
+                    foreach ($partPl['qtd'] as $plK => $qPl) {
+                        $exato = $lotesTotal * $qPl / $partPl['total'];
+                        $lotesPl[$plK] = (int) floor($exato);
+                        $fracPl[$plK] = $exato - $lotesPl[$plK];
+                    }
+                    arsort($fracPl);
+                    $faltam = $lotesTotal - array_sum($lotesPl);
+                    foreach (array_keys($fracPl) as $plK) {
+                        if ($faltam <= 0) { break; }
+                        $lotesPl[$plK]++;
+                        $faltam--;
+                    }
+                    $principalSug = $partPl['principal'];
+                    foreach ($lotesPl as $plK => $nLotes) {
+                        $qPlanta = $nLotes * $loteSug + ($plK === $principalSug ? $restoSug : 0.0);
+                        if ($qPlanta <= 0.0001) { continue; }
+                        $linhaPl = $linhaResultado;
+                        $linhaPl['planta'] = (string) $plK;
+                        $linhaPl['planta_dividida'] = true;
+                        $linhaPl['quantidade_total'] = $qtdTotalSug;
+                        $linhaPl['quantidade'] = $qPlanta;
+                        $linhaPl['quantidade_base'] = $qtdTotalSug > 0 ? $p['quantidade_base'] * $qPlanta / $qtdTotalSug : 0.0;
+                        $linhaPl['dias_forecast'] = diasDeCobertura($partPl['datas'][$plK] ?? [], $p['data_necessidade'], $qPlanta);
+                        $linhaPl['participacao'] = '';
+                        $resultados[] = $linhaPl;
+                    }
+                } else {
+                    $resultados[] = $linhaResultado;
+                }
             }
           }
         }
@@ -589,7 +637,7 @@ try {
         usort($resultados, function ($a, $b) {
             if ($a['status'] === 'urgente' && $b['status'] !== 'urgente') return -1;
             if ($b['status'] === 'urgente' && $a['status'] !== 'urgente') return 1;
-            return [$a['data_pedido'], $a['data']] <=> [$b['data_pedido'], $b['data']];
+            return [$a['data_pedido'], $a['data'], $a['codigo_componente'], $a['planta']] <=> [$b['data_pedido'], $b['data'], $b['codigo_componente'], $b['planta']];
         });
     }
 
@@ -607,7 +655,7 @@ try {
         // As demais colunas são só informativas e a importação ignora.
         // Só pode haver UMA coluna com "Quantidade" no nome (a importação pareia
         // a quantidade com a coluna "Data").
-        fputcsv($saida, ['Componente', 'Description', 'Supplier', 'Project name', 'Buyer', 'Current Stock', 'Stock days', 'Quantidade', 'Forecast days', 'Setup (%)', 'Order date', 'Data', 'PO', 'Processo', 'Planta', 'Status', 'Demanda por planta'], ';', '"', '');
+        fputcsv($saida, ['Componente', 'Description', 'Supplier', 'Project name', 'Buyer', 'Current Stock', 'Stock days', 'Quantidade', 'Forecast days', 'Setup (%)', 'Order date', 'Data', 'PO', 'Processo', 'Planta', 'Status'], ';', '"', '');
         foreach ($resultados as $r) {
             fputcsv($saida, [
                 $r['codigo_componente'],
@@ -629,7 +677,6 @@ try {
                 // 2+ plantas: em branco (preencha a planta onde vai receber)
                 strpos($r['planta'], ',') === false ? $r['planta'] : '',
                 $r['status'] === 'urgente' ? 'Urgente' : 'Planejar',
-                $r['participacao'],
             ], ';', '"', '');
         }
         fclose($saida);
@@ -644,11 +691,11 @@ $simuladasUsuario = [];
 $totalSimuladas = 0;
 if ($temTabelaSimulacao && $usuarioIdSim > 0) {
     try {
-        $stmtSimLe = mysqli_prepare($conn, "SELECT TRIM(codigo_componente) AS c, data, SUM(quantidade) AS q FROM programacao_simulada WHERE usuario_id = ? GROUP BY TRIM(codigo_componente), data");
+        $stmtSimLe = mysqli_prepare($conn, "SELECT TRIM(codigo_componente) AS c, TRIM(COALESCE(planta, '')) AS p, data, SUM(quantidade) AS q FROM programacao_simulada WHERE usuario_id = ? GROUP BY TRIM(codigo_componente), TRIM(COALESCE(planta, '')), data");
         mysqli_stmt_bind_param($stmtSimLe, 'i', $usuarioIdSim);
         mysqli_stmt_execute($stmtSimLe);
         foreach (mysqli_fetch_all(mysqli_stmt_get_result($stmtSimLe), MYSQLI_ASSOC) as $ls) {
-            $simuladasUsuario[$ls['c'] . '|' . $ls['data']] = (float) $ls['q'];
+            $simuladasUsuario[$ls['c'] . '|' . $ls['p'] . '|' . $ls['data']] = (float) $ls['q'];
         }
         mysqli_stmt_close($stmtSimLe);
         $totalSimuladas = count($simuladasUsuario);
@@ -663,7 +710,7 @@ switch ($_GET['sim'] ?? '') {
     case 'limpa': $avisoSim = ['secondary', 'Simulação limpa (' . (int) ($_GET['sim_n'] ?? 0) . ' linha(s) removida(s)).']; break;
     case 'confirmado':
         $txtConf = '✅ ' . (int) ($_GET['sim_n'] ?? 0) . ' linha(s) criada(s) na <a class="alert-link" href="programacao.php">Programação</a>.';
-        if ((int) ($_GET['sim_dup'] ?? 0) > 0) { $txtConf .= ' ' . (int) $_GET['sim_dup'] . ' já existia(m) na Programação (mesmo componente e data) e não foi(ram) duplicada(s).'; }
+        if ((int) ($_GET['sim_dup'] ?? 0) > 0) { $txtConf .= ' ' . (int) $_GET['sim_dup'] . ' já existia(m) na Programação (mesmo componente, planta e data) e não foi(ram) duplicada(s).'; }
         if ((int) ($_GET['sim_sp'] ?? 0) > 0) { $txtConf .= ' ⚠️ ' . (int) $_GET['sim_sp'] . ' ficou(aram) de fora sem planta — digite a planta na linha (embaixo da caixinha) e confirme de novo.'; }
         $avisoSim = [((int) ($_GET['sim_sp'] ?? 0) > 0 ? 'warning' : 'success'), $txtConf];
         break;
@@ -823,7 +870,7 @@ switch ($_GET['sim'] ?? '') {
                     <thead>
                         <tr>
                             <th title="Urgente: hoje (data da consulta). Planejar: data de entrega − Lead Time − Transit Time">Enviar pedido até</th>
-                            <th class="text-center" title="Compra calculada pelo total. Componente em 2+ plantas: % da demanda (próximos 12 meses) de cada planta">Planta</th>
+                            <th class="text-center" title="Compra calculada pelo total. Componente em 2+ plantas: uma linha por planta, com a parte da demanda de cada uma">Planta</th>
                             <th>Código</th>
                             <th>Descrição</th>
                             <th>Fornecedor</th>
@@ -861,18 +908,17 @@ switch ($_GET['sim'] ?? '') {
                                     </td>
                                     <?php
                                         $tituloPlanta = 'Sem planta na BOM';
-                                        if ($r['participacao'] !== '') {
+                                        if (!empty($r['planta_dividida'])) {
                                             $partesTit = [];
                                             foreach ($r['participacao_qtd'] as $plT => $qT) { $partesTit[] = $plT . ': ' . numeroBr($qT, 0); }
-                                            $tituloPlanta = 'Compra calculada pelo TOTAL (todas as plantas). Demanda dos próximos 12 meses por planta — ' . implode(' · ', $partesTit)
-                                                . '. Ao Confirmar, vale a planta que você digitar na linha.';
+                                            $tituloPlanta = 'Compra calculada pelo TOTAL (' . numeroBr($r['quantidade_total'], 0) . ') e dividida pela demanda de cada planta nos próximos 12 meses — '
+                                                . implode(' · ', $partesTit) . '. Ao Confirmar, vale a planta do campo da linha (dá pra trocar).';
                                         } elseif ($r['planta'] !== '') {
                                             $tituloPlanta = 'Planta da BOM';
                                         }
                                     ?>
                                     <td class="text-center" title="<?php echo h($tituloPlanta); ?>">
-                                        <?php if ($r['participacao'] !== ''): ?><span class="small fw-bold text-nowrap"><?php echo h($r['participacao']); ?></span>
-                                        <?php elseif ($r['planta'] !== ''): ?><strong><?php echo h($r['planta']); ?></strong><?php else: ?><span class="text-muted">—</span><?php endif; ?>
+                                        <?php if ($r['planta'] !== ''): ?><strong><?php echo h($r['planta']); ?></strong><?php else: ?><span class="text-muted">—</span><?php endif; ?>
                                     </td>
                                     <td>
                                         <strong class="component-code"><?php echo h($r['codigo_componente']); ?></strong>
@@ -886,7 +932,7 @@ switch ($_GET['sim'] ?? '') {
                                     <td title="<?php echo h($r['compradores'] ?: '—'); ?>"><?php echo h($r['compradores'] ?: '—'); ?></td>
                                     <td class="text-center"<?php if ($r['por_planta']): ?> title="Estoque da planta <?php echo h($r['planta']); ?>"<?php endif; ?>><?php echo numeroBr($r['estoque_atual'], 0); ?></td>
                                     <td class="text-center"><?php echo h(textoDiasCobertura($r['dias_estoque'])); ?></td>
-                                    <td class="text-center" title="Necessidade: <?php echo numeroBr($r['quantidade_base'], 0); ?><?php if ($r['setup'] > 0): ?> + <?php echo numeroBr($r['setup'], 0); ?>% de setup<?php endif; ?><?php if ($r['ajustada_30_dias']): ?> (aumentada pra cobrir 30 dias: adiar causaria falta)<?php endif; ?><?php if ($r['moq'] > 0): ?> → arredondado pro múltiplo do MOQ (<?php echo numeroBr($r['moq'], 0); ?>)<?php endif; ?>">
+                                    <td class="text-center" title="Necessidade: <?php echo numeroBr($r['quantidade_base'], 0); ?><?php if ($r['setup'] > 0): ?> + <?php echo numeroBr($r['setup'], 0); ?>% de setup<?php endif; ?><?php if ($r['ajustada_30_dias']): ?> (aumentada pra cobrir 30 dias: adiar causaria falta)<?php endif; ?><?php if ($r['moq'] > 0): ?> → arredondado pro múltiplo do MOQ (<?php echo numeroBr($r['moq'], 0); ?>)<?php endif; ?><?php if (!empty($r['planta_dividida'])): ?> • parte da planta <?php echo h($r['planta']); ?> no total de <?php echo numeroBr($r['quantidade_total'], 0); ?><?php endif; ?>">
                                         <span class="qtd-sugerida-wrap">
                                             <span class="qtd-sugerida-num"><?php echo numeroBr($r['quantidade'], 0); ?></span>
                                             <?php if ($r['setup'] > 0): ?><span class="badge bg-light text-secondary border qtd-sugerida-badge">+<?php echo numeroBr($r['setup'], 0); ?>%</span><?php endif; ?>
@@ -901,9 +947,10 @@ switch ($_GET['sim'] ?? '') {
                                         // Planta destino: vem preenchida só quando a BOM tem UMA planta; com 2+ plantas
                                         // fica em branco pra você digitar onde vai receber (ex.: 2403)
                                         $plantaSel = strpos((string) $r['planta'], ',') === false ? (string) $r['planta'] : '';
+                                        $chaveSimLinha = $r['codigo_componente'] . '|' . $plantaSel . '|' . $r['data']->format('Y-m-d');
                                         $idxSel = isset($idxSel) ? $idxSel + 1 : 0;
                                         $valorSel = $r['codigo_componente'] . '|' . $plantaSel . '|' . $r['data']->format('Y-m-d') . '|' . round((float) $r['quantidade'], 4);
-                                        $jaSimulada = isset($simuladasUsuario[$r['codigo_componente'] . '|' . $r['data']->format('Y-m-d')]);
+                                        $jaSimulada = isset($simuladasUsuario[$chaveSimLinha]);
                                     ?>
                                     <td class="col-sel">
                                         <input type="checkbox" name="sel[<?php echo (int) $idxSel; ?>]" value="<?php echo h($valorSel); ?>" class="js-sel" aria-label="Selecionar <?php echo h($r['codigo_componente']); ?>"
