@@ -275,10 +275,13 @@ if (!function_exists('carregarJanelasEntrega')) {
     // Sem nada disso, o fornecedor entrega a qualquer momento.
     function carregarJanelasEntrega(mysqli $conn, DateTimeImmutable $fim): array
     {
-        static $cache = null;
-        if ($cache !== null) {
-            return $cache;
+        // Cache por horizonte (antes ignorava $fim: 2ª chamada com outro horizonte reusava a 1ª)
+        static $caches = [];
+        $chaveFim = $fim->format('Y-m-d');
+        if (isset($caches[$chaveFim])) {
+            return $caches[$chaveFim];
         }
+        $cache = &$caches[$chaveFim];
         $cache = [];
         $hoje = new DateTimeImmutable('today');
         $de = $hoje->modify('-14 days');
@@ -828,21 +831,29 @@ function calcularParcelasCompraPlanejamento(
     // cada compra teria que cobrir 1 mês inteiro até a próxima revisão poder chegar,
     // e o Máximo cadastrado (ex.: 5 dias) era ignorado na prática.
     $maxCurto = $maxDias > 0 && $maxDias < 30;
-    $passoRevisao = $maxCurto ? '+' . max(7, $maxDias) . ' days' : '+1 month';
     // Regra dos 30 dias (cobertura mínima da parcela) desligada quando o Máximo é
     // menor que 30 dias — senão a compra era inflada pra 30 dias, passando do Máximo.
     $diasCoberturaMinimaParcela = $maxCurto ? 0 : MRP_DIAS_COBERTURA_MINIMA_PARCELA;
 
     // Pontos de revisão (mensal, ou no ritmo do Estoque Máximo curto), do hoje até o fim do horizonte.
+    // CORREÇÃO: "+1 month" do PHP estoura o mês nos dias 29/30/31 (31/01 + 1 mês = 03/03,
+    // pulando fevereiro). Agora a revisão N = hoje + N meses, no mesmo dia, limitado ao
+    // último dia do mês (31/01 → 28/02 → 31/03 → 30/04...).
+    $revisaoN = function (int $nRev) use ($hoje, $maxCurto, $maxDias): DateTimeImmutable {
+        if ($maxCurto) {
+            return $hoje->modify('+' . ($nRev * max(7, $maxDias)) . ' days');
+        }
+        $primeiroDia = $hoje->modify('first day of this month')->modify('+' . $nRev . ' months');
+        return $primeiroDia->setDate((int) $primeiroDia->format('Y'), (int) $primeiroDia->format('m'), min((int) $hoje->format('d'), (int) $primeiroDia->format('t')));
+    };
     $checkpoints = [];
-    $cursorCheckpoint = $hoje;
-    while ($cursorCheckpoint <= $horizonteFim) {
+    for ($nRev = 0; ($cursorCheckpoint = $revisaoN($nRev)) <= $horizonteFim; $nRev++) {
         $checkpoints[] = $cursorCheckpoint;
-        $cursorCheckpoint = $cursorCheckpoint->modify($passoRevisao);
     }
 
     $parcelas = [];
-    foreach ($checkpoints as $checkpoint) {
+    foreach ($checkpoints as $nRevisao => $checkpoint) {
+        $proximaRevisao = $revisaoN($nRevisao + 1);
         $chaveCheckpoint = $checkpoint->format('Y-m-d');
         $iCheckpoint = $indicePorData[$chaveCheckpoint] ?? null;
         if ($iCheckpoint === null) {
@@ -857,7 +868,7 @@ function calcularParcelasCompraPlanejamento(
         // janela cortava o evento antes do ponto em que a DECISÃO de compra (data sugerida)
         // ainda cairia dentro do prazo desta revisão, deixando a necessidade escapar pra
         // revisão seguinte mesmo quando já era hora de agir.
-        $fimUrgencia = min($horizonteFim, $checkpoint->modify($passoRevisao)->modify("+{$leadDias} days")->modify('+' . MRP_DIAS_RECEBIMENTO_ANTES_DEMANDA . ' days'));
+        $fimUrgencia = min($horizonteFim, $proximaRevisao->modify("+{$leadDias} days")->modify('+' . MRP_DIAS_RECEBIMENTO_ANTES_DEMANDA . ' days'));
         $iFimUrgencia = $indicePorData[$fimUrgencia->format('Y-m-d')] ?? ($n - 1);
 
         // Piso do Estoque Mínimo calculado DIA A DIA, olhando pra frente a partir de CADA
@@ -977,7 +988,7 @@ function calcularParcelasCompraPlanejamento(
 
         // Próxima compra possível: próxima revisão + Lead Time + Transit Time; com janelas,
         // a primeira janela a partir daí (a compra de agora tem que durar até ela chegar).
-        $iProximaChegada = min($n - 1, ($indicePorData[$checkpoint->modify($passoRevisao)->format('Y-m-d')] ?? ($n - 1)) + $leadDias);
+        $iProximaChegada = min($n - 1, ($indicePorData[$proximaRevisao->format('Y-m-d')] ?? ($n - 1)) + $leadDias);
         if (!empty($janelasChegada)) {
             $proxChegadaChave = $dias[$iProximaChegada]->format('Y-m-d');
             $iProximaChegada = $n - 1;
@@ -1040,33 +1051,8 @@ function calcularParcelasCompraPlanejamento(
         // nenhuma compra — a revisão seguinte e o 'saldo_por_dia' devolvido ficavam errados.
         $saldoLocal = $saldoPorDia;
 
-        // ATRASO (ver MRP_REPOR_ATRASO): se o saldo já está negativo no dia anterior à
-        // chegada (demanda que ficou descoberta antes desta compra poder chegar):
-        //  - não repor (padrão atual): a falta é baixada da simulação a partir da chegada e
-        //    a compra cobre só a demanda dali em diante;
-        //  - repor: nada é baixado — a "cobertura mínima" abaixo obriga a compra a zerar
-        //    o negativo, ou seja, a compra cobre também o atraso.
-        // (O atraso de antes da 1ª chegada possível já foi baixado no começo — ver
-        // $atrasoInicial; aqui não baixa mais nada.)
-        $atrasoNaoReposto = 0.0;
-        if ($atrasoNaoReposto > 0) {
-            for ($k = $iDisponibilidade; $k < $n; $k++) {
-                $saldoLocal[$k] += $atrasoNaoReposto;
-            }
-            // Recalcula o déficit (já sem o atraso) pra dimensionar a compra.
-            $piorDeficit = null;
-            for ($k = $iDisponibilidade; $k <= $fimQuantidade; $k++) {
-                $deficitK = $pisoNoDia($k) - $saldoLocal[$k];
-                if ($piorDeficit === null || $deficitK > $piorDeficit) {
-                    $piorDeficit = $deficitK;
-                    $iPior = $k;
-                }
-            }
-            $quantidadeAlvo = (float) ($piorDeficit ?? 0.0);
-            if ($quantidadeAlvo <= 0) {
-                continue;
-            }
-        }
+        // (O atraso de antes da 1ª chegada possível é baixado UMA vez, no começo — ver
+        // $atrasoInicial. Aqui nenhuma revisão baixa atraso.)
         $tetoCompra = max(0.0, $maxQtdNoDia - $saldoLocal[$iDisponibilidade]);
 
         // O Estoque Máximo nunca pode CAUSAR falta: a compra tem que ser no mínimo o
@@ -1195,7 +1181,6 @@ function calcularParcelasCompraPlanejamento(
             $parcelas[$ultimaParcela]['quantidade'] += $quantidadeFinal;
             $parcelas[$ultimaParcela]['quantidade_base'] += $quantidadeBase;
             $parcelas[$ultimaParcela]['ajustada_30_dias'] = $parcelas[$ultimaParcela]['ajustada_30_dias'] || $ajustada30Dias;
-            $parcelas[$ultimaParcela]['atraso_nao_reposto'] += $atrasoNaoReposto;
             $saldoPorDia = $saldoLocal;
             for ($k = $iDisponibilidade; $k < $n; $k++) {
                 $saldoPorDia[$k] += $quantidadeFinal;
@@ -1219,7 +1204,7 @@ function calcularParcelasCompraPlanejamento(
             'ajustada_30_dias' => $ajustada30Dias,
             // Quanto de demanda em atraso foi BAIXADO (não reposto) nesta parcela —
             // pra tela avisar (só com MRP_REPOR_ATRASO = false)
-            'atraso_nao_reposto' => $atrasoNaoReposto,
+            'atraso_nao_reposto' => 0.0, // a 1ª parcela recebe o $atrasoInicial no fim
             // Janela de entrega do fornecedor: true = a chegada foi movida pra uma janela
             'janela_ajustada' => $ajustadaJanela,
             'data_necessidade_sem_janela' => $dataNecessidadeSemJanela,
@@ -1250,5 +1235,6 @@ function calcularParcelasCompraPlanejamento(
         $parcelas[0]['atraso_nao_reposto'] += $atrasoInicial;
     }
 
-    return ['parcelas' => $parcelas, 'saldo_por_dia' => $saldoPorDiaChave];
+    // 'atraso_baixado': devolvido mesmo sem parcela, pra tela avisar a demanda baixada
+    return ['parcelas' => $parcelas, 'saldo_por_dia' => $saldoPorDiaChave, 'atraso_baixado' => $atrasoInicial];
 }

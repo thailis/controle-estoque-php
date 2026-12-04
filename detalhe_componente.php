@@ -123,6 +123,7 @@ $janelasDet = [];        // janelas de entrega do fornecedor (vazio = entrega li
 $plantaJanelaDet = '';
 $segurancaQtd = 0.0;
 $defeitoDet = 0.0;
+$atrasoBaixadoDet = 0.0;
 $paradoDet = false;
 $fimProjetoDet = null;
 $encerradoDet = false;
@@ -414,6 +415,7 @@ if ($erroDetalhe === null) {
             (float) $loteDet['minimo']
         );
         $parcelasSugeridas = $resultadoPreview['parcelas'];
+        $atrasoBaixadoDet = (float) ($resultadoPreview['atraso_baixado'] ?? 0);
         $saldoComSugestaoPorData = $resultadoPreview['saldo_por_dia'];
     }
 }
@@ -706,6 +708,12 @@ if ($erroDetalhe === null) {
                 </article>
             </section>
 
+        <?php if ($atrasoBaixadoDet > 0): ?>
+            <div class="alert alert-warning py-2" role="alert">
+                ⚠ <strong><?php echo numeroBr($atrasoBaixadoDet, 0); ?></strong> de demanda fica descoberta antes da primeira compra possível chegar (hoje + Lead Time + Transit Time).
+                Ela não é reposta: a compra sugerida cobre só a demanda dali em diante.
+            </div>
+        <?php endif; ?>
         <?php if (empty($parcelasSugeridas)): ?>
             <div class="alert alert-success" role="alert">
                 Com a programação já colocada, nenhuma compra nova é necessária nos próximos 12 meses — o saldo
