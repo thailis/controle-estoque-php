@@ -23,7 +23,18 @@ function normalizarModeloImportacaoEdi(?string $modelo): string
 // EDI por planta (2401 GVT / 2402 GUA). Funciona antes do ALTER TABLE: sem a
 // coluna "planta" na tabela edi, tudo continua como era (sem planta).
 $ediTemPlanta = tabelaTemColunaMrp($conn, 'edi', 'planta');
+// Plantas do combo (lançamento manual e filtro): 2401/2402 fixas + todas as plantas
+// que já existem no EDI ou na BOM (ex.: 2403) — planta nova aparece sozinha.
 $plantasEdiOpcoes = ['2401' => '2401 — GVT', '2402' => '2402 — GUA'];
+foreach ([['edi', $ediTemPlanta], ['bomnova', tabelaTemColunaMrp($conn, 'bomnova', 'planta')]] as [$tabPl, $temPl]) {
+    if (!$temPl) { continue; }
+    $resPlOp = @mysqli_query($conn, "SELECT DISTINCT TRIM(planta) AS planta FROM `$tabPl` WHERE planta IS NOT NULL AND TRIM(planta) <> ''");
+    while ($resPlOp && ($lpo = mysqli_fetch_assoc($resPlOp))) {
+        $plOp = normalizarPlantaMrp((string) $lpo['planta']);
+        if ($plOp !== '' && !isset($plantasEdiOpcoes[$plOp])) { $plantasEdiOpcoes[$plOp] = $plOp; }
+    }
+}
+uksort($plantasEdiOpcoes, fn($a, $b) => strnatcmp((string) $a, (string) $b));
 exigirLogin();
 set_time_limit(300);
 
@@ -1171,7 +1182,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_ed
         }
         $plantaEditada = mb_substr(normalizarPlantaMrp($valor), 0, 10);
         if ($plantaEditada === '') {
-            echo json_encode(['ok' => false, 'erro' => 'A planta é obrigatória — informe 2401 (GVT) ou 2402 (GUA).']);
+            echo json_encode(['ok' => false, 'erro' => 'A planta é obrigatória — informe a planta (ex.: 2401, 2402, 2403).']);
             exit;
         }
         $stmt = mysqli_prepare($conn, "UPDATE edi SET planta = NULLIF(?, '') WHERE _tidb_rowid = ?");
@@ -1981,7 +1992,7 @@ unset($r);
                     <hr>
                     <small class="text-muted">
                         <strong>Colunas</strong> (primeira linha = cabeçalho, qualquer ordem) — dá pra subir a planilha do cliente direto:<br>
-                        <strong>Obrigatórias:</strong> <code>modelo</code> (ou <code>Item</code> / <code>material</code>), <code>quantidade</code> (ou <code>Qtde</code>), <code>data</code> (ou <code>Data Coleta</code>; se vier vazia, usa a <code>Data Entrega</code>), <code>evento</code> e <code>Planta</code> (2401 ou 2402, em todas as linhas). Se faltar alguma em qualquer linha, a importação é bloqueada inteira. Opcionais: <code>Geração</code>, <code>PN</code>.<br>
+                        <strong>Obrigatórias:</strong> <code>modelo</code> (ou <code>Item</code> / <code>material</code>), <code>quantidade</code> (ou <code>Qtde</code>), <code>data</code> (ou <code>Data Coleta</code>; se vier vazia, usa a <code>Data Entrega</code>), <code>evento</code> e <code>Planta</code> (ex.: 2401, 2402, 2403 — em todas as linhas). Se faltar alguma em qualquer linha, a importação é bloqueada inteira. Opcionais: <code>Geração</code>, <code>PN</code>.<br>
                         Linhas do mesmo modelo no mesmo dia (horários diferentes) viram uma só, com a quantidade somada. O <strong>Material</strong> é encontrado na BOM pelo Modelo (espaços e zeros à esquerda são ignorados) — se o código não for um modelo da BOM, é aceito como código de material; Tipo, Projeto e PN também vêm da BOM. Arquivo antigo com a coluna <code>material</code> continua funcionando.<br>
                         A coluna é <code>data</code> (formato dd/mm/aaaa), não mais "semana" — o site calcula sozinho o número da semana ISO e o "ano" (rótulo de safra: semanas 30–53 = 2026; semanas 1–29 = 2027) a partir da data digitada. Separador: vírgula ou ponto e vírgula.
                     </small>
@@ -2265,7 +2276,7 @@ unset($r);
                                     </td>
                                     <td class="celula-editavel" data-id="<?php echo $idLinha; ?>" data-campo="material" data-valor-bruto="<?php echo htmlspecialchars($row['material'] ?? ''); ?>" title="Duplo clique para editar"><?php echo htmlspecialchars($row['material'] ?? ''); ?></td>
                                     <?php if ($ediTemPlanta): ?>
-                                    <td class="text-center celula-editavel" data-id="<?php echo $idLinha; ?>" data-campo="planta" data-valor-bruto="<?php echo htmlspecialchars($row['planta'] ?? ''); ?>" title="Duplo clique para editar (2401 = GVT, 2402 = GUA)"><?php echo htmlspecialchars($row['planta'] ?? ''); ?></td>
+                                    <td class="text-center celula-editavel" data-id="<?php echo $idLinha; ?>" data-campo="planta" data-valor-bruto="<?php echo htmlspecialchars($row['planta'] ?? ''); ?>" title="Duplo clique para editar (ex.: 2401 = GVT, 2402 = GUA, 2403)"><?php echo htmlspecialchars($row['planta'] ?? ''); ?></td>
                                     <?php endif; ?>
                                     <td title="<?php echo htmlspecialchars($row['marca'] ?? ''); ?>"><?php echo htmlspecialchars($row['marca'] ?? ''); ?></td>
                                     <td title="<?php echo htmlspecialchars($row['projeto'] ?? ''); ?>"><span class="text-truncate-cell"><?php echo htmlspecialchars($row['projeto'] ?? ''); ?></span></td>
