@@ -368,12 +368,14 @@ try {
         // Programação BLOQUEADA continua contando como entrada: o Planejamento considera
         // que ela vai chegar (só a Evolução/Detalhe deixam de mostrar no saldo).
         $programacaoBruta = [];
+        // Já recebido (Confirmar entrega) e ainda não marcado Atendido: vale a quantidade
+        // e a data RECEBIDAS (linha criada pela confirmação nasce com quantidade = 0).
         $stmtProg = mysqli_prepare($conn, "
-            SELECT TRIM(codigo_componente) AS codigo_componente, $exprPlantaProg AS planta, data, SUM(quantidade) AS quantidade
+            SELECT TRIM(codigo_componente) AS codigo_componente, $exprPlantaProg AS planta, COALESCE(data_recebida, data) AS data, SUM(COALESCE(quantidade_recebida, quantidade)) AS quantidade
             FROM programacao
             WHERE TRIM(codigo_componente) IN ($placeholders)
               AND (atendido = 0 OR atendido IS NULL)
-            GROUP BY TRIM(codigo_componente), $exprPlantaProg, data
+            GROUP BY TRIM(codigo_componente), $exprPlantaProg, COALESCE(data_recebida, data)
         ");
         mysqli_stmt_bind_param($stmtProg, $tiposCodigos, ...$codigos);
         mysqli_stmt_execute($stmtProg);

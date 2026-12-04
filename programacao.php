@@ -1079,7 +1079,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'sincron
             WHERE processo IS NOT NULL AND TRIM(processo) <> ''
               AND codigo_componente IS NOT NULL AND TRIM(codigo_componente) <> ''
               AND COALESCE(NULLIF(LOWER(TRIM(status)), ''), 'aberto') = 'aberto'
-              AND LOWER(TRIM(COALESCE(controla_estoque, ''))) = 'sim'
+              -- Mesma regra do Confirmar entrega: controla estoque = tudo que não for 'nao' (vazio conta como sim)
+              AND LOWER(TRIM(COALESCE(controla_estoque, 'sim'))) <> 'nao'
             GROUP BY TRIM(processo), TRIM(COALESCE(po, '')), TRIM(codigo_componente)
         ");
         $linhasProc = [];

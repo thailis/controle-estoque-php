@@ -166,16 +166,17 @@ try {
     }
     mysqli_stmt_close($stmtEstoque);
 
-    // Programação de entradas futuras (chegadas previstas), somadas por data
+    // Programação de entradas futuras (chegadas previstas), somadas por data.
+    // Já recebido (Confirmar entrega) e ainda não Atendido: vale a quantidade/data RECEBIDAS.
     $exprPlantaProg = tabelaTemColunaMrp($conn, 'programacao', 'planta') ? "COALESCE(NULLIF(TRIM(planta), ''), '')" : "''";
     $stmtProg = mysqli_prepare($conn, "
-        SELECT data, $exprPlantaProg AS planta,
-               SUM(CASE WHEN COALESCE(bloqueado, 0) = 0 THEN quantidade ELSE 0 END) AS quantidade,
-               SUM(quantidade) AS quantidade_todas
+        SELECT COALESCE(data_recebida, data) AS data, $exprPlantaProg AS planta,
+               SUM(CASE WHEN COALESCE(bloqueado, 0) = 0 THEN COALESCE(quantidade_recebida, quantidade) ELSE 0 END) AS quantidade,
+               SUM(COALESCE(quantidade_recebida, quantidade)) AS quantidade_todas
         FROM programacao
         WHERE TRIM(codigo_componente) IN ($phGrupo)
           AND (atendido = 0 OR atendido IS NULL)
-        GROUP BY data, $exprPlantaProg
+        GROUP BY COALESCE(data_recebida, data), $exprPlantaProg
     ");
     mysqli_stmt_bind_param($stmtProg, $tiposGrupo, ...$codigosGrupo);
     mysqli_stmt_execute($stmtProg);

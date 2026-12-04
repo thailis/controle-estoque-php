@@ -276,13 +276,15 @@ try {
         $tiposCodigos = str_repeat('s', count($codigosCalculo));
 
         // Programação de entradas futuras dos componentes considerados
+        // Já recebido (Confirmar entrega) e ainda não marcado Atendido: vale a quantidade
+        // e a data RECEBIDAS (linha criada pela confirmação nasce com quantidade = 0).
         $stmtProg = mysqli_prepare($conn, "
-            SELECT TRIM(codigo_componente) AS codigo_componente, data, SUM(quantidade) AS quantidade
+            SELECT TRIM(codigo_componente) AS codigo_componente, COALESCE(data_recebida, data) AS data, SUM(COALESCE(quantidade_recebida, quantidade)) AS quantidade
             FROM programacao
             WHERE TRIM(codigo_componente) IN ($placeholders)
               AND (atendido = 0 OR atendido IS NULL)
               AND COALESCE(bloqueado, 0) = 0  -- Bloqueado na Programação não aparece aqui
-            GROUP BY TRIM(codigo_componente), data
+            GROUP BY TRIM(codigo_componente), COALESCE(data_recebida, data)
         ");
         mysqli_stmt_bind_param($stmtProg, $tiposCodigos, ...$codigosCalculo);
         mysqli_stmt_execute($stmtProg);

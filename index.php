@@ -420,12 +420,13 @@ try {
             $tiposCodigosP = str_repeat('s', count($codigosComParametros));
 
             $programacaoPorComponenteMrp = [];
+            // Recebido e ainda não Atendido: vale a quantidade/data RECEBIDAS
             $stmtProgMrp = mysqli_prepare($conn, "
-                SELECT TRIM(codigo_componente) AS codigo_componente, data, SUM(quantidade) AS quantidade
+                SELECT TRIM(codigo_componente) AS codigo_componente, COALESCE(data_recebida, data) AS data, SUM(COALESCE(quantidade_recebida, quantidade)) AS quantidade
                 FROM programacao
                 WHERE TRIM(codigo_componente) IN ($placeholdersP)
                   AND (atendido = 0 OR atendido IS NULL)
-                GROUP BY TRIM(codigo_componente), data
+                GROUP BY TRIM(codigo_componente), COALESCE(data_recebida, data)
             ");
             mysqli_stmt_bind_param($stmtProgMrp, $tiposCodigosP, ...$codigosComParametros);
             mysqli_stmt_execute($stmtProgMrp);
