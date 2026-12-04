@@ -1,12 +1,11 @@
 <?php
 // janelas_entrega.php — Janelas de entrega dos fornecedores
-// Alguns fornecedores só entregam em semanas definidas. O Planejamento/Detalhe/Dashboard
-// colocam a chegada da compra na última janela ATÉ a data de necessidade
-// (data da janela = CHEGADA na Yapp). De onde vem a janela (nessa prioridade):
-//   1) REGRA cadastrada aqui: "a cada N semanas a partir de dd/mm" — gera as datas sozinha;
-//   2) planilha importada (opcional), com o padrão repetido depois da última data;
-//   3) APRENDIDA do histórico de entregas recebidas (Programação), sem cadastro nenhum.
-// Fornecedor/planta sem nada disso entrega a qualquer momento.
+// Alguns fornecedores só entregam em semanas definidas. Aqui se importa a planilha
+// de janelas (1ª linha = planta GVT/GRU, 2ª = fornecedor, depois Semana | Data | X…)
+// e o Planejamento/Detalhe/Dashboard passam a colocar a chegada da compra na última
+// janela ATÉ a data de necessidade. Data da janela = CHEGADA na Yapp.
+// Fornecedor/planta fora da lista entrega a qualquer momento.
+// Depois da última data importada, o padrão se repete sozinho (intervalo mais comum).
 require_once 'conexao.php';
 require_once __DIR__ . '/mrp_calculo.php';
 require_once __DIR__ . '/edi_historico_lib.php'; // lerPlanilhaEdi() (xlsx/csv), parseDataPlanilhaEdi()
@@ -19,7 +18,6 @@ function hj(mixed $v): string
 }
 
 $tabelaOk = tabelaTemColunaMrp($conn, 'janela_entrega', 'data');
-$tabelaRegraOk = tabelaTemColunaMrp($conn, 'janela_regra', 'intervalo_semanas');
 $mensagens = [];
 $erro = null;
 
@@ -122,39 +120,6 @@ if ($tabelaOk && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '')
     exit;
 }
 
-// ---------- Regra: salvar / excluir ----------
-if ($tabelaRegraOk && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'salvar_regra') {
-    exigirComprador();
-    $f = trim(preg_replace('/\s+/', ' ', (string) ($_POST['fornecedor'] ?? '')));
-    $pl = normalizarPlantaMrp((string) ($_POST['planta'] ?? ''));
-    $sem = (int) ($_POST['intervalo'] ?? 0);
-    $ini = DateTimeImmutable::createFromFormat('!Y-m-d', (string) ($_POST['inicio'] ?? ''));
-    if ($f === '' || $pl === '' || $sem < 1 || $sem > 26 || !$ini) {
-        header('Location: janelas_entrega.php?regra=erro');
-        exit;
-    }
-    $f = mb_strtoupper($f, 'UTF-8');
-    $d = $ini->format('Y-m-d');
-    $stmt = mysqli_prepare($conn, "DELETE FROM janela_regra WHERE UPPER(TRIM(fornecedor)) = ? AND TRIM(planta) = ?");
-    mysqli_stmt_bind_param($stmt, 'ss', $f, $pl);
-    mysqli_stmt_execute($stmt);
-    $stmt = mysqli_prepare($conn, "INSERT INTO janela_regra (fornecedor, planta, intervalo_semanas, data_inicio) VALUES (?, ?, ?, ?)");
-    mysqli_stmt_bind_param($stmt, 'ssis', $f, $pl, $sem, $d);
-    mysqli_stmt_execute($stmt);
-    header('Location: janelas_entrega.php?regra=ok');
-    exit;
-}
-if ($tabelaRegraOk && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'excluir_regra') {
-    exigirComprador();
-    $f = trim((string) ($_POST['fornecedor'] ?? ''));
-    $pl = trim((string) ($_POST['planta'] ?? ''));
-    $stmt = mysqli_prepare($conn, "DELETE FROM janela_regra WHERE UPPER(TRIM(fornecedor)) = UPPER(?) AND TRIM(planta) = ?");
-    mysqli_stmt_bind_param($stmt, 'ss', $f, $pl);
-    mysqli_stmt_execute($stmt);
-    header('Location: janelas_entrega.php?regra=excluida');
-    exit;
-}
-
 // ---------- Lista ----------
 $hoje = new DateTimeImmutable('today');
 $fim = $hoje->modify('+12 months');
@@ -165,14 +130,6 @@ if ($tabelaOk) {
         $grupos[$l['fornecedor'] . '|' . $l['planta']][] = substr((string) $l['data'], 0, 10);
     }
 }
-$regras = [];
-if ($tabelaRegraOk) {
-    $res = mysqli_query($conn, "SELECT TRIM(fornecedor) AS fornecedor, TRIM(planta) AS planta, intervalo_semanas, data_inicio FROM janela_regra ORDER BY fornecedor, planta");
-    while ($res && ($l = mysqli_fetch_assoc($res))) { $regras[chaveJanelaEntrega($l['fornecedor'], $l['planta'])] = $l; }
-}
-$aprendidas = aprenderJanelasHistorico($conn, $hoje);
-$chavesPlanilha = [];
-foreach (array_keys($grupos) as $g) { [$fg, $pg] = explode('|', $g, 2); $chavesPlanilha[chaveJanelaEntrega($fg, $pg)] = true; }
 // Fornecedores da BOM, pra avisar nome que não bate
 $fornecedoresBom = [];
 $resF = mysqli_query($conn, "SELECT DISTINCT UPPER(TRIM(fornecedor)) AS f FROM bomnova WHERE fornecedor IS NOT NULL AND TRIM(fornecedor) <> ''");
@@ -215,129 +172,14 @@ $nomePlanta = ['2401' => 'GVT', '2402' => 'GRU', '2403' => 'Americana', '2404' =
     </header>
 
     <main class="container-fluid dashboard-container py-4">
-        <?php if (!$tabelaRegraOk): ?>
-            <div class="alert alert-warning">A tabela <code>janela_regra</code> ainda não foi criada no banco. Rode o SQL de criação e recarregue a página.</div>
-        <?php endif; ?>
+        <?php if (!$tabelaOk): ?>
+            <div class="alert alert-warning">A tabela <code>janela_entrega</code> ainda não foi criada no banco. Rode o SQL de criação e recarregue a página.</div>
+        <?php else: ?>
 
         <?php foreach ($mensagens as $m): ?><div class="alert alert-success py-2"><?php echo hj($m); ?></div><?php endforeach; ?>
         <?php if ($erro): ?><div class="alert alert-danger py-2">❌ <?php echo hj($erro); ?></div><?php endif; ?>
         <?php if (isset($_GET['excluido'])): ?><div class="alert alert-secondary py-2">Janelas de <?php echo hj($_GET['excluido']); ?> excluídas.</div><?php endif; ?>
-        <?php if (($_GET['regra'] ?? '') === 'ok'): ?><div class="alert alert-success py-2">✅ Regra salva — as janelas já valem no Planejamento.</div><?php endif; ?>
-        <?php if (($_GET['regra'] ?? '') === 'erro'): ?><div class="alert alert-danger py-2">❌ Preencha fornecedor, planta, intervalo (1 a 26 semanas) e a data da primeira janela.</div><?php endif; ?>
-        <?php if (($_GET['regra'] ?? '') === 'excluida'): ?><div class="alert alert-secondary py-2">Regra excluída.</div><?php endif; ?>
 
-        <?php if ($tabelaRegraOk): ?>
-        <section class="table-card mb-4">
-            <div class="table-toolbar">
-                <div>
-                    <span class="eyebrow text-primary">1 · Regras (prioridade)</span>
-                    <h2>Janela por regra — cadastre uma vez, as datas se geram sozinhas</h2>
-                    <p>Ex.: COOPER · 2402 · a cada 2 semanas · a partir de 07/12/2026 → 07/12, 21/12, 04/01… para sempre.</p>
-                </div>
-            </div>
-            <form method="POST" class="row g-2 align-items-end px-3 pb-3">
-                <input type="hidden" name="acao" value="salvar_regra">
-                <div class="col-12 col-md-3">
-                    <label class="form-label small mb-1">Fornecedor (como na BOM)</label>
-                    <input type="text" name="fornecedor" list="lista-fornecedores-bom" class="form-control form-control-sm" required>
-                </div>
-                <div class="col-6 col-md-2">
-                    <label class="form-label small mb-1">Planta</label>
-                    <select name="planta" class="form-select form-select-sm" required>
-                        <?php foreach ($nomePlanta as $cod => $nome): ?><option value="<?php echo hj($cod); ?>"><?php echo hj($cod . ' — ' . $nome); ?></option><?php endforeach; ?>
-                    </select>
-                </div>
-                <div class="col-6 col-md-2">
-                    <label class="form-label small mb-1">A cada (semanas)</label>
-                    <input type="number" name="intervalo" min="1" max="26" value="2" class="form-control form-control-sm" required>
-                </div>
-                <div class="col-6 col-md-2">
-                    <label class="form-label small mb-1">Primeira janela (chegada)</label>
-                    <input type="date" name="inicio" class="form-control form-control-sm" required>
-                </div>
-                <div class="col-6 col-md-2 d-grid">
-                    <button class="btn btn-primary btn-sm" type="submit">Salvar regra</button>
-                </div>
-            </form>
-            <datalist id="lista-fornecedores-bom"><?php foreach (array_keys($fornecedoresBom) as $fb): ?><option value="<?php echo hj($fb); ?>"><?php endforeach; ?></datalist>
-            <div class="table-responsive">
-                <table class="table tabela-janelas mb-0">
-                    <thead><tr><th class="text-start">Fornecedor</th><th>Planta</th><th>Intervalo</th><th class="text-start">Próximas janelas</th><th></th></tr></thead>
-                    <tbody>
-                    <?php if (empty($regras)): ?>
-                        <tr><td colspan="5" class="text-muted">Nenhuma regra cadastrada.</td></tr>
-                    <?php else: foreach ($regras as $r):
-                        $proxR = gerarJanelasRegra(substr((string) $r['data_inicio'], 0, 10), (int) $r['intervalo_semanas'], $hoje, $fim); ?>
-                        <tr>
-                            <td class="text-start"><strong><?php echo hj($r['fornecedor']); ?></strong><?php if (!isset($fornecedoresBom[mb_strtoupper($r['fornecedor'], 'UTF-8')])): ?> <span class="badge bg-warning-subtle text-dark border" title="Esse nome não aparece na coluna Fornecedor da BOM — a regra não vai ser usada até o nome bater">não está na BOM</span><?php endif; ?></td>
-                            <td><?php echo hj($r['planta'] . (isset($nomePlanta[$r['planta']]) ? ' — ' . $nomePlanta[$r['planta']] : '')); ?></td>
-                            <td>a cada <?php echo (int) $r['intervalo_semanas']; ?> semana<?php echo (int) $r['intervalo_semanas'] > 1 ? 's' : ''; ?></td>
-                            <td class="text-start"><?php foreach (array_slice($proxR, 0, 10) as $d): ?><span class="jan"><?php echo hj(date('d/m/y', strtotime($d))); ?></span><?php endforeach; ?></td>
-                            <td>
-                                <form method="POST" class="m-0" onsubmit="return confirm('Excluir a regra de <?php echo hj($r['fornecedor'] . ' ' . $r['planta']); ?>?');">
-                                    <input type="hidden" name="acao" value="excluir_regra">
-                                    <input type="hidden" name="fornecedor" value="<?php echo hj($r['fornecedor']); ?>">
-                                    <input type="hidden" name="planta" value="<?php echo hj($r['planta']); ?>">
-                                    <button class="btn btn-outline-danger btn-sm" type="submit" title="Excluir regra">✕</button>
-                                </form>
-                            </td>
-                        </tr>
-                    <?php endforeach; endif; ?>
-                    </tbody>
-                </table>
-            </div>
-        </section>
-        <?php endif; ?>
-
-        <section class="table-card mb-4">
-            <div class="table-toolbar">
-                <div>
-                    <span class="eyebrow text-primary">3 · Aprendidas do histórico (automático)</span>
-                    <h2><?php echo count($aprendidas); ?> fornecedor/planta com janela descoberta pelas entregas recebidas</h2>
-                    <p>Últimos 6 meses de Programação recebida/Atendida, por fornecedor (BOM) e planta. Só entra com 4+ semanas de entrega e intervalo regular (60%+). Regra ou planilha do mesmo fornecedor/planta têm prioridade.</p>
-                </div>
-            </div>
-            <div class="table-responsive">
-                <table class="table tabela-janelas mb-0">
-                    <thead><tr><th class="text-start">Fornecedor</th><th>Planta</th><th>Intervalo</th><th>Entregas</th><th>Regularidade</th><th class="text-start">Próximas janelas</th><th></th></tr></thead>
-                    <tbody>
-                    <?php if (empty($aprendidas)): ?>
-                        <tr><td colspan="7" class="text-muted">Nenhum padrão regular encontrado ainda (precisa de entregas recebidas na Programação).</td></tr>
-                    <?php else: foreach ($aprendidas as $chave => $a):
-                        [$fa, $pa] = explode('|', $chave, 2);
-                        $proxA = gerarJanelasRegra($a['ancora'], $a['passo'], $hoje, $fim);
-                        $sobreposta = isset($regras[$chave]) ? 'regra' : (isset($chavesPlanilha[$chave]) ? 'planilha' : ''); ?>
-                        <tr class="<?php echo $sobreposta ? 'text-muted' : ''; ?>">
-                            <td class="text-start"><strong><?php echo hj($fa); ?></strong><?php if ($sobreposta): ?> <span class="badge bg-light text-secondary border" title="Não está valendo: a <?php echo hj($sobreposta); ?> tem prioridade">usando <?php echo hj($sobreposta); ?></span><?php endif; ?></td>
-                            <td><?php echo hj($pa . (isset($nomePlanta[$pa]) ? ' — ' . $nomePlanta[$pa] : '')); ?></td>
-                            <td>a cada <?php echo (int) $a['passo']; ?> semanas</td>
-                            <td><?php echo (int) $a['entregas']; ?></td>
-                            <td><?php echo (int) $a['regular']; ?>%</td>
-                            <td class="text-start"><?php foreach (array_slice($proxA, 0, 8) as $d): ?><span class="jan proj"><?php echo hj(date('d/m/y', strtotime($d))); ?></span><?php endforeach; ?></td>
-                            <td>
-                                <?php if ($tabelaRegraOk && !isset($regras[$chave])): ?>
-                                <form method="POST" class="m-0">
-                                    <input type="hidden" name="acao" value="salvar_regra">
-                                    <input type="hidden" name="fornecedor" value="<?php echo hj($fa); ?>">
-                                    <input type="hidden" name="planta" value="<?php echo hj($pa); ?>">
-                                    <input type="hidden" name="intervalo" value="<?php echo (int) $a['passo']; ?>">
-                                    <input type="hidden" name="inicio" value="<?php echo hj($a['ancora']); ?>">
-                                    <button class="btn btn-outline-primary btn-sm" type="submit" title="Transforma em regra fixa (deixa de depender do histórico)">Fixar como regra</button>
-                                </form>
-                                <?php endif; ?>
-                            </td>
-                        </tr>
-                    <?php endforeach; endif; ?>
-                    </tbody>
-                </table>
-            </div>
-        </section>
-
-        <details class="mb-4">
-            <summary class="fw-bold mb-2" style="cursor:pointer">2 · Planilha de janelas (opcional)</summary>
-        <?php if (!$tabelaOk): ?>
-            <div class="alert alert-warning">A tabela <code>janela_entrega</code> ainda não foi criada no banco.</div>
-        <?php else: ?>
         <section class="filter-panel mb-4">
             <form method="POST" enctype="multipart/form-data" class="row g-2 align-items-end">
                 <input type="hidden" name="acao" value="importar">
@@ -363,7 +205,7 @@ $nomePlanta = ['2401' => 'GVT', '2402' => 'GRU', '2403' => 'Americana', '2404' =
         <section class="table-card">
             <div class="table-toolbar">
                 <div>
-                    <span class="eyebrow text-primary">Importadas da planilha</span>
+                    <span class="eyebrow text-primary">Cadastradas</span>
                     <h2><?php echo count($grupos); ?> fornecedor/planta com janela</h2>
                     <p>Próximas janelas a partir de hoje — <span class="jan">importada</span> <span class="jan proj">repetida automaticamente</span></p>
                 </div>
@@ -416,7 +258,6 @@ $nomePlanta = ['2401' => 'GVT', '2402' => 'GRU', '2403' => 'Americana', '2404' =
             </div>
         </section>
         <?php endif; ?>
-        </details>
     </main>
 </body>
 </html>

@@ -7,8 +7,6 @@ require_once 'auth.php';
 exigirLogin();
 // EDI x BOM pela planta (2401/2402) — ver condicaoPlantaEdiBomSql() em mrp_calculo.php
 $condPlantaEdi = condicaoPlantaEdiBomSql($conn);
-// Fim de projeto (tela Excesso): demanda do EDI depois do fim do projeto não conta
-$condFimProjeto = condicaoFimProjetoSql($conn);
 
 function h(mixed $valor): string
 {
@@ -189,130 +187,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POST['acao'] ?? '', ['si
     exit;
 }
 
-// ---------- Embarques (importação): soma CBM por fornecedor + data de chegada ----------
-// Capacidade ÚTIL aproximada (m³) — o volume interno nominal é ~33 / 67 / 76.
-const CONTAINERS_M3 = ["20'" => 28.0, "40'" => 58.0, "40'HC" => 68.0];
-function agruparEmbarquesPlanejamento(array $resultados): array
-{
-    $g = [];
-    foreach ($resultados as $r) {
-        if (empty($r['param_imp'])) { continue; }
-        $forn = trim((string) $r['fornecedores']) !== '' ? (string) $r['fornecedores'] : 'Sem fornecedor';
-        $ch = $forn . '|' . $r['data']->format('Y-m-d');
-        $g[$ch] ??= ['fornecedor' => $forn, 'data' => $r['data'], 'cbm' => 0.0, 'packs' => 0, 'kg' => 0.0, 'itens' => [], 'sem_medida' => []];
-        $pi = $r['param_imp'];
-        if ($r['cbm'] === null) {
-            $g[$ch]['sem_medida'][$r['codigo_componente']] = true;
-        } else {
-            $g[$ch]['cbm'] += $r['cbm'];
-            $g[$ch]['packs'] += (int) $r['packs'];
-        }
-        if (!empty($pi['g_weight']) && $r['packs']) {
-            $g[$ch]['kg'] += $r['packs'] * $pi['g_weight'];
-        } elseif (!empty($pi['peso'])) {
-            $g[$ch]['kg'] += $r['quantidade'] * $pi['peso'];
-        }
-        $g[$ch]['itens'][] = $r['codigo_componente'] . (!empty($r['planta_dividida']) ? ' ' . $r['planta'] : '') . ' (' . number_format((float) $r['quantidade'], 0, ',', '.') . ($r['cbm'] !== null ? ' · ' . number_format($r['cbm'], 2, ',', '.') . ' m³' : ' · sem medidas') . ')';
-    }
-    uasort($g, fn($a, $b) => [$a['fornecedor'], $a['data']] <=> [$b['fornecedor'], $b['data']]);
-    return $g;
-}
-
-// ---------- Foto diária das sugestões (tabela planejamento_foto) ----------
-// Guarda 1 foto por dia (a última, só quando a tela está SEM filtro) e compara as
-// sugestões de agora com a foto do último dia anterior. Pareia as parcelas de cada
-// componente pela ordem (1ª com 1ª...).
-function compararFotoPlanejamento(mysqli $conn, array $fotoAtual, DateTimeImmutable $hoje, array $codigosVisiveis, array $programacaoBruta, bool $salvar): array
-{
-    $saida = ['data_ref' => null, 'itens' => [], 'sem_tabela' => false];
-    if (!tabelaTemColunaMrp($conn, 'planejamento_foto', 'quantidade')) {
-        $saida['sem_tabela'] = true;
-        return $saida;
-    }
-    $hojeTxt = $hoje->format('Y-m-d');
-    try {
-        $stmt = mysqli_prepare($conn, "SELECT MAX(data) AS d FROM planejamento_foto WHERE data < ?");
-        mysqli_stmt_bind_param($stmt, 's', $hojeTxt);
-        mysqli_stmt_execute($stmt);
-        $dRef = mysqli_fetch_assoc(mysqli_stmt_get_result($stmt))['d'] ?? null;
-        mysqli_stmt_close($stmt);
-        $anterior = [];
-        if ($dRef) {
-            $saida['data_ref'] = new DateTimeImmutable($dRef);
-            $stmt = mysqli_prepare($conn, "SELECT TRIM(codigo_componente) AS c, COALESCE(TRIM(planta), '') AS p, data_entrega, quantidade FROM planejamento_foto WHERE data = ? ORDER BY codigo_componente, planta, seq");
-            mysqli_stmt_bind_param($stmt, 's', $dRef);
-            mysqli_stmt_execute($stmt);
-            $res = mysqli_stmt_get_result($stmt);
-            while ($l = mysqli_fetch_assoc($res)) {
-                $anterior[$l['c'] . '|' . $l['p']][] = [$l['data_entrega'], (float) $l['quantidade']];
-            }
-            mysqli_stmt_close($stmt);
-        }
-        $visiveis = array_flip($codigosVisiveis);
-        if ($dRef) {
-            $chaves = array_unique(array_merge(array_keys($fotoAtual), array_keys($anterior)));
-            sort($chaves);
-            foreach ($chaves as $ch) {
-                [$cod, $pl] = explode('|', $ch, 2);
-                // Com filtro, só compara quem está na tela; sem filtro, mostra também quem saiu
-                if (!isset($visiveis[$cod]) && !$salvar) { continue; }
-                $atual = $fotoAtual[$ch] ?? [];
-                $antes = $anterior[$ch] ?? [];
-                for ($i = 0; $i < max(count($atual), count($antes)); $i++) {
-                    $a = $atual[$i] ?? null;
-                    $b = $antes[$i] ?? null;
-                    $item = ['codigo' => $cod, 'planta' => $pl, 'antes' => $b, 'agora' => $a, 'tipo' => '', 'detalhe' => ''];
-                    if ($a && !$b) {
-                        $item['tipo'] = 'nova';
-                    } elseif ($b && !$a) {
-                        $item['tipo'] = 'saiu';
-                        // Saiu porque virou Programação? (entrada em aberto até 10 dias da data)
-                        foreach ($programacaoBruta[$cod] ?? [] as $datasPl) {
-                            foreach ($datasPl as $dtP => $qP) {
-                                if ($qP > 0 && abs((strtotime($dtP) - strtotime($b[0])) / 86400) <= 10) { $item['tipo'] = 'confirmada'; break 2; }
-                            }
-                        }
-                    } else {
-                        $dif = (int) round((strtotime($a[0]) - strtotime($b[0])) / 86400);
-                        $difQ = $a[1] - $b[1];
-                        if ($dif === 0 && abs($difQ) < 0.0001) { continue; }
-                        $partes = [];
-                        if ($dif < 0) { $partes[] = 'antecipou ' . (-$dif) . ' dia(s)'; }
-                        if ($dif > 0) { $partes[] = 'adiou ' . $dif . ' dia(s)'; }
-                        if ($difQ > 0.0001) { $partes[] = 'quantidade +' . number_format($difQ, 0, ',', '.'); }
-                        if ($difQ < -0.0001) { $partes[] = 'quantidade ' . number_format($difQ, 0, ',', '.'); }
-                        $item['tipo'] = $dif < 0 ? 'antecipou' : ($dif > 0 ? 'adiou' : 'quantidade');
-                        $item['detalhe'] = implode(' · ', $partes);
-                    }
-                    $saida['itens'][] = $item;
-                }
-            }
-        }
-        if ($salvar) {
-            mysqli_begin_transaction($conn);
-            $stmtDel = mysqli_prepare($conn, "DELETE FROM planejamento_foto WHERE data = ? OR data < ?");
-            $limite = $hoje->modify('-60 days')->format('Y-m-d');
-            mysqli_stmt_bind_param($stmtDel, 'ss', $hojeTxt, $limite);
-            mysqli_stmt_execute($stmtDel);
-            mysqli_stmt_close($stmtDel);
-            $stmtIns = mysqli_prepare($conn, "INSERT INTO planejamento_foto (data, codigo_componente, planta, seq, data_entrega, quantidade) VALUES (?, ?, ?, ?, ?, ?)");
-            foreach ($fotoAtual as $ch => $parcelasFoto) {
-                [$cod, $pl] = explode('|', $ch, 2);
-                foreach ($parcelasFoto as $seq => $pf) {
-                    mysqli_stmt_bind_param($stmtIns, 'sssisd', $hojeTxt, $cod, $pl, $seq, $pf[0], $pf[1]);
-                    mysqli_stmt_execute($stmtIns);
-                }
-            }
-            mysqli_stmt_close($stmtIns);
-            mysqli_commit($conn);
-        }
-    } catch (Throwable $e) {
-        try { mysqli_rollback($conn); } catch (Throwable $e2) { /* nada */ }
-        error_log('Foto do planejamento: ' . $e->getMessage());
-    }
-    return $saida;
-}
-
 $busca = trim($_GET['busca'] ?? '');
 $fornecedor = trim($_GET['fornecedor'] ?? '');
 $projeto = trim($_GET['projeto'] ?? '');
@@ -326,12 +200,7 @@ $fimJanela = $hoje->modify("+$meses months");
 $horizonteCalculo = $hoje->modify('+12 months'); // horizonte rolante (sempre 12 meses à frente de hoje) pra achar a real data de necessidade
 
 $erroPlanejamento = null;
-$embarques = [];
-$mudancas = ['data_ref' => null, 'itens' => [], 'sem_tabela' => false];
 $resultados = [];
-$paradosPlanej = [];     // nota "Parado" ativa: sem sugestão
-$encerradosPlanej = [];  // todos os projetos do componente já terminaram
-$fotoAtual = [];         // sugestões de hoje (pra "O que mudou")
 $fornecedores = [];
 $projetos = [];
 
@@ -497,16 +366,6 @@ try {
         }
         mysqli_stmt_close($stmtEst);
 
-        // Notas do componente (Detalhe): DEFEITO sai do estoque (a compra repõe)
-        $notasComp = carregarNotasComponentes($conn);
-        foreach ($codigos as $codNota) {
-            foreach ($notasComp[$codNota]['defeito_planta'] ?? [] as $plNota => $qNota) {
-                $estoqueBruto[$codNota][$plNota] = ($estoqueBruto[$codNota][$plNota] ?? 0.0) - $qNota;
-            }
-        }
-        $fimProjetoComp = carregarFimProjetoComponentes($conn);
-        $paramImp = carregarParametrosImportacaoMrp();
-
         $temPlantaProg = tabelaTemColunaMrp($conn, 'programacao', 'planta');
         $exprPlantaProg = $temPlantaProg ? "COALESCE(NULLIF(TRIM(planta), ''), '')" : "''";
         // Programação BLOQUEADA continua contando como entrada: o Planejamento considera
@@ -541,7 +400,7 @@ try {
                        * COALESCE(CAST(NULLIF(REPLACE(TRIM(b.consumo), ',', '.'), '') AS DECIMAL(18,6)), 0)
                    ) AS quantidade
             FROM bomnova b
-            JOIN edi e ON TRIM(b.material) = TRIM(e.material){$condPlantaEdi}{$condFimProjeto}
+            JOIN edi e ON TRIM(b.material) = TRIM(e.material){$condPlantaEdi}
             WHERE TRIM(b.codigo_componente) IN ($placeholders) AND (b.mrp IS NULL OR UPPER(TRIM(b.mrp)) <> 'N')
               AND (e.atendido = 0 OR e.atendido IS NULL)
             GROUP BY TRIM(b.codigo_componente), $exprPlantaDem, e.data_inicio
@@ -639,19 +498,6 @@ try {
 
         foreach ($componentes as $codigo => $comp) {
           $codigo = (string) $codigo;
-          $infoNota = $notasComp[$codigo] ?? null;
-          if (!empty($infoNota['parado'])) {
-              $paradosPlanej[$codigo] = ['descricao' => $comp['descricao'], 'texto' => textoNotasComponente($infoNota)];
-              continue;
-          }
-          $fimProj = $fimProjetoComp[$codigo] ?? null;
-          if ($fimProj !== null && $fimProj <= $hoje->format('Y-m-d')) {
-              $encerradosPlanej[$codigo] = ['descricao' => $comp['descricao'], 'fim' => $fimProj];
-              continue;
-          }
-          $horizonteComp = horizonteComFimProjeto($horizonteCalculo, $fimProj);
-          // Lote: unit pack da Importação = múltiplo, MOQ = mínimo (sem unit pack: MOQ = múltiplo)
-          $loteComp = loteCompraMrp((float) $comp['moq'], $paramImp[$codigo] ?? null);
           $multiPlanta = count($estoquePorLinha[$codigo]) >= 2;
           foreach ($estoquePorLinha[$codigo] as $chaveLinha => $estoqueLinha) {
             $chaveLinha = (string) $chaveLinha;
@@ -681,21 +527,17 @@ try {
                 $programacaoLinha,
                 $demandaLinha,
                 $hoje,
-                $horizonteComp,
-                (float) $loteComp['multiplo'],
+                $horizonteCalculo,
+                (float) $comp['moq'],
                 (int) $comp['frozen_zone_dias'],
                 (int) $comp['transit_time_dias'],
                 (int) $comp['estoque_min_dias'],
                 (int) $comp['estoque_max_dias'],
                 $setupComp,
                 $segurancaQtd,
-                $janelasComp,
-                (float) $loteComp['minimo']
+                $janelasComp
             );
             $parcelas = $resultadoCalculo['parcelas'];
-            foreach ($parcelas as $pFoto) {
-                $fotoAtual[$codigo . '|' . $chaveLinha][] = [$pFoto['data_necessidade']->format('Y-m-d'), (float) $pFoto['quantidade']];
-            }
 
             if (empty($parcelas)) {
                 continue;
@@ -758,14 +600,7 @@ try {
                     'quantidade' => $p['quantidade'],
                     'quantidade_base' => $p['quantidade_base'],
                     'setup' => $p['setup'],
-                    'moq' => (float) $loteComp['multiplo'],
-                    'lote_minimo' => (float) $loteComp['minimo'],
-                    'lote_origem' => $loteComp['origem'],
-                    'moq_cadastrado' => (float) $comp['moq'],
-                    'param_imp' => $paramImp[$codigo] ?? null,
-                    'nota' => textoNotasComponente($infoNota),
-                    'defeito' => (float) ($infoNota['defeito'] ?? 0),
-                    'fim_projeto' => $fimProj,
+                    'moq' => (float) $comp['moq'],
                     'ajustada_30_dias' => $p['ajustada_30_dias'] ?? false,
                     'atraso_nao_reposto' => (float) ($p['atraso_nao_reposto'] ?? 0.0),
                     'janela_ajustada' => !empty($p['janela_ajustada']),
@@ -788,7 +623,7 @@ try {
                 $partPl = $participacaoPlanta[$codigo] ?? null;
                 if ($partPl !== null && $partPl['total'] > 0) {
                     $qtdTotalSug = (float) $p['quantidade'];
-                    $loteSug = (float) $loteComp['multiplo'] > 0 ? (float) $loteComp['multiplo'] : 1.0;
+                    $loteSug = (float) $comp['moq'] > 0 ? (float) $comp['moq'] : 1.0;
                     $lotesTotal = (int) round($qtdTotalSug / $loteSug);
                     $restoSug = $qtdTotalSug - $lotesTotal * $loteSug; // sobra se não for múltiplo exato
                     $lotesPl = [];
@@ -850,17 +685,6 @@ try {
             if ($b['status'] === 'urgente' && $a['status'] !== 'urgente') return 1;
             return [$a['data_pedido'], $a['data'], $a['codigo_componente'], $a['planta']] <=> [$b['data_pedido'], $b['data'], $b['codigo_componente'], $b['planta']];
         });
-
-        // CBM de cada sugestão (Parâmetros de Importação): PACK = qtd ÷ unit pack; CBM = PACK × L×W×H/1.000.000
-        foreach ($resultados as &$rCbm) {
-            $rCbm['cbm'] = cbmQuantidadeMrp($rCbm['param_imp'], (float) $rCbm['quantidade']);
-            $rCbm['packs'] = !empty($rCbm['param_imp']['unit_pack']) ? ceil(round($rCbm['quantidade'] / $rCbm['param_imp']['unit_pack'], 6)) : null;
-        }
-        unset($rCbm);
-        $embarques = agruparEmbarquesPlanejamento($resultados);
-
-        // "O que mudou desde o último dia": compara as sugestões de hoje com a última foto
-        $mudancas = compararFotoPlanejamento($conn, $fotoAtual, $hoje, array_map('strval', array_keys($componentes)), $programacaoBruta, $busca === '' && $fornecedor === '' && $projeto === '');
     }
 
     // Exportação CSV: usa os mesmos resultados já calculados e filtrados
@@ -1009,7 +833,6 @@ switch ($_GET['sim'] ?? '') {
                 <a class="btn btn-outline-light btn-sm" href="planejamento_compras.php">Planejamento de compras</a>
                 <a class="btn btn-outline-light btn-sm" href="pedido_compra.php">📄 Pedido de Compra</a>
                 <a class="btn btn-outline-light btn-sm" href="janelas_entrega.php">🗓 Janelas de entrega</a>
-                <a class="btn btn-outline-light btn-sm" href="excesso.php">📦 Excesso</a>
             </nav>
         </div>
     </header>
@@ -1066,97 +889,6 @@ switch ($_GET['sim'] ?? '') {
 
         <?php if ($avisoSim !== null): ?>
             <div class="alert alert-<?php echo h($avisoSim[0]); ?> py-2" role="alert"><?php echo $avisoSim[1]; ?></div>
-        <?php endif; ?>
-
-        <?php
-            // ---- O que mudou desde o último dia ----
-            $rotMud = ['nova' => ['🆕 Nova compra', 'success'], 'saiu' => ['✖ Saiu da sugestão', 'danger'], 'confirmada' => ['✅ Virou Programação', 'secondary'],
-                       'antecipou' => ['⏪ Antecipou', 'warning'], 'adiou' => ['⏩ Adiou', 'info'], 'quantidade' => ['± Quantidade', 'primary']];
-            $limiteMud = $fimJanela->format('Y-m-d');
-            $itensMud = array_values(array_filter($mudancas['itens'], function ($m) use ($limiteMud) {
-                $d = $m['agora'][0] ?? $m['antes'][0] ?? '';
-                return $d !== '' && $d <= $limiteMud;
-            }));
-            $contaMud = [];
-            foreach ($itensMud as $m) { $contaMud[$m['tipo']] = ($contaMud[$m['tipo']] ?? 0) + 1; }
-        ?>
-        <?php if ($mudancas['sem_tabela']): ?>
-            <div class="alert alert-warning py-2">"O que mudou" ainda não está ativo: falta criar a tabela <code>planejamento_foto</code> no banco.</div>
-        <?php elseif ($mudancas['data_ref'] === null): ?>
-            <div class="alert alert-light border py-2 small">🕑 <strong>O que mudou:</strong> a primeira foto das sugestões foi guardada hoje — a partir do próximo dia esta tela mostra o que mudou.</div>
-        <?php else: ?>
-        <details class="table-card mb-4 p-3" <?php echo !empty($itensMud) ? 'open' : ''; ?>>
-            <summary class="fw-bold" style="cursor:pointer">
-                O que mudou desde <?php echo h($mudancas['data_ref']->format('d/m/Y')); ?>
-                <?php if (empty($itensMud)): ?><span class="text-muted fw-normal">— nada mudou nos próximos <?php echo $meses; ?> meses</span><?php endif; ?>
-                <?php foreach ($contaMud as $tipoM => $nM): ?><span class="badge bg-<?php echo h($rotMud[$tipoM][1]); ?>-subtle text-dark border ms-1"><?php echo h($rotMud[$tipoM][0]); ?>: <?php echo (int) $nM; ?></span><?php endforeach; ?>
-            </summary>
-            <?php if (!empty($itensMud)): ?>
-            <div class="table-responsive mt-2">
-                <table class="table table-sm align-middle mb-0">
-                    <thead><tr><th>Mudança</th><th>Código</th><th class="text-center">Planta</th><th class="text-center">Antes (entrega · qtd)</th><th class="text-center">Agora (entrega · qtd)</th><th>Detalhe</th></tr></thead>
-                    <tbody>
-                    <?php foreach ($itensMud as $m):
-                        $motivoSaiu = '';
-                        if ($m['tipo'] === 'saiu') {
-                            if (isset($paradosPlanej[$m['codigo']])) { $motivoSaiu = 'componente marcado como Parado'; }
-                            elseif (isset($encerradosPlanej[$m['codigo']])) { $motivoSaiu = 'projeto encerrado'; }
-                            else { $motivoSaiu = 'estoque/programação/EDI já cobrem'; }
-                        } ?>
-                        <tr>
-                            <td><span class="badge bg-<?php echo h($rotMud[$m['tipo']][1]); ?>-subtle text-dark border"><?php echo h($rotMud[$m['tipo']][0]); ?></span></td>
-                            <td><a href="detalhe_componente.php?codigo=<?php echo urlencode($m['codigo']); ?>"><strong><?php echo h($m['codigo']); ?></strong></a></td>
-                            <td class="text-center"><?php echo h($m['planta'] ?: '—'); ?></td>
-                            <td class="text-center"><?php echo $m['antes'] ? h(date('d/m/Y', strtotime($m['antes'][0])) . ' · ' . numeroBr($m['antes'][1], 0)) : '—'; ?></td>
-                            <td class="text-center"><?php echo $m['agora'] ? h(date('d/m/Y', strtotime($m['agora'][0])) . ' · ' . numeroBr($m['agora'][1], 0)) : '—'; ?></td>
-                            <td class="small text-muted"><?php echo h($m['detalhe'] ?: $motivoSaiu); ?></td>
-                        </tr>
-                    <?php endforeach; ?>
-                    </tbody>
-                </table>
-            </div>
-            <?php endif; ?>
-        </details>
-        <?php endif; ?>
-
-        <?php if (!empty($paradosPlanej) || !empty($encerradosPlanej)): ?>
-            <div class="alert alert-secondary py-2 small">
-                <?php if (!empty($paradosPlanej)): ?>
-                    <div>⏸ <strong><?php echo count($paradosPlanej); ?> componente(s) Parado(s)</strong> — sem sugestão de compra (nota no Detalhe):
-                    <?php foreach ($paradosPlanej as $cP => $iP): ?><a class="me-2" href="detalhe_componente.php?codigo=<?php echo urlencode((string) $cP); ?>" title="<?php echo h($iP['texto']); ?>"><?php echo h((string) $cP); ?></a><?php endforeach; ?></div>
-                <?php endif; ?>
-                <?php if (!empty($encerradosPlanej)): ?>
-                    <div>🏁 <strong><?php echo count($encerradosPlanej); ?> componente(s) de projeto(s) encerrado(s)</strong> — sem compra:
-                    <?php foreach ($encerradosPlanej as $cP => $iP): ?><a class="me-2" href="detalhe_componente.php?codigo=<?php echo urlencode((string) $cP); ?>" title="Fim do projeto: <?php echo h(date('d/m/Y', strtotime($iP['fim']))); ?>"><?php echo h((string) $cP); ?></a><?php endforeach; ?></div>
-                <?php endif; ?>
-            </div>
-        <?php endif; ?>
-
-        <?php if (!empty($embarques)): ?>
-        <details class="table-card mb-4 p-3">
-            <summary class="fw-bold" style="cursor:pointer">🚢 Embarques de importação — <?php echo count($embarques); ?> chegada(s) por fornecedor, com cubagem (CBM)</summary>
-            <p class="small text-muted mt-2 mb-2">Itens com Parâmetros de Importação, agrupados por fornecedor e data de chegada. CBM = (qtd ÷ unit pack) × L×W×H ÷ 1.000.000. Ocupação sobre a capacidade útil aproximada: 20' = 28 m³ · 40' = 58 m³ · 40'HC = 68 m³. Chegadas próximas do mesmo fornecedor com ocupação baixa podem ser juntadas num embarque.</p>
-            <div class="table-responsive">
-                <table class="table table-sm align-middle mb-0">
-                    <thead><tr><th>Fornecedor</th><th class="text-center">Chegada</th><th class="text-end">CBM</th><th class="text-end">Packs</th><th class="text-end">Peso (kg)</th><?php foreach (CONTAINERS_M3 as $nomeC => $capC): ?><th class="text-center"><?php echo h($nomeC); ?></th><?php endforeach; ?><th>Itens</th></tr></thead>
-                    <tbody>
-                    <?php $fornAnt = null; foreach ($embarques as $e): ?>
-                        <tr<?php echo $fornAnt !== null && $fornAnt !== $e['fornecedor'] ? ' style="border-top:2px solid #cfd8e3"' : ''; ?>>
-                            <td><?php echo $fornAnt !== $e['fornecedor'] ? '<strong>' . h($e['fornecedor']) . '</strong>' : ''; $fornAnt = $e['fornecedor']; ?></td>
-                            <td class="text-center"><?php echo h($e['data']->format('d/m/Y')); ?></td>
-                            <td class="text-end"><strong><?php echo numeroBr($e['cbm'], 2); ?></strong></td>
-                            <td class="text-end"><?php echo numeroBr($e['packs'], 0); ?></td>
-                            <td class="text-end"><?php echo $e['kg'] > 0 ? numeroBr($e['kg'], 0) : '—'; ?></td>
-                            <?php foreach (CONTAINERS_M3 as $nomeC => $capC): $pctC = $e['cbm'] / $capC * 100; ?>
-                                <td class="text-center <?php echo $pctC > 100 ? 'text-danger fw-bold' : ''; ?>" title="<?php echo h(numeroBr($e['cbm'], 2) . ' de ' . numeroBr($capC, 0) . ' m³'); ?>"><?php echo numeroBr($pctC, 0); ?>%<?php if ($pctC > 100): ?> <small>(<?php echo (int) ceil($e['cbm'] / $capC); ?>×)</small><?php endif; ?></td>
-                            <?php endforeach; ?>
-                            <td class="small"><?php echo h(implode(' · ', $e['itens'])); ?><?php if (!empty($e['sem_medida'])): ?> <span class="badge bg-warning-subtle text-dark border" title="Sem medidas ou unit pack nos Parâmetros de Importação — CBM incompleto">⚠ sem medidas: <?php echo h(implode(', ', array_keys($e['sem_medida']))); ?></span><?php endif; ?></td>
-                        </tr>
-                    <?php endforeach; ?>
-                    </tbody>
-                </table>
-            </div>
-        </details>
         <?php endif; ?>
 
         <form method="POST" id="form-simulacao" action="planejamento_compras.php">
@@ -1240,12 +972,6 @@ switch ($_GET['sim'] ?? '') {
                                         <?php if (!empty($r['antigos'])): ?>
                                             <span class="badge bg-warning-subtle text-dark border d-table mt-1" title="Substitui <?php echo h(implode(', ', $r['antigos'])); ?>: o estoque e as entradas do código antigo já estão somados aqui e são consumidos primeiro">consome <?php echo h(implode(', ', $r['antigos'])); ?></span>
                                         <?php endif; ?>
-                                        <?php if ($r['nota'] !== ''): ?>
-                                            <span class="badge bg-light text-dark border d-table mt-1" title="<?php echo h($r['nota']); ?>">📝 <?php echo $r['defeito'] > 0 ? 'defeito −' . numeroBr($r['defeito'], 0) : 'nota'; ?></span>
-                                        <?php endif; ?>
-                                        <?php if (!empty($r['fim_projeto'])): ?>
-                                            <span class="badge bg-light text-dark border d-table mt-1" title="Todos os projetos deste componente terminam em <?php echo h(date('d/m/Y', strtotime($r['fim_projeto']))); ?>: não compra para depois disso">🏁 fim <?php echo h(date('d/m/y', strtotime($r['fim_projeto']))); ?></span>
-                                        <?php endif; ?>
                                     </td>
                                     <td title="<?php echo h($r['descricao']); ?>"><?php echo h($r['descricao']); ?></td>
                                     <td title="<?php echo h($r['fornecedores'] ?: 'Não informado'); ?>"><?php echo h($r['fornecedores'] ?: 'Não informado'); ?></td>
@@ -1253,12 +979,11 @@ switch ($_GET['sim'] ?? '') {
                                     <td title="<?php echo h($r['compradores'] ?: '—'); ?>"><?php echo h($r['compradores'] ?: '—'); ?></td>
                                     <td class="text-center"<?php if ($r['por_planta']): ?> title="Estoque da planta <?php echo h($r['planta']); ?>"<?php endif; ?>><?php echo numeroBr($r['estoque_atual'], 0); ?></td>
                                     <td class="text-center"><?php echo h(textoDiasCobertura($r['dias_estoque'])); ?></td>
-                                    <td class="text-center" title="Necessidade: <?php echo numeroBr($r['quantidade_base'], 0); ?><?php if ($r['setup'] > 0): ?> + <?php echo numeroBr($r['setup'], 0); ?>% de setup<?php endif; ?><?php if ($r['ajustada_30_dias']): ?> (aumentada pra cobrir 30 dias: adiar causaria falta)<?php endif; ?><?php if ($r['atraso_nao_reposto'] > 0): ?> • ATENÇÃO: <?php echo numeroBr($r['atraso_nao_reposto'], 0); ?> de demanda em atraso NÃO foi incluída (fica negativa na Evolução)<?php endif; ?><?php if ($r['lote_origem'] === 'unit_pack'): ?> → múltiplo do unit pack (<?php echo numeroBr($r['moq'], 0); ?>, Parâmetros de Importação), mínimo <?php echo numeroBr($r['lote_minimo'], 0); ?><?php if ($r['moq_cadastrado'] > 0): ?> (MOQ <?php echo numeroBr($r['moq_cadastrado'], 0); ?>)<?php endif; ?><?php elseif ($r['moq'] > 0): ?> → arredondado pro múltiplo do MOQ (<?php echo numeroBr($r['moq'], 0); ?>)<?php endif; ?><?php if (!empty($r['planta_dividida'])): ?> • parte da planta <?php echo h($r['planta']); ?> no total de <?php echo numeroBr($r['quantidade_total'], 0); ?><?php endif; ?>">
+                                    <td class="text-center" title="Necessidade: <?php echo numeroBr($r['quantidade_base'], 0); ?><?php if ($r['setup'] > 0): ?> + <?php echo numeroBr($r['setup'], 0); ?>% de setup<?php endif; ?><?php if ($r['ajustada_30_dias']): ?> (aumentada pra cobrir 30 dias: adiar causaria falta)<?php endif; ?><?php if ($r['atraso_nao_reposto'] > 0): ?> • ATENÇÃO: <?php echo numeroBr($r['atraso_nao_reposto'], 0); ?> de demanda em atraso NÃO foi incluída (fica negativa na Evolução)<?php endif; ?><?php if ($r['moq'] > 0): ?> → arredondado pro múltiplo do MOQ (<?php echo numeroBr($r['moq'], 0); ?>)<?php endif; ?><?php if (!empty($r['planta_dividida'])): ?> • parte da planta <?php echo h($r['planta']); ?> no total de <?php echo numeroBr($r['quantidade_total'], 0); ?><?php endif; ?>">
                                         <span class="qtd-sugerida-wrap">
                                             <span class="qtd-sugerida-num"><?php echo numeroBr($r['quantidade'], 0); ?></span>
                                             <?php if ($r['setup'] > 0): ?><span class="badge bg-light text-secondary border qtd-sugerida-badge">+<?php echo numeroBr($r['setup'], 0); ?>%</span><?php endif; ?>
                                             <?php if ($r['atraso_nao_reposto'] > 0): ?><small class="d-block text-danger" style="font-size:.68rem">atraso −<?php echo numeroBr($r['atraso_nao_reposto'], 0); ?> fora</small><?php endif; ?>
-                                            <?php if ($r['cbm'] !== null): ?><small class="d-block text-muted" style="font-size:.68rem" title="<?php echo h(numeroBr($r['packs'], 0) . ' pack(s) × ' . numeroBr($r['param_imp']['cbm_pack'], 4) . ' m³'); ?>"><?php echo numeroBr($r['cbm'], 2); ?> m³</small><?php endif; ?>
                                         </span>
                                     </td>
                                     <td class="text-center"><?php echo h(textoDiasCobertura($r['dias_forecast'])); ?></td>

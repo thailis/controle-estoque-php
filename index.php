@@ -7,8 +7,6 @@ require_once 'auth.php';
 exigirLogin();
 // EDI x BOM pela planta (2401/2402) — ver condicaoPlantaEdiBomSql() em mrp_calculo.php
 $condPlantaEdi = condicaoPlantaEdiBomSql($conn);
-// Fim de projeto (tela Excesso): demanda do EDI depois do fim do projeto não conta
-$condFimProjeto = condicaoFimProjetoSql($conn);
 
 function h(mixed $valor): string
 {
@@ -293,7 +291,7 @@ try {
                     ) AS demanda_total
                 FROM bomnova b
                 LEFT JOIN edi e
-                    ON TRIM(b.material) = TRIM(e.material){$condPlantaEdi}{$condFimProjeto}
+                    ON TRIM(b.material) = TRIM(e.material){$condPlantaEdi}
                     AND " . implode(' AND ', $condicoesEdi) . "
                 WHERE " . implode(' AND ', $condicoesBom) . "
                 GROUP BY TRIM(b.codigo_componente)
@@ -312,16 +310,8 @@ try {
     mysqli_stmt_execute($stmt);
     $resultado = mysqli_stmt_get_result($stmt);
 
-    // Notas do componente (Detalhe): DEFEITO sai do estoque; PARADO não sugere compra
-    $notasIdx = carregarNotasComponentes($conn);
-    $fimProjetoIdx = carregarFimProjetoComponentes($conn);
-    $paramImpIdx = carregarParametrosImportacaoMrp();
     while ($linha = mysqli_fetch_assoc($resultado)) {
-        $infoNotaIdx = $notasIdx[(string) $linha['codigo_componente']] ?? null;
-        $linha['estoque_atual'] = (float) $linha['estoque_atual'] - (float) ($infoNotaIdx['defeito'] ?? 0);
-        $linha['nota'] = textoNotasComponente($infoNotaIdx);
-        $linha['defeito'] = (float) ($infoNotaIdx['defeito'] ?? 0);
-        $linha['parado'] = !empty($infoNotaIdx['parado']);
+        $linha['estoque_atual'] = (float) $linha['estoque_atual'];
         $linha['demanda_total'] = (float) $linha['demanda_total'];
         $linha['saldo_final'] = $linha['estoque_atual'] - $linha['demanda_total'];
         $linha['necessidade_compra'] = max(0, -$linha['saldo_final']);
@@ -461,7 +451,7 @@ try {
                            * COALESCE(CAST(NULLIF(REPLACE(TRIM(b.consumo), ',', '.'), '') AS DECIMAL(18,6)), 0)
                        ) AS quantidade
                 FROM bomnova b
-                JOIN edi e ON TRIM(b.material) = TRIM(e.material){$condPlantaEdi}{$condFimProjeto}
+                JOIN edi e ON TRIM(b.material) = TRIM(e.material){$condPlantaEdi}
                 WHERE TRIM(b.codigo_componente) IN ($placeholdersP) AND (b.mrp IS NULL OR UPPER(TRIM(b.mrp)) <> 'N')
                   AND (e.atendido = 0 OR e.atendido IS NULL)
                 GROUP BY TRIM(b.codigo_componente), e.data_inicio, $exprPlantaDemIdx
@@ -519,12 +509,6 @@ try {
                 $progComp = $programacaoPorComponenteMrp[$codigo] ?? [];
                 $demComp = $demandaPorComponenteMrp[$codigo] ?? [];
                 $setupComp = $p['setup'] !== null ? (float) $p['setup'] : 0.0;
-                // Lote (unit pack da Importação = múltiplo, MOQ = mínimo) e fim de projeto
-                $loteIdx = loteCompraMrp((float) $p['moq'], $paramImpIdx[$codigo] ?? null);
-                $fimIdx = $fimProjetoIdx[$codigo] ?? null;
-                $encerradoIdx = $fimIdx !== null && $fimIdx <= $hojeMrp->format('Y-m-d');
-                $horizonteIdx = $encerradoIdx ? $horizonteMrp : horizonteComFimProjeto($horizonteMrp, $fimIdx);
-                $horizonte90Idx = $encerradoIdx ? $hojeMrp->modify('+90 days') : horizonteComFimProjeto($hojeMrp->modify('+90 days'), $fimIdx);
 
                 // Estoque de segurança calculado automaticamente (sem dias cadastrados
                 // manualmente) — ver calcularEstoqueSegurancaQtd().
@@ -560,16 +544,15 @@ try {
                     $progComp,
                     $demComp,
                     $hojeMrp,
-                    $horizonte90Idx,
-                    (float) $loteIdx['multiplo'],
+                    $hojeMrp->modify('+90 days'),
+                    (float) $p['moq'],
                     (int) $p['frozen_zone_dias'],
                     (int) $p['transit_time_dias'],
                     (int) $p['estoque_min_dias'],
                     (int) $p['estoque_max_dias'],
                     $setupComp,
                     $segurancaQtd,
-                    $janelasComp,
-                    (float) $loteIdx['minimo']
+                    $janelasComp
                 );
                 $primeiraParcela90 = $resultadoMrp90['parcelas'][0] ?? null;
                 $statusMrp90 = $primeiraParcela90 !== null
@@ -617,26 +600,20 @@ try {
                     $progComp,
                     $demComp,
                     $hojeMrp,
-                    $horizonteIdx,
-                    (float) $loteIdx['multiplo'],
+                    $horizonteMrp,
+                    (float) $p['moq'],
                     (int) $p['frozen_zone_dias'],
                     (int) $p['transit_time_dias'],
                     (int) $p['estoque_min_dias'],
                     (int) $p['estoque_max_dias'],
                     $setupComp,
                     $segurancaQtd,
-                    $janelasComp,
-                    (float) $loteIdx['minimo']
+                    $janelasComp
                 );
                 $primeiraParcelaLarga = $resultadoMrpLargo['parcelas'][0] ?? null;
                 $resultadoMrp = $primeiraParcelaLarga !== null
                     ? ['status' => $primeiraParcelaLarga['status'], 'data' => $primeiraParcelaLarga['data'], 'quantidade' => $primeiraParcelaLarga['quantidade']]
                     : ['status' => 'ok', 'data' => null, 'quantidade' => 0.0];
-                // Parado (nota) ou projeto encerrado: não sugere compra (o status continua avisando o risco)
-                if (!empty($linhaRef['parado']) || $encerradoIdx) {
-                    $resultadoMrp = ['status' => 'ok', 'data' => null, 'quantidade' => 0.0];
-                    $linhaRef['fim_projeto'] = $fimIdx;
-                }
                 $linhaRef['mrp_status'] = $resultadoMrp['status'];
                 $linhaRef['mrp_data_sugerida'] = $resultadoMrp['data'];
                 $linhaRef['mrp_quantidade_sugerida'] = $resultadoMrp['quantidade'];
@@ -824,7 +801,6 @@ function cabecalhoOrdenavel(string $rotulo, string $coluna, string $ordenacaoAtu
                 <a class="btn btn-outline-light btn-sm" href="evolucao_geral.php">Evolução geral</a>
                 <a class="btn btn-outline-light btn-sm" href="planejamento_compras.php">Planejamento de compras</a>
                 <a class="btn btn-outline-light btn-sm" href="pedido_compra.php">📄 Pedido de Compra</a>
-                <a class="btn btn-outline-light btn-sm" href="excesso.php">📦 Excesso</a>
                 <a class="btn btn-outline-light btn-sm" href="https://controle-estoque-php.onrender.com/importacao/follow.php" target="_blank">🚢 Importação</a>
             </nav>
         </div>
@@ -997,8 +973,6 @@ function cabecalhoOrdenavel(string $rotulo, string $coluna, string $ordenacaoAtu
                                     <td>
                                         <strong class="component-code"><?php echo h($linha['codigo_componente']); ?></strong>
                                         <?php if (!empty($linha['antigos'])): ?><span class="badge bg-warning-subtle text-dark border ms-1" title="Substitui <?php echo h(implode(', ', $linha['antigos'])); ?>: o estoque e as entradas do código antigo já estão somados aqui">↺ <?php echo h(implode(', ', $linha['antigos'])); ?></span><?php endif; ?>
-                                        <?php if (($linha['nota'] ?? '') !== ''): ?><span class="badge bg-light text-dark border ms-1" title="<?php echo h($linha['nota']); ?>"><?php echo !empty($linha['parado']) ? '⏸ parado' : ($linha['defeito'] > 0 ? '📝 defeito −' . numeroBr($linha['defeito'], 0) : '📝 nota'); ?></span><?php endif; ?>
-                                        <?php if (!empty($linha['fim_projeto'])): ?><span class="badge bg-light text-dark border ms-1" title="Projeto encerrado em <?php echo h(date('d/m/Y', strtotime($linha['fim_projeto']))); ?>: sem compra">🏁 encerrado</span><?php endif; ?>
                                     </td>
                                     <td class="col-descricao">
                                         <span class="description-cell"><?php echo h($linha['descricao']); ?></span>
