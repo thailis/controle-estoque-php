@@ -63,8 +63,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POST['acao'] ?? '', ['si
 
     // Itens marcados: "componente|planta|data(Y-m-d)|quantidade"
     $itensSim = [];
-    foreach ((array) ($_POST['sel'] ?? []) as $valorSel) {
+    // Planta digitada na linha (coluna "Planta destino"): vale a que o usuário colocar
+    $plantasDestino = (array) ($_POST['planta_dest'] ?? []);
+    foreach ((array) ($_POST['sel'] ?? []) as $chaveSel => $valorSel) {
         [$cSel, $pSel, $dSel, $qSel] = array_pad(explode('|', (string) $valorSel, 4), 4, '');
+        $pDigitada = trim((string) ($plantasDestino[$chaveSel] ?? ''));
+        if ($pDigitada !== '') { $pSel = $pDigitada; }
         $cSel = trim($cSel);
         $dataSel = DateTimeImmutable::createFromFormat('!Y-m-d', trim($dSel));
         $qtdSel = (float) $qSel;
@@ -290,7 +294,9 @@ try {
         // entra na planta de menor código. Componente de uma planta só (ou sem
         // planta na BOM) continua numa linha, com o estoque geral.
         // (Pra voltar ao estoque geral pra todos, troque $sugestaoPorPlanta para false.)
-        $sugestaoPorPlanta = true;
+        // Agora a compra é calculada pelo TOTAL (todas as plantas somadas) e a coluna
+        // Planta mostra quanto da demanda é de cada planta (ex.: 2401: 60% · 2402: 40%).
+        $sugestaoPorPlanta = false;
         $plantasPorComponente = [];
         $sqlPlantasBom = tabelaTemColunaMrp($conn, 'bomnova', 'planta')
             ? "SELECT DISTINCT TRIM(codigo_componente) AS codigo_componente, TRIM(planta) AS planta
@@ -433,6 +439,42 @@ try {
             }
         }
 
+        // Participação de cada planta na demanda (EDI × BOM) até o fim do horizonte de
+        // cálculo (12 meses, inclui a demanda em atraso). Demanda sem planta (ou de
+        // planta fora da BOM) conta na planta de menor código — mesma regra de antes.
+        $limiteParticipacao = $horizonteCalculo->format('Y-m-d');
+        $participacaoPlanta = [];
+        foreach (array_keys($componentes) as $codigoPart) {
+            $codigoPart = (string) $codigoPart;
+            $listaPl = $plantasPorComponente[$codigoPart] ?? [];
+            if (count($listaPl) < 2) { continue; }
+            $somaPl = array_fill_keys($listaPl, 0.0);
+            foreach (array_merge([$codigoPart], $antigosPorComponente[$codigoPart] ?? []) as $codOrigemPart) {
+                foreach ($demandaBruta[$codOrigemPart] ?? [] as $plBruta => $datasPart) {
+                    $plNorm = normalizarPlantaMrp((string) $plBruta);
+                    if (!in_array($plNorm, $listaPl, true)) { $plNorm = $listaPl[0]; }
+                    foreach ($datasPart as $dtPart => $qtdPart) {
+                        if ($dtPart <= $limiteParticipacao && $qtdPart > 0) { $somaPl[$plNorm] += $qtdPart; }
+                    }
+                }
+            }
+            $totalPl = array_sum($somaPl);
+            $pctPl = [];
+            foreach ($somaPl as $plKey => $qPl) {
+                $pctPl[$plKey] = $totalPl > 0 ? (int) round($qPl / $totalPl * 100) : 0;
+            }
+            // Planta principal (maior demanda) = planta usada ao Confirmar na Programação
+            $principalPl = $listaPl[0];
+            foreach ($somaPl as $plKey => $qPl) {
+                if ($qPl > $somaPl[$principalPl]) { $principalPl = $plKey; }
+            }
+            $participacaoPlanta[$codigoPart] = [
+                'texto' => implode(' · ', array_map(fn($k) => $k . ': ' . $pctPl[$k] . '%', $listaPl)),
+                'qtd' => $somaPl,
+                'principal' => $totalPl > 0 ? $principalPl : '',
+            ];
+        }
+
         foreach ($componentes as $codigo => $comp) {
           $codigo = (string) $codigo;
           $multiPlanta = count($estoquePorLinha[$codigo]) >= 2;
@@ -512,6 +554,10 @@ try {
                     // Planta da linha (componente em 2+ plantas = uma linha por planta)
                     'planta' => $plantaLinha,
                     'por_planta' => $multiPlanta,
+                    // Demanda por planta (compra calculada pelo total)
+                    'participacao' => $participacaoPlanta[$codigo]['texto'] ?? '',
+                    'participacao_qtd' => $participacaoPlanta[$codigo]['qtd'] ?? [],
+                    'planta_principal' => $participacaoPlanta[$codigo]['principal'] ?? '',
                     'estoque_atual' => (float) $comp['estoque_atual'],
                     'antigos' => $antigosPorComponente[$codigo] ?? [],
                     'status' => $p['status'],
@@ -561,7 +607,7 @@ try {
         // As demais colunas são só informativas e a importação ignora.
         // Só pode haver UMA coluna com "Quantidade" no nome (a importação pareia
         // a quantidade com a coluna "Data").
-        fputcsv($saida, ['Componente', 'Description', 'Supplier', 'Project name', 'Buyer', 'Current Stock', 'Stock days', 'Quantidade', 'Forecast days', 'Setup (%)', 'Order date', 'Data', 'PO', 'Processo', 'Planta', 'Status'], ';', '"', '');
+        fputcsv($saida, ['Componente', 'Description', 'Supplier', 'Project name', 'Buyer', 'Current Stock', 'Stock days', 'Quantidade', 'Forecast days', 'Setup (%)', 'Order date', 'Data', 'PO', 'Processo', 'Planta', 'Status', 'Demanda por planta'], ';', '"', '');
         foreach ($resultados as $r) {
             fputcsv($saida, [
                 $r['codigo_componente'],
@@ -580,8 +626,10 @@ try {
                 '',
                 '',
                 // Reimportação na Programação aceita uma planta só: com 2+ plantas fica em branco
+                // 2+ plantas: em branco (preencha a planta onde vai receber)
                 strpos($r['planta'], ',') === false ? $r['planta'] : '',
                 $r['status'] === 'urgente' ? 'Urgente' : 'Planejar',
+                $r['participacao'],
             ], ';', '"', '');
         }
         fclose($saida);
@@ -616,7 +664,7 @@ switch ($_GET['sim'] ?? '') {
     case 'confirmado':
         $txtConf = '✅ ' . (int) ($_GET['sim_n'] ?? 0) . ' linha(s) criada(s) na <a class="alert-link" href="programacao.php">Programação</a>.';
         if ((int) ($_GET['sim_dup'] ?? 0) > 0) { $txtConf .= ' ' . (int) $_GET['sim_dup'] . ' já existia(m) na Programação (mesmo componente e data) e não foi(ram) duplicada(s).'; }
-        if ((int) ($_GET['sim_sp'] ?? 0) > 0) { $txtConf .= ' ⚠️ ' . (int) $_GET['sim_sp'] . ' ficou(aram) de fora por não ter uma planta única — inclua pela Programação informando a planta.'; }
+        if ((int) ($_GET['sim_sp'] ?? 0) > 0) { $txtConf .= ' ⚠️ ' . (int) $_GET['sim_sp'] . ' ficou(aram) de fora sem planta — digite a planta na linha (embaixo da caixinha) e confirme de novo.'; }
         $avisoSim = [((int) ($_GET['sim_sp'] ?? 0) > 0 ? 'warning' : 'success'), $txtConf];
         break;
     case 'nada': $avisoSim = ['warning', 'Marque pelo menos uma linha (caixinha depois da Data de entrega).']; break;
@@ -665,7 +713,9 @@ switch ($_GET['sim'] ?? '') {
         }
         /* Seleção pra Simular / Confirmar */
         .col-sel { width: 44px; text-align: center; }
-        .col-sel input { width: 18px; height: 18px; cursor: pointer; }
+        .col-sel { width: 74px; }
+        .col-sel input[type=checkbox] { width: 18px; height: 18px; cursor: pointer; }
+        .col-sel .input-planta-dest { width: 64px; margin: 0 auto; font-size: .75rem; }
         tr.linha-marcada td { background: #f0faf3; }
         .badge-simulada { background: #2f9e44; color: #fff; font-weight: 700; font-size: .68rem; }
         .barra-sim { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -773,7 +823,7 @@ switch ($_GET['sim'] ?? '') {
                     <thead>
                         <tr>
                             <th title="Urgente: hoje (data da consulta). Planejar: data de entrega − Lead Time − Transit Time">Enviar pedido até</th>
-                            <th class="text-center" title="Componente em 2+ plantas: uma linha por planta, com estoque, programação e EDI só daquela planta">Planta</th>
+                            <th class="text-center" title="Compra calculada pelo total. Componente em 2+ plantas: % da demanda (próximos 12 meses) de cada planta">Planta</th>
                             <th>Código</th>
                             <th>Descrição</th>
                             <th>Fornecedor</th>
@@ -809,8 +859,20 @@ switch ($_GET['sim'] ?? '') {
                                         <strong class="<?php echo $r['status'] === 'urgente' ? 'text-danger' : ''; ?>"><?php echo h($r['data_pedido']->format('d/m/Y')); ?></strong>
                                         <?php if ($r['status'] === 'urgente'): ?><small class="d-block text-danger">enviar hoje</small><?php endif; ?>
                                     </td>
-                                    <td class="text-center" title="<?php echo $r['planta'] === '' ? 'Sem planta na BOM' : ($r['por_planta'] ? 'Sugestão desta planta: estoque, programação e EDI só da planta ' . h($r['planta']) . ' (o que está sem planta entra na de menor código)' : 'Planta(s) da BOM — cálculo com estoque geral'); ?>">
-                                        <?php if ($r['planta'] !== ''): ?><strong><?php echo h($r['planta']); ?></strong><?php else: ?><span class="text-muted">—</span><?php endif; ?>
+                                    <?php
+                                        $tituloPlanta = 'Sem planta na BOM';
+                                        if ($r['participacao'] !== '') {
+                                            $partesTit = [];
+                                            foreach ($r['participacao_qtd'] as $plT => $qT) { $partesTit[] = $plT . ': ' . numeroBr($qT, 0); }
+                                            $tituloPlanta = 'Compra calculada pelo TOTAL (todas as plantas). Demanda dos próximos 12 meses por planta — ' . implode(' · ', $partesTit)
+                                                . '. Ao Confirmar, vale a planta que você digitar na linha.';
+                                        } elseif ($r['planta'] !== '') {
+                                            $tituloPlanta = 'Planta da BOM';
+                                        }
+                                    ?>
+                                    <td class="text-center" title="<?php echo h($tituloPlanta); ?>">
+                                        <?php if ($r['participacao'] !== ''): ?><span class="small fw-bold text-nowrap"><?php echo h($r['participacao']); ?></span>
+                                        <?php elseif ($r['planta'] !== ''): ?><strong><?php echo h($r['planta']); ?></strong><?php else: ?><span class="text-muted">—</span><?php endif; ?>
                                     </td>
                                     <td>
                                         <strong class="component-code"><?php echo h($r['codigo_componente']); ?></strong>
@@ -836,13 +898,18 @@ switch ($_GET['sim'] ?? '') {
                                     </td>
                                     <?php
                                         // Planta usada ao Confirmar: só quando é UMA planta
+                                        // Planta destino: vem preenchida só quando a BOM tem UMA planta; com 2+ plantas
+                                        // fica em branco pra você digitar onde vai receber (ex.: 2403)
                                         $plantaSel = strpos((string) $r['planta'], ',') === false ? (string) $r['planta'] : '';
+                                        $idxSel = isset($idxSel) ? $idxSel + 1 : 0;
                                         $valorSel = $r['codigo_componente'] . '|' . $plantaSel . '|' . $r['data']->format('Y-m-d') . '|' . round((float) $r['quantidade'], 4);
                                         $jaSimulada = isset($simuladasUsuario[$r['codigo_componente'] . '|' . $r['data']->format('Y-m-d')]);
                                     ?>
                                     <td class="col-sel">
-                                        <input type="checkbox" name="sel[]" value="<?php echo h($valorSel); ?>" class="js-sel" aria-label="Selecionar <?php echo h($r['codigo_componente']); ?>"
-                                            title="<?php echo $plantaSel === '' ? 'Sem planta única: dá pra simular, mas para confirmar inclua pela Programação' : 'Marcar para Simular ou Confirmar'; ?>">
+                                        <input type="checkbox" name="sel[<?php echo (int) $idxSel; ?>]" value="<?php echo h($valorSel); ?>" class="js-sel" aria-label="Selecionar <?php echo h($r['codigo_componente']); ?>"
+                                            title="Marcar para Simular ou Confirmar">
+                                        <input type="text" name="planta_dest[<?php echo (int) $idxSel; ?>]" value="<?php echo h($plantaSel); ?>" class="form-control form-control-sm mt-1 px-1 text-center input-planta-dest"
+                                            placeholder="planta" maxlength="20" title="Planta onde o material vai ser recebido (usada ao Confirmar na Programação). Pode ser outra da BOM, ex.: 2403.">
                                         <?php if ($jaSimulada): ?><span class="badge badge-simulada d-block mt-1" title="Já está na sua simulação (verde na Evolução geral)">simulada</span><?php endif; ?>
                                     </td>
                                     <td class="text-center"><span class="status-badge status-<?php echo h($r['status']); ?>" <?php if ($r['estoque_seguranca_qtd'] > 0): ?>title="Estoque de segurança calculado: <?php echo numeroBr($r['estoque_seguranca_qtd'], 0); ?> unidades"<?php endif; ?>><?php echo $r['status'] === 'urgente' ? 'Urgente' : 'Planejar'; ?></span></td>
@@ -874,6 +941,14 @@ switch ($_GET['sim'] ?? '') {
                 if (todas) { todas.checked = n > 0 && n === caixas.length; todas.indeterminate = n > 0 && n < caixas.length; }
             };
             caixas.forEach((c) => c.addEventListener('change', atualizar));
+            // Enter na planta não envia o formulário; digitar a planta já marca a linha
+            form.querySelectorAll('.input-planta-dest').forEach((inp) => {
+                inp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') ev.preventDefault(); });
+                inp.addEventListener('input', () => {
+                    const cx = inp.parentElement.querySelector('input.js-sel');
+                    if (cx && inp.value.trim() !== '' && !cx.checked) { cx.checked = true; atualizar(); }
+                });
+            });
             if (todas) todas.addEventListener('change', () => { caixas.forEach((c) => { c.checked = todas.checked; }); atualizar(); });
             form.addEventListener('submit', function (e) {
                 const acao = e.submitter ? e.submitter.value : '';
@@ -883,6 +958,10 @@ switch ($_GET['sim'] ?? '') {
                     confirmar: 'Criar ' + n + ' linha(s) na Programação com a data de entrega, a quantidade e a planta do Planejamento?',
                     limpar_simulacao: 'Apagar toda a sua simulação?'
                 }[acao];
+                if (acao === 'confirmar') {
+                    const semPlanta = caixas.filter((c) => c.checked && !c.parentElement.querySelector('.input-planta-dest').value.trim()).length;
+                    if (semPlanta > 0) { alert(semPlanta + ' linha(s) marcada(s) sem planta. Digite a planta onde vai receber (embaixo da caixinha) antes de confirmar.'); e.preventDefault(); return; }
+                }
                 if (msg && !confirm(msg)) e.preventDefault();
             });
             atualizar();
