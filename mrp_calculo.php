@@ -337,12 +337,22 @@ function calcularParcelasCompraPlanejamento(
 
     $leadDias = $frozenDias + $transitDias;
 
-    // Pontos de revisão mensal, do hoje até o fim do horizonte.
+    // Ritmo da revisão: normalmente MENSAL. Se o Estoque Máximo for menor que 30 dias,
+    // a revisão passa a ser a cada "Estoque Máximo" dias (mínimo 7 = semanal) — senão
+    // cada compra teria que cobrir 1 mês inteiro até a próxima revisão poder chegar,
+    // e o Máximo cadastrado (ex.: 5 dias) era ignorado na prática.
+    $maxCurto = $maxDias > 0 && $maxDias < 30;
+    $passoRevisao = $maxCurto ? '+' . max(7, $maxDias) . ' days' : '+1 month';
+    // Regra dos 30 dias (cobertura mínima da parcela) desligada quando o Máximo é
+    // menor que 30 dias — senão a compra era inflada pra 30 dias, passando do Máximo.
+    $diasCoberturaMinimaParcela = $maxCurto ? 0 : MRP_DIAS_COBERTURA_MINIMA_PARCELA;
+
+    // Pontos de revisão (mensal, ou no ritmo do Estoque Máximo curto), do hoje até o fim do horizonte.
     $checkpoints = [];
     $cursorCheckpoint = $hoje;
     while ($cursorCheckpoint <= $horizonteFim) {
         $checkpoints[] = $cursorCheckpoint;
-        $cursorCheckpoint = $cursorCheckpoint->modify('+1 month');
+        $cursorCheckpoint = $cursorCheckpoint->modify($passoRevisao);
     }
 
     $parcelas = [];
@@ -361,7 +371,7 @@ function calcularParcelasCompraPlanejamento(
         // janela cortava o evento antes do ponto em que a DECISÃO de compra (data sugerida)
         // ainda cairia dentro do prazo desta revisão, deixando a necessidade escapar pra
         // revisão seguinte mesmo quando já era hora de agir.
-        $fimUrgencia = min($horizonteFim, $checkpoint->modify('+1 month')->modify("+{$leadDias} days")->modify('+' . MRP_DIAS_RECEBIMENTO_ANTES_DEMANDA . ' days'));
+        $fimUrgencia = min($horizonteFim, $checkpoint->modify($passoRevisao)->modify("+{$leadDias} days")->modify('+' . MRP_DIAS_RECEBIMENTO_ANTES_DEMANDA . ' days'));
         $iFimUrgencia = $indicePorData[$fimUrgencia->format('Y-m-d')] ?? ($n - 1);
 
         // Piso do Estoque Mínimo calculado DIA A DIA, olhando pra frente a partir de CADA
@@ -548,7 +558,7 @@ function calcularParcelasCompraPlanejamento(
         // é 30 dias antes da demanda, um Máximo curto (ex.: 45 dias) deixava de fora uma
         // demanda grande logo depois da janela — e a revisão seguinte já não conseguia
         // mais cobri-la a tempo (ex.: furo de 01/01 com a compra chegando só em 02/01).
-        $iProximaChegada = min($n - 1, ($indicePorData[$checkpoint->modify('+1 month')->format('Y-m-d')] ?? ($n - 1)) + $leadDias);
+        $iProximaChegada = min($n - 1, ($indicePorData[$checkpoint->modify($passoRevisao)->format('Y-m-d')] ?? ($n - 1)) + $leadDias);
         $coberturaMinima = 0.0;
         for ($k = $iDisponibilidade; $k <= $iProximaChegada; $k++) {
             if (-$saldoPorDia[$k] > $coberturaMinima) {
@@ -607,9 +617,9 @@ function calcularParcelasCompraPlanejamento(
         //    exigia que a compra SOZINHA cobrisse os 30 dias, ignorando o estoque que já
         //    existia — inflava a compra (ex.: 12008619 precisava de ~92 e pedia 4.000).
         $ajustada30Dias = false;
-        $demanda30Dias = $prefixoDemanda[min($n, $iDisponibilidade + MRP_DIAS_COBERTURA_MINIMA_PARCELA)]
+        $demanda30Dias = $prefixoDemanda[min($n, $iDisponibilidade + $diasCoberturaMinimaParcela)]
             - $prefixoDemanda[$iDisponibilidade];
-        if ($quantidadeFinal + 0.0001 < $demanda30Dias) {
+        if ($diasCoberturaMinimaParcela > 0 && $quantidadeFinal + 0.0001 < $demanda30Dias) {
             $faltaSeAdiar = false;
             for ($k = $iDisponibilidade; $k <= $iProximaChegada; $k++) {
                 if ($saldoPorDia[$k] < -0.0001) {
@@ -622,7 +632,7 @@ function calcularParcelasCompraPlanejamento(
             }
             // Quanto precisa chegar pra o saldo (estoque + programação + esta compra) não
             // ficar negativo nos 30 dias a partir da entrega.
-            $fimCoberturaMinima = min($n - 1, $iDisponibilidade + MRP_DIAS_COBERTURA_MINIMA_PARCELA - 1);
+            $fimCoberturaMinima = min($n - 1, $iDisponibilidade + $diasCoberturaMinimaParcela - 1);
             $necessidadeMinima = 0.0;
             for ($k = $iDisponibilidade; $k <= $fimCoberturaMinima; $k++) {
                 if (-$saldoPorDia[$k] > $necessidadeMinima) {
