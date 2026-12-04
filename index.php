@@ -231,7 +231,9 @@ try {
     $fornecedores = opcoesDistintas($conn, 'fornecedor');
     $projetos = opcoesDistintas($conn, 'projeto');
 
-    $condicoesBom = ["b.codigo_componente IS NOT NULL", "TRIM(b.codigo_componente) <> ''", "(b.mrp IS NULL OR UPPER(TRIM(b.mrp)) <> 'N')", "(b.planejamento IS NULL OR UPPER(TRIM(b.planejamento)) <> 'N')"];
+    // Planejamento = N: não sugere compra, mas o consumo continua — o componente entra se tiver
+    // pelo menos UMA linha com Planejamento ≠ N, e a demanda soma todas as linhas ativas.
+    $condicoesBom = ["b.codigo_componente IS NOT NULL", "TRIM(b.codigo_componente) <> ''", "(b.mrp IS NULL OR UPPER(TRIM(b.mrp)) <> 'N')", "TRIM(b.codigo_componente) IN (SELECT TRIM(bp.codigo_componente) FROM bomnova bp WHERE (bp.mrp IS NULL OR UPPER(TRIM(bp.mrp)) <> 'N') AND (bp.planejamento IS NULL OR UPPER(TRIM(bp.planejamento)) <> 'N'))"];
     $condicoesEdi = ["CAST(e.quantidade AS DECIMAL(18,4)) > 0", "(e.atendido = 0 OR e.atendido IS NULL)"];
     $parametros = [];
     $tipos = '';
@@ -445,7 +447,7 @@ try {
                        ) AS quantidade
                 FROM bomnova b
                 JOIN edi e ON TRIM(b.material) = TRIM(e.material){$condPlantaEdi}
-                WHERE TRIM(b.codigo_componente) IN ($placeholdersP) AND (b.mrp IS NULL OR UPPER(TRIM(b.mrp)) <> 'N') AND (b.planejamento IS NULL OR UPPER(TRIM(b.planejamento)) <> 'N')
+                WHERE TRIM(b.codigo_componente) IN ($placeholdersP) AND (b.mrp IS NULL OR UPPER(TRIM(b.mrp)) <> 'N')
                   AND (e.atendido = 0 OR e.atendido IS NULL)
                 GROUP BY TRIM(b.codigo_componente), e.data_inicio
             ");

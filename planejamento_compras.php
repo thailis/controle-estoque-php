@@ -211,7 +211,10 @@ try {
     $condicoes = [
         "b.codigo_componente IS NOT NULL", "TRIM(b.codigo_componente) <> ''",
         "(b.mrp IS NULL OR UPPER(TRIM(b.mrp)) <> 'N')",
-        "(b.planejamento IS NULL OR UPPER(TRIM(b.planejamento)) <> 'N')",
+        // Planejamento = N na linha da BOM: não sugere compra, mas o consumo continua.
+        // Entra o componente que tem pelo menos UMA linha com Planejamento ≠ N; a demanda
+        // soma TODAS as linhas ativas (MRP ≠ N), inclusive as com Planejamento = N.
+        "TRIM(b.codigo_componente) IN (SELECT TRIM(bp.codigo_componente) FROM bomnova bp WHERE (bp.mrp IS NULL OR UPPER(TRIM(bp.mrp)) <> 'N') AND (bp.planejamento IS NULL OR UPPER(TRIM(bp.planejamento)) <> 'N'))",
     ];
     $parametros = [];
     $tipos = '';
@@ -308,7 +311,7 @@ try {
             ? "SELECT DISTINCT TRIM(codigo_componente) AS codigo_componente, TRIM(planta) AS planta
                FROM bomnova
                WHERE TRIM(codigo_componente) IN ($placeholders) AND NULLIF(TRIM(planta), '') IS NOT NULL
-                 AND (mrp IS NULL OR UPPER(TRIM(mrp)) <> 'N') AND (planejamento IS NULL OR UPPER(TRIM(planejamento)) <> 'N')"
+                 AND (mrp IS NULL OR UPPER(TRIM(mrp)) <> 'N')"
             : null;
         if ($sqlPlantasBom !== null) {
             $stmtPl = mysqli_prepare($conn, $sqlPlantasBom);
@@ -398,7 +401,7 @@ try {
                    ) AS quantidade
             FROM bomnova b
             JOIN edi e ON TRIM(b.material) = TRIM(e.material){$condPlantaEdi}
-            WHERE TRIM(b.codigo_componente) IN ($placeholders) AND (b.mrp IS NULL OR UPPER(TRIM(b.mrp)) <> 'N') AND (b.planejamento IS NULL OR UPPER(TRIM(b.planejamento)) <> 'N')
+            WHERE TRIM(b.codigo_componente) IN ($placeholders) AND (b.mrp IS NULL OR UPPER(TRIM(b.mrp)) <> 'N')
               AND (e.atendido = 0 OR e.atendido IS NULL)
             GROUP BY TRIM(b.codigo_componente), $exprPlantaDem, e.data_inicio
         ");

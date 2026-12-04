@@ -89,7 +89,7 @@ $plantasComp = [];
 if ($codigo !== '' && tabelaTemColunaMrp($conn, 'bomnova', 'planta')) {
     $stmtPl = mysqli_prepare($conn, "SELECT DISTINCT TRIM(planta) AS planta FROM bomnova
         WHERE TRIM(codigo_componente) = ? AND NULLIF(TRIM(planta), '') IS NOT NULL
-          AND (mrp IS NULL OR UPPER(TRIM(mrp)) <> 'N') AND (planejamento IS NULL OR UPPER(TRIM(planejamento)) <> 'N')");
+          AND (mrp IS NULL OR UPPER(TRIM(mrp)) <> 'N')");
     mysqli_stmt_bind_param($stmtPl, 's', $codigo);
     mysqli_stmt_execute($stmtPl);
     foreach (mysqli_fetch_all(mysqli_stmt_get_result($stmtPl), MYSQLI_ASSOC) as $lp) {
@@ -117,7 +117,8 @@ try {
         SELECT
             MAX(COALESCE(NULLIF(TRIM(descricao), ''), 'Sem descrição')) AS descricao,
             GROUP_CONCAT(DISTINCT NULLIF(TRIM(fornecedor), '') ORDER BY TRIM(fornecedor) SEPARATOR ', ') AS fornecedores,
-            GROUP_CONCAT(DISTINCT NULLIF(TRIM(projeto), '') ORDER BY TRIM(projeto) SEPARATOR ', ') AS projetos
+            GROUP_CONCAT(DISTINCT NULLIF(TRIM(projeto), '') ORDER BY TRIM(projeto) SEPARATOR ', ') AS projetos,
+            SUM(CASE WHEN planejamento IS NULL OR UPPER(TRIM(planejamento)) <> 'N' THEN 1 ELSE 0 END) AS linhas_planejar
         FROM bomnova
         WHERE TRIM(codigo_componente) = ? AND (mrp IS NULL OR UPPER(TRIM(mrp)) <> 'N')
         " . ($plantaSel !== '' ? "AND TRIM(planta) = ?" : '') . "
@@ -205,7 +206,6 @@ try {
         FROM bomnova b
         JOIN edi e ON TRIM(b.material) = TRIM(e.material){$condPlantaEdi}
         WHERE TRIM(b.codigo_componente) IN ($phGrupo) AND (b.mrp IS NULL OR UPPER(TRIM(b.mrp)) <> 'N')
-          AND (b.planejamento IS NULL OR UPPER(TRIM(b.planejamento)) <> 'N')
           AND (e.atendido = 0 OR e.atendido IS NULL)
         GROUP BY e.data_inicio, $exprPlantaDem
     ");
@@ -299,7 +299,9 @@ if ($erroDetalhe === null) {
     // meses rolantes (igual ao Planejamento) pra achar a real data de necessidade, mesmo
     // que a tabela exibida (Evolução do Estoque) use o mesmo horizonte ($dataLimite,
     // hoje + 12 meses rolantes).
-    if ($parametrosCompra !== null && $substituidoPor === null) {
+    // Planejamento = N em TODAS as linhas da BOM: o consumo aparece no saldo, mas não há sugestão de compra
+    $semPlanejamento = (int) ($infoComponente['linhas_planejar'] ?? 1) === 0;
+    if ($parametrosCompra !== null && $substituidoPor === null && !$semPlanejamento) {
         $setupComp = $parametrosCompra['setup'] !== null ? (float) $parametrosCompra['setup'] : 0.0;
         $segurancaQtd = calcularEstoqueSegurancaQtd(
             $demandaPorData,
@@ -492,6 +494,11 @@ if ($erroDetalhe === null) {
         <?php endif; ?>
 
         <?php if ($substituidoPor !== null): ?>
+        <?php elseif ($semPlanejamento): ?>
+            <div class="alert alert-secondary" role="alert">
+                Este componente está com <strong>Planejamento = N</strong> na BOM: o consumo aparece no saldo abaixo,
+                mas o sistema não sugere compra.
+            </div>
         <?php elseif ($parametrosCompra === null): ?>
             <div class="alert alert-secondary" role="alert">
                 Este componente não tem os 5 parâmetros de compra preenchidos (MOQ, Lead Time, Transit Time,
