@@ -186,6 +186,9 @@ if (!function_exists('projetarJanelasEntrega')) {
                 $gaps[] = max(1, (int) round((strtotime($datas[$i]) - strtotime($datas[$i - 1])) / 86400 / 7));
             }
             sort($gaps);
+            // Mediana SUPERIOR de propósito: com nº par de intervalos (ex.: 2, 3, 4, 8) fica
+            // o maior dos dois do meio (4, e não 3,5) — precisa ser um nº inteiro de semanas,
+            // e errar pra um intervalo maior é mais seguro que inventar janela que não existe.
             $passoSemanas = $gaps[intdiv(count($gaps), 2)];
         }
         $cursor = new DateTimeImmutable($datas[$n - 1]);
@@ -539,6 +542,7 @@ if (!function_exists('condicaoFimProjetoSql')) {
         try {
             if (!preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $aliasBom) || !preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $aliasEdi)
                 || !tabelaTemColunaMrp($conn, 'projeto_fim', 'data_fim')
+                || !tabelaTemColunaMrp($conn, 'projeto_fim', 'projeto')
                 || !tabelaTemColunaMrp($conn, 'bomnova', 'projeto')
                 || !tabelaTemColunaMrp($conn, 'edi', 'data_inicio')) {
                 return '';
@@ -573,8 +577,11 @@ if (!function_exists('carregarFimProjetoComponentes')) {
         }
         $cache = [];
         try {
-        if (!tabelaTemColunaMrp($conn, 'projeto_fim', 'data_fim')) {
-            return $cache;
+        foreach ([['projeto_fim', 'data_fim'], ['projeto_fim', 'projeto'], ['bomnova', 'codigo_componente'], ['bomnova', 'projeto'], ['bomnova', 'mrp']] as [$tbF, $colF]) {
+            if (!tabelaTemColunaMrp($conn, $tbF, $colF)) {
+                if ($tbF !== 'projeto_fim') { error_log("carregarFimProjetoComponentes: falta a coluna {$tbF}.{$colF}"); }
+                return $cache;
+            }
         }
         $res = mysqli_query($conn, "SELECT TRIM(b.codigo_componente) AS c, MIN(CASE WHEN pf.data_fim IS NULL THEN 0 ELSE 1 END) AS todos, MAX(pf.data_fim) AS fim
             FROM bomnova b
@@ -957,6 +964,9 @@ function calcularParcelasCompraPlanejamento(
             $iEvento = $iPrimeiroDeficit; // furo por erosão de segurança, sem demanda real associada
         }
         $dataNecessidade = $dias[$iEvento]->modify('-' . MRP_DIAS_RECEBIMENTO_ANTES_DEMANDA . ' days');
+        // Necessidade ORIGINAL = a que vem do evento de demanda, antes de qualquer ajuste
+        // (Mínimo manda na chegada, retroativo, janela).
+        $dataNecessidadeOriginal = $dataNecessidade;
         $dataSugerida = $dataNecessidade->modify("-{$leadDias} days");
 
         // $iEvento é o dia da DEMANDA, não o dia em que o material fica disponível — a
@@ -992,7 +1002,6 @@ function calcularParcelasCompraPlanejamento(
         }
 
         $recalculadaRetroativa = false;
-        $dataNecessidadeOriginal = $dataNecessidade;
         if ($dataSugerida < $checkpoint) {
             $recalculadaRetroativa = $dataSugerida < $hoje;
             $dataSugerida = $checkpoint;
@@ -1243,6 +1252,25 @@ function calcularParcelasCompraPlanejamento(
             if ($acimaMaximo !== '' && ($parcelas[$ultimaParcela]['acima_maximo'] ?? '') !== 'abastecimento') {
                 $parcelas[$ultimaParcela]['acima_maximo'] = $acimaMaximo;
             }
+            // Avisos da janela: 'depois' vence 'antes' (com o maior atraso em dias) e o
+            // descoberto mais grave vence ('falta' > 'abaixo_minimo' > '').
+            $pu = &$parcelas[$ultimaParcela];
+            if ($janelaDirecao === 'depois') {
+                if (($pu['janela_direcao'] ?? '') !== 'depois' || $janelaDias > ($pu['janela_dias'] ?? 0)) {
+                    $pu['janela_dias'] = $janelaDias;
+                    $pu['data_necessidade_sem_janela'] = $dataNecessidadeSemJanela;
+                }
+                $pu['janela_direcao'] = 'depois';
+            } elseif (($pu['janela_direcao'] ?? '') === '' && $janelaDirecao !== '') {
+                $pu['janela_direcao'] = $janelaDirecao;
+                $pu['janela_dias'] = $janelaDias;
+            }
+            $gravidade = ['' => 0, 'abaixo_minimo' => 1, 'falta' => 2];
+            if ($gravidade[$janelaDescoberto] > $gravidade[$pu['janela_descoberto'] ?? '']) {
+                $pu['janela_descoberto'] = $janelaDescoberto;
+            }
+            $pu['janela_ajustada'] = !empty($pu['janela_ajustada']) || $ajustadaJanela;
+            unset($pu);
             $saldoPorDia = $saldoLocal;
             for ($k = $iDisponibilidade; $k < $n; $k++) {
                 $saldoPorDia[$k] += $quantidadeFinal;
