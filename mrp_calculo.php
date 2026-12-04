@@ -809,9 +809,12 @@ function calcularParcelasCompraPlanejamento(
     //    negativo depois da 1ª chegada (ex.: furo de 12/01 a 02/03 sem compra);
     //  - uma compra movida pra mesma janela via de novo o negativo de antes da 1ª
     //    chegada e baixava o atraso duas vezes — o Estoque Mínimo furava entre janelas.
-    $iPrimeiraChegadaPossivel = min($n - 1, $leadDias);
-    if (!empty($janelasChegada)) {
+    // Se nenhuma chegada cabe no horizonte (Lead Time maior que o horizonte, ou nenhuma
+    // janela possível dentro dele), não existe "1ª chegada" → não baixa atraso nenhum.
+    $iPrimeiraChegadaPossivel = $leadDias < $n ? $leadDias : null;
+    if ($iPrimeiraChegadaPossivel !== null && !empty($janelasChegada)) {
         $chaveMinChegada = $dias[$iPrimeiraChegadaPossivel]->format('Y-m-d');
+        $iPrimeiraChegadaPossivel = null;
         foreach ($janelasChegada as $j) {
             if ($j >= $chaveMinChegada && isset($indicePorData[$j])) {
                 $iPrimeiraChegadaPossivel = $indicePorData[$j];
@@ -820,7 +823,7 @@ function calcularParcelasCompraPlanejamento(
         }
     }
     $atrasoInicial = 0.0;
-    if (!MRP_REPOR_ATRASO) {
+    if (!MRP_REPOR_ATRASO && $iPrimeiraChegadaPossivel !== null) {
         $saldoAntesPrimeira = $iPrimeiraChegadaPossivel > 0 ? $saldoPorDia[$iPrimeiraChegadaPossivel - 1] : $saldoInicialPlanejamento;
         $atrasoInicial = max(0.0, -$saldoAntesPrimeira);
         if ($atrasoInicial > 0) {
@@ -1082,7 +1085,7 @@ function calcularParcelasCompraPlanejamento(
         // no piso (Estoque Mínimo + segurança) até a próxima compra poder atender — não só
         // acima de zero. Antes o teto do Máximo podia deixar o saldo zerado entre compras.
         $coberturaPiso = 0.0;
-        for ($k = $iDisponibilidade; $k < $iLimiteReacao; $k++) {
+        for ($k = $iDisponibilidade; $k <= $iLimiteReacao; $k++) {
             $faltaPiso = $pisoNoDia($k) - $saldoLocal[$k];
             if ($faltaPiso > $coberturaPiso) {
                 $coberturaPiso = $faltaPiso;
@@ -1094,7 +1097,7 @@ function calcularParcelasCompraPlanejamento(
         // próxima compra poder atender (ver $iLimiteReacao). Se o furo só acontece depois
         // disso, a próxima revisão ainda resolve a tempo — evita antecipar compra.
         $precisaAgora = false;
-        for ($k = $iDisponibilidade; $k < $iLimiteReacao; $k++) {
+        for ($k = $iDisponibilidade; $k <= $iLimiteReacao; $k++) {
             if ($pisoNoDia($k) - $saldoLocal[$k] > 0.0001) {
                 $precisaAgora = true;
                 break;
@@ -1131,9 +1134,9 @@ function calcularParcelasCompraPlanejamento(
         // MRP_DIAS_COBERTURA_MINIMA_PARCELA dias contando SÓ a quantidade da compra contra
         // a demanda a partir da data de entrega (mesma conta da coluna "Dias (programação)"
         // da tela), mesmo que o saldo esteja abaixo do Estoque Mínimo.
-        //  - Se adiar NÃO causa falta (saldo continua >= 0 até a próxima compra poder
-        //    chegar): pula esta revisão — a próxima parcela absorve a necessidade.
-        //  - Se adiar causa falta: aumenta ESTA parcela o suficiente pra que ESTOQUE +
+        //  - Se adiar NÃO furasse o Estoque Mínimo, a revisão já teria sido pulada no
+        //    "PRECISA AGORA?" (a próxima parcela absorve a necessidade).
+        //  - Como adiar fura: aumenta ESTA parcela o suficiente pra que ESTOQUE +
         //    COMPRA cubram os 30 dias a partir da entrega (saldo >= 0). Antes a regra
         //    exigia que a compra SOZINHA cobrisse os 30 dias, ignorando o estoque que já
         //    existia — inflava a compra (ex.: 12008619 precisava de ~92 e pedia 4.000).
@@ -1141,18 +1144,9 @@ function calcularParcelasCompraPlanejamento(
         $demanda30Dias = $prefixoDemanda[min($n, $iDisponibilidade + $diasCoberturaMinimaParcela)]
             - $prefixoDemanda[$iDisponibilidade];
         if ($diasCoberturaMinimaParcela > 0 && $quantidadeFinal + 0.0001 < $demanda30Dias) {
-            $faltaSeAdiar = false;
-            // Adiar só se o saldo continuar no Estoque Mínimo (piso) até a próxima compra
-            // poder atender — antes bastava não ficar negativo, e o mínimo era furado.
-            for ($k = $iDisponibilidade; $k < $iLimiteReacao; $k++) {
-                if ($pisoNoDia($k) - $saldoLocal[$k] > 0.0001) {
-                    $faltaSeAdiar = true;
-                    break;
-                }
-            }
-            if (!$faltaSeAdiar) {
-                continue; // adia: a próxima revisão compra junto
-            }
+            // ("Adiar" não existe aqui: só chega neste ponto quem passou pelo "PRECISA
+            // AGORA?" acima — ou seja, adiar já furaria o Estoque Mínimo antes da próxima
+            // compra poder atender. Então a parcela é AUMENTADA pra cobrir 30 dias.)
             // Quanto precisa chegar pra o saldo (estoque + programação + esta compra) não
             // ficar negativo nos 30 dias a partir da entrega.
             $fimCoberturaMinima = min($n - 1, $iDisponibilidade + $diasCoberturaMinimaParcela - 1);
