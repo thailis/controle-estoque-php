@@ -194,9 +194,85 @@ if (!function_exists('projetarJanelasEntrega')) {
         return $datas;
     }
 }
+if (!function_exists('gerarJanelasRegra')) {
+    // Regra "a cada N semanas a partir de dd/mm": todas as datas da regra entre $de e $ate.
+    function gerarJanelasRegra(string $inicio, int $semanas, DateTimeImmutable $de, DateTimeImmutable $ate): array
+    {
+        $semanas = max(1, $semanas);
+        $passo = $semanas * 7;
+        $ini = new DateTimeImmutable($inicio);
+        $diff = (int) floor(($de->getTimestamp() - $ini->getTimestamp()) / 86400);
+        $cursor = $diff > 0 ? $ini->modify('+' . (intdiv($diff, $passo) * $passo) . ' days') : $ini;
+        $datas = [];
+        for ($g = 0; $g < 400 && $cursor <= $ate; $g++) {
+            if ($cursor >= $de) {
+                $datas[] = $cursor->format('Y-m-d');
+            }
+            $cursor = $cursor->modify("+{$passo} days");
+        }
+        return $datas;
+    }
+}
+if (!function_exists('aprenderJanelasHistorico')) {
+    // Aprende a janela pelas ENTREGAS já recebidas (Programação Atendida ou com data
+    // recebida) dos últimos 6 meses, por fornecedor (da BOM) e planta. Cada entrega conta
+    // pela segunda-feira da semana. Só vale com 4+ semanas de entrega e intervalo regular
+    // (60%+ dos intervalos iguais ao mais comum); senão o fornecedor fica "livre".
+    // Devolve 'FORNECEDOR|planta' => ['passo' => semanas, 'ancora' => 'Y-m-d', 'entregas' => n, 'regular' => %].
+    function aprenderJanelasHistorico(mysqli $conn, DateTimeImmutable $hoje): array
+    {
+        if (!tabelaTemColunaMrp($conn, 'programacao', 'planta')) {
+            return [];
+        }
+        $temRecebida = tabelaTemColunaMrp($conn, 'programacao', 'data_recebida');
+        $exprData = $temRecebida ? 'COALESCE(p.data_recebida, p.data)' : 'p.data';
+        $condRecebida = $temRecebida ? 'OR p.data_recebida IS NOT NULL' : '';
+        $desde = $hoje->modify('-6 months')->format('Y-m-d');
+        $res = mysqli_query($conn, "
+            SELECT b.fornecedor, TRIM(p.planta) AS planta, $exprData AS data
+            FROM programacao p
+            JOIN (SELECT TRIM(codigo_componente) AS c, MAX(UPPER(TRIM(fornecedor))) AS fornecedor
+                  FROM bomnova WHERE fornecedor IS NOT NULL AND TRIM(fornecedor) <> ''
+                  GROUP BY TRIM(codigo_componente)) b ON b.c = TRIM(p.codigo_componente)
+            WHERE (COALESCE(p.atendido, 0) = 1 $condRecebida)
+              AND NULLIF(TRIM(p.planta), '') IS NOT NULL
+              AND $exprData >= '$desde' AND $exprData <= '" . $hoje->format('Y-m-d') . "'
+        ");
+        $semanasPorChave = [];
+        while ($res && ($l = mysqli_fetch_assoc($res))) {
+            $d = new DateTimeImmutable(substr((string) $l['data'], 0, 10));
+            $segunda = $d->modify('-' . ((int) $d->format('N') - 1) . ' days')->format('Y-m-d');
+            $semanasPorChave[chaveJanelaEntrega((string) $l['fornecedor'], (string) $l['planta'])][$segunda] = true;
+        }
+        $aprendidas = [];
+        foreach ($semanasPorChave as $chave => $semanas) {
+            $datas = array_keys($semanas);
+            sort($datas);
+            if (count($datas) < 4) {
+                continue;
+            }
+            $gaps = [];
+            for ($i = 1; $i < count($datas); $i++) {
+                $gaps[] = max(1, (int) round((strtotime($datas[$i]) - strtotime($datas[$i - 1])) / 86400 / 7));
+            }
+            $contagem = array_count_values($gaps);
+            arsort($contagem);
+            $passo = (int) array_key_first($contagem);
+            $regular = (int) round(reset($contagem) / count($gaps) * 100);
+            if ($regular < 60 || $passo <= 1) {
+                continue; // irregular, ou entrega toda semana = sem restrição
+            }
+            $aprendidas[$chave] = ['passo' => $passo, 'ancora' => end($datas), 'entregas' => count($datas), 'regular' => $regular];
+        }
+        return $aprendidas;
+    }
+}
 if (!function_exists('carregarJanelasEntrega')) {
-    // Mapa 'FORNECEDOR|planta' => ['Y-m-d', ...] (cadastradas + projetadas até $fim).
-    // Sem a tabela janela_entrega, devolve [] (tudo continua como antes).
+    // Mapa 'FORNECEDOR|planta' => ['Y-m-d', ...] até $fim. Prioridade:
+    //   1) regra cadastrada (tela Janelas de entrega: a cada N semanas a partir de uma data);
+    //   2) planilha importada (com o padrão repetido depois da última data);
+    //   3) aprendida do histórico de entregas.
+    // Sem nada disso, o fornecedor entrega a qualquer momento.
     function carregarJanelasEntrega(mysqli $conn, DateTimeImmutable $fim): array
     {
         static $cache = null;
@@ -204,16 +280,27 @@ if (!function_exists('carregarJanelasEntrega')) {
             return $cache;
         }
         $cache = [];
-        if (!tabelaTemColunaMrp($conn, 'janela_entrega', 'data')) {
-            return $cache;
+        $hoje = new DateTimeImmutable('today');
+        $de = $hoje->modify('-14 days');
+        foreach (aprenderJanelasHistorico($conn, $hoje) as $chave => $a) {
+            $cache[$chave] = gerarJanelasRegra($a['ancora'], $a['passo'], $de, $fim);
         }
-        $res = mysqli_query($conn, "SELECT fornecedor, planta, data FROM janela_entrega ORDER BY data");
-        $porChave = [];
-        while ($res && ($l = mysqli_fetch_assoc($res))) {
-            $porChave[chaveJanelaEntrega((string) $l['fornecedor'], (string) $l['planta'])][] = substr((string) $l['data'], 0, 10);
+        if (tabelaTemColunaMrp($conn, 'janela_entrega', 'data')) {
+            $res = mysqli_query($conn, "SELECT fornecedor, planta, data FROM janela_entrega ORDER BY data");
+            $porChave = [];
+            while ($res && ($l = mysqli_fetch_assoc($res))) {
+                $porChave[chaveJanelaEntrega((string) $l['fornecedor'], (string) $l['planta'])][] = substr((string) $l['data'], 0, 10);
+            }
+            foreach ($porChave as $chave => $datas) {
+                $cache[$chave] = projetarJanelasEntrega($datas, $fim);
+            }
         }
-        foreach ($porChave as $chave => $datas) {
-            $cache[$chave] = projetarJanelasEntrega($datas, $fim);
+        if (tabelaTemColunaMrp($conn, 'janela_regra', 'intervalo_semanas')) {
+            $res = mysqli_query($conn, "SELECT fornecedor, planta, intervalo_semanas, data_inicio FROM janela_regra");
+            while ($res && ($l = mysqli_fetch_assoc($res))) {
+                $cache[chaveJanelaEntrega((string) $l['fornecedor'], (string) $l['planta'])] =
+                    gerarJanelasRegra(substr((string) $l['data_inicio'], 0, 10), (int) $l['intervalo_semanas'], $de, $fim);
+            }
         }
         return $cache;
     }
