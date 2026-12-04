@@ -147,6 +147,9 @@ if (!function_exists('tabelaTemColunaMrp')) {
 if (!function_exists('condicaoPlantaEdiBomSql')) {
     function condicaoPlantaEdiBomSql(mysqli $conn, string $aliasBom = 'b', string $aliasEdi = 'e'): string
     {
+        if (!preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $aliasBom) || !preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $aliasEdi)) {
+            return '';
+        }
         if (!tabelaTemColunaMrp($conn, 'edi', 'planta') || !tabelaTemColunaMrp($conn, 'bomnova', 'planta')) {
             return '';
         }
@@ -534,7 +537,10 @@ if (!function_exists('condicaoFimProjetoSql')) {
         }
         $cache[$chave] = '';
         try {
-            if (!tabelaTemColunaMrp($conn, 'projeto_fim', 'data_fim')) {
+            if (!preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $aliasBom) || !preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $aliasEdi)
+                || !tabelaTemColunaMrp($conn, 'projeto_fim', 'data_fim')
+                || !tabelaTemColunaMrp($conn, 'bomnova', 'projeto')
+                || !tabelaTemColunaMrp($conn, 'edi', 'data_inicio')) {
                 return '';
             }
             $partes = [];
@@ -611,14 +617,17 @@ if (!function_exists('horizonteComFimProjeto')) {
 // usa o setup% cadastrado em Parâmetros de Compra como proxy da variabilidade da demanda.
 // Sem setup cadastrado (0%), o resultado é 0 — nenhuma margem extra. Z vem de conexao.php
 // (MRP_Z_NIVEL_SERVICO).
+// $leadProducaoDias = Lead Time de PRODUÇÃO (coluna frozen_zone_dias de parametros_compra,
+// que apesar do nome guarda o Lead Time). A Frozen Zone de verdade é congelamento_dias
+// e só é usada em classificarFrozenZone().
 function calcularEstoqueSegurancaQtd(
     array $demandaPorData,
     DateTimeImmutable $hoje,
-    int $frozenDias,
+    int $leadProducaoDias,
     int $transitDias,
     float $setupPercentual
 ): float {
-    if ($setupPercentual <= 0 || ($frozenDias + $transitDias) <= 0) {
+    if ($setupPercentual <= 0 || ($leadProducaoDias + $transitDias) <= 0) {
         return 0.0;
     }
 
@@ -637,7 +646,7 @@ function calcularEstoqueSegurancaQtd(
     }
 
     $desvioPadrao = $demandaSemanalMedia * ($setupPercentual / 100);
-    $leadTimeSemanas = ($frozenDias + $transitDias) / 7;
+    $leadTimeSemanas = ($leadProducaoDias + $transitDias) / 7;
 
     return MRP_Z_NIVEL_SERVICO * $desvioPadrao * sqrt($leadTimeSemanas);
 }
@@ -724,6 +733,7 @@ function textoDiasCobertura(?int $dias, int $limiteDias = 365): string
 // Retorna ['parcelas' => [...], 'saldo_por_dia' => ['Y-m-d' => saldo]] — o segundo campo
 // é a simulação final (já com todas as parcelas injetadas), útil pra telas que queiram
 // mostrar uma pré-visualização de "como ficaria o saldo com a(s) compra(s) sugerida(s)".
+// $leadProducaoDias = Lead Time de PRODUÇÃO (coluna frozen_zone_dias — ver acima).
 function calcularParcelasCompraPlanejamento(
     float $estoqueAtual,
     array $programacaoPorData,
@@ -731,7 +741,7 @@ function calcularParcelasCompraPlanejamento(
     DateTimeImmutable $hoje,
     DateTimeImmutable $horizonteFim,
     float $moq,
-    int $frozenDias,
+    int $leadProducaoDias,
     int $transitDias,
     int $minDias,
     int $maxDias,
@@ -798,7 +808,7 @@ function calcularParcelasCompraPlanejamento(
         return $minQtdNoDia + $segurancaQtd;
     };
 
-    $leadDias = $frozenDias + $transitDias;
+    $leadDias = $leadProducaoDias + $transitDias;
 
     // Primeira chegada POSSÍVEL (pedido hoje + Lead Time + Transit Time; com janelas, a
     // 1ª janela a partir daí). Só a falta ANTES dela é atraso — nenhuma compra chega a
@@ -829,6 +839,21 @@ function calcularParcelasCompraPlanejamento(
         if ($atrasoInicial > 0) {
             for ($k = $iPrimeiraChegadaPossivel; $k < $n; $k++) {
                 $saldoPorDia[$k] += $atrasoInicial;
+            }
+        }
+    }
+
+    // Estoque Mínimo furado ANTES da 1ª chegada possível: nenhuma compra chega a tempo
+    // (nem o ajuste "Mínimo manda na chegada" consegue — o retroativo leva a chegada pra
+    // hoje + Lead Time). Só informa, pra tela avisar: 1º dia abaixo do Mínimo e se zera.
+    $minimoAntesChegada = ['dias' => 0, 'primeiro' => null, 'zera' => false];
+    $fimAntesChegada = $iPrimeiraChegadaPossivel ?? $n;
+    for ($k = 0; $k < $fimAntesChegada; $k++) {
+        if ($pisoNoDia($k) - $saldoPorDia[$k] > 0.0001) {
+            $minimoAntesChegada['dias']++;
+            $minimoAntesChegada['primeiro'] ??= $dias[$k]->format('Y-m-d');
+            if ($saldoPorDia[$k] <= 0.0001 && $prefixoDemanda[$n] - $prefixoDemanda[$k] > 0) {
+                $minimoAntesChegada['zera'] = true;
             }
         }
     }
@@ -995,6 +1020,29 @@ function calcularParcelasCompraPlanejamento(
         // Fornecedor com janela, mas nenhuma janela possível até o fim do horizonte: a
         // chegada fica na data de necessidade e a tela avisa (não é uma janela do fornecedor).
         $semJanelaPossivel = !empty($janelasChegada) && !in_array($dataNecessidade->format('Y-m-d'), $janelasChegada, true);
+
+        // Direção da janela: 'antes' (chega mais cedo que a necessidade — normal) ou
+        // 'depois' (não havia janela possível até a necessidade; a chegada atrasa).
+        // Com 'depois', avisa o que acontece no saldo entre a necessidade e a chegada:
+        // 'falta' (saldo negativo) ou 'abaixo_minimo' (positivo, mas abaixo do Mínimo).
+        // A compra continua cobrindo a demanda desse intervalo: o EDI segue pendente até
+        // ser atendido, ou seja, essa demanda ainda vai ser entregue (não é perdida).
+        $janelaDirecao = '';
+        $janelaDias = 0;
+        $janelaDescoberto = '';
+        if ($ajustadaJanela) {
+            $janelaDias = (int) $dataNecessidadeSemJanela->diff($dataNecessidade)->days;
+            $janelaDirecao = $dataNecessidade > $dataNecessidadeSemJanela ? 'depois' : 'antes';
+            if ($janelaDirecao === 'depois') {
+                $iOriginal = $indicePorData[$dataNecessidadeSemJanela->format('Y-m-d')] ?? null;
+                if ($iOriginal !== null) {
+                    for ($k = $iOriginal; $k < $iDisponibilidade; $k++) {
+                        if ($saldoPorDia[$k] < -0.0001) { $janelaDescoberto = 'falta'; break; }
+                        if ($pisoNoDia($k) - $saldoPorDia[$k] > 0.0001) { $janelaDescoberto = 'abaixo_minimo'; }
+                    }
+                }
+            }
+        }
 
         // Próxima compra possível: próxima revisão + Lead Time + Transit Time; com janelas,
         // a primeira janela a partir daí (a compra de agora tem que durar até ela chegar).
@@ -1222,6 +1270,9 @@ function calcularParcelasCompraPlanejamento(
             // Janela de entrega do fornecedor: true = a chegada foi movida pra uma janela
             'janela_ajustada' => $ajustadaJanela,
             'sem_janela_possivel' => $semJanelaPossivel,
+            'janela_direcao' => $janelaDirecao,
+            'janela_dias' => $janelaDias,
+            'janela_descoberto' => $janelaDescoberto,
             'acima_maximo' => $acimaMaximo,
             'data_necessidade_sem_janela' => $dataNecessidadeSemJanela,
         ];
@@ -1252,5 +1303,5 @@ function calcularParcelasCompraPlanejamento(
     }
 
     // 'atraso_baixado': devolvido mesmo sem parcela, pra tela avisar a demanda baixada
-    return ['parcelas' => $parcelas, 'saldo_por_dia' => $saldoPorDiaChave, 'atraso_baixado' => $atrasoInicial];
+    return ['parcelas' => $parcelas, 'saldo_por_dia' => $saldoPorDiaChave, 'atraso_baixado' => $atrasoInicial, 'minimo_antes_chegada' => $minimoAntesChegada];
 }

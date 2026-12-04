@@ -124,6 +124,7 @@ $plantaJanelaDet = '';
 $segurancaQtd = 0.0;
 $defeitoDet = 0.0;
 $atrasoBaixadoDet = 0.0;
+$minimoAntesDet = ['dias' => 0];
 $paradoDet = false;
 $fimProjetoDet = null;
 $encerradoDet = false;
@@ -416,6 +417,7 @@ if ($erroDetalhe === null) {
         );
         $parcelasSugeridas = $resultadoPreview['parcelas'];
         $atrasoBaixadoDet = (float) ($resultadoPreview['atraso_baixado'] ?? 0);
+        $minimoAntesDet = $resultadoPreview['minimo_antes_chegada'] ?? ['dias' => 0];
         $saldoComSugestaoPorData = $resultadoPreview['saldo_por_dia'];
     }
 }
@@ -708,6 +710,13 @@ if ($erroDetalhe === null) {
                 </article>
             </section>
 
+        <?php if (($minimoAntesDet['dias'] ?? 0) > 0 && $atrasoBaixadoDet <= 0): ?>
+            <div class="alert alert-warning py-2" role="alert">
+                ⚠ O saldo fica abaixo do Estoque Mínimo a partir de <strong><?php echo h(date('d/m/Y', strtotime($minimoAntesDet['primeiro']))); ?></strong>
+                (<?php echo (int) $minimoAntesDet['dias']; ?> dia(s)) antes da primeira compra possível chegar (hoje + Lead Time + Transit Time<?php echo !empty($janelasDet) ? ' e a janela do fornecedor' : ''; ?>)<?php echo !empty($minimoAntesDet['zera']) ? ', chegando a <strong>zerar</strong>' : ''; ?>.
+                Só a programação já colocada (ou uma entrega fora do prazo normal) resolve esse período.
+            </div>
+        <?php endif; ?>
         <?php if ($atrasoBaixadoDet > 0): ?>
             <div class="alert alert-warning py-2" role="alert">
                 ⚠ <strong><?php echo numeroBr($atrasoBaixadoDet, 0); ?></strong> de demanda fica descoberta antes da primeira compra possível chegar (hoje + Lead Time + Transit Time).
@@ -752,7 +761,7 @@ if ($erroDetalhe === null) {
                                         <?php endif; ?>
                                     </td>
                                     <td><?php echo h($p['data']->format('d/m/Y')); ?></td>
-                                    <td><?php echo h($p['data_necessidade']->format('d/m/Y')); ?><?php if (!empty($janelasDet)): ?> <small class="text-primary" title="<?php echo h('Fornecedor com janela de entrega na planta ' . $plantaJanelaDet . (!empty($p['janela_ajustada']) ? ': chegada movida de ' . $p['data_necessidade_sem_janela']->format('d/m/Y') . ' para a janela' : '')); ?>">🗓</small><?php endif; ?></td>
+                                    <td><?php echo h($p['data_necessidade']->format('d/m/Y')); ?><?php if (!empty($janelasDet)): ?> <small class="text-primary" title="<?php echo h('Fornecedor com janela de entrega na planta ' . $plantaJanelaDet . (!empty($p['janela_ajustada']) ? ': necessidade em ' . $p['data_necessidade_sem_janela']->format('d/m/Y') . ', chegada na janela ' . (($p['janela_direcao'] ?? '') === 'depois' ? (int) $p['janela_dias'] . ' dia(s) DEPOIS' . (($p['janela_descoberto'] ?? '') === 'falta' ? ' — saldo NEGATIVO até a chegada' : (($p['janela_descoberto'] ?? '') === 'abaixo_minimo' ? ' — abaixo do Estoque Mínimo até a chegada' : '')) : 'antes') : '')); ?>"><?php echo ($p['janela_direcao'] ?? '') === 'depois' ? '🗓+' . (int) $p['janela_dias'] . 'd' : '🗓'; ?></small><?php endif; ?></td>
                                     <td><?php echo numeroBr($p['quantidade'], 0); ?></td>
                                     <td><?php echo h(textoDiasCobertura(diasDeCobertura($demandaPorData, $p['data_necessidade'], (float) $p['quantidade']))); ?></td>
                                 </tr>

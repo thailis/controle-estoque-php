@@ -799,6 +799,9 @@ try {
                     'atraso_nao_reposto' => (float) ($p['atraso_nao_reposto'] ?? 0.0),
                     'janela_ajustada' => !empty($p['janela_ajustada']),
                     'sem_janela' => !empty($p['sem_janela_possivel']),
+                    'janela_direcao' => (string) ($p['janela_direcao'] ?? ''),
+                    'janela_dias' => (int) ($p['janela_dias'] ?? 0),
+                    'janela_descoberto' => (string) ($p['janela_descoberto'] ?? ''),
                     'acima_maximo' => (string) ($p['acima_maximo'] ?? ''),
                     'data_sem_janela' => $p['data_necessidade_sem_janela'] ?? null,
                     'tem_janela' => !empty($janelasComp),
@@ -1299,7 +1302,19 @@ switch ($_GET['sim'] ?? '') {
                                         <?php if (!empty($r['tem_janela']) && !empty($r['sem_janela'])): ?>
                                             <small class="d-block text-danger" style="font-size:.68rem" title="O fornecedor trabalha com janela, mas não existe janela possível até essa data (regra/planilha/histórico acabam antes). Confirme a data com o fornecedor.">🗓 sem janela possível</small>
                                         <?php elseif (!empty($r['tem_janela'])): ?>
-                                            <small class="d-block text-primary" style="font-size:.68rem" title="<?php echo h('Fornecedor com janela de entrega na planta ' . ($r['planta_janela'] ?? '') . (!empty($r['janela_ajustada']) && $r['data_sem_janela'] ? ': chegada movida de ' . $r['data_sem_janela']->format('d/m/Y') . ' para a janela de ' . $r['data']->format('d/m/Y') : ': a data já cai numa janela')); ?>">🗓 janela</small>
+                                            <?php
+                                                $txtJan = 'Fornecedor com janela de entrega na planta ' . ($r['planta_janela'] ?? '');
+                                                if (!empty($r['janela_ajustada']) && $r['data_sem_janela']) {
+                                                    $txtJan .= ': necessidade em ' . $r['data_sem_janela']->format('d/m/Y') . ', chegada na janela de ' . $r['data']->format('d/m/Y')
+                                                        . ($r['janela_direcao'] === 'depois' ? ' — ' . $r['janela_dias'] . ' dia(s) DEPOIS (não havia janela possível antes)' : ' (' . $r['janela_dias'] . ' dia(s) antes)');
+                                                    if ($r['janela_descoberto'] === 'falta') { $txtJan .= '. ATENÇÃO: o saldo fica NEGATIVO até a chegada — negocie entrega fora da janela ou antecipe.'; }
+                                                    elseif ($r['janela_descoberto'] === 'abaixo_minimo') { $txtJan .= '. O saldo fica abaixo do Estoque Mínimo até a chegada (sem faltar).'; }
+                                                } else {
+                                                    $txtJan .= ': a data já cai numa janela';
+                                                }
+                                                $depoisJan = !empty($r['janela_ajustada']) && $r['janela_direcao'] === 'depois';
+                                            ?>
+                                            <small class="d-block <?php echo $depoisJan ? ($r['janela_descoberto'] === 'falta' ? 'text-danger fw-bold' : 'text-warning') : 'text-primary'; ?>" style="font-size:.68rem" title="<?php echo h($txtJan); ?>">🗓 <?php echo $depoisJan ? 'janela +' . (int) $r['janela_dias'] . 'd' . ($r['janela_descoberto'] === 'falta' ? ' · falta' : ($r['janela_descoberto'] === 'abaixo_minimo' ? ' · abaixo mín.' : '')) : 'janela'; ?></small>
                                         <?php endif; ?>
                                     </td>
                                     <?php
