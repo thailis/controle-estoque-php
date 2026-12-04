@@ -123,6 +123,7 @@ $janelasDet = [];        // janelas de entrega do fornecedor (vazio = entrega li
 $plantaJanelaDet = '';
 $segurancaQtd = 0.0;
 $defeitoDet = 0.0;
+$notasDet = [];
 $atrasoBaixadoDet = 0.0;
 $minimoAntesDet = ['dias' => 0];
 $paradoDet = false;
@@ -520,7 +521,17 @@ if ($erroDetalhe === null) {
             <div class="d-flex flex-wrap justify-content-between align-items-start gap-3">
                 <div>
                     <span class="eyebrow text-primary">Componente</span>
-                    <h2 class="mb-2"><?php echo h($codigo); ?><?php if ($plantaSel !== ''): ?> <span class="badge bg-primary align-middle">Planta <?php echo h($plantaSel); ?></span><?php endif; ?></h2>
+                    <?php
+                        // Notas lançadas no Controle (excesso.php): só os ícones, com o texto no tooltip
+                        $iconesNota = [];
+                        foreach ($notasDet[$codigo]['notas'] ?? [] as $nI) {
+                            $txtI = ($nI['criado_por'] ? $nI['criado_por'] . ' · ' : '') . date('d/m/Y', strtotime((string) $nI['criado_em'])) . ': ' . $nI['texto'];
+                            if ($nI['tipo'] === 'defeito') { $iconesNota[] = ['⚠️', 'Defeito: ' . numeroBr($nI['quantidade'], 0) . ' fora do estoque — ' . $txtI]; }
+                            elseif ($nI['tipo'] === 'parado') { $iconesNota[] = ['⏸️', 'Parado: sem sugestão de compra — ' . $txtI]; }
+                            else { $iconesNota[] = ['📝', 'Nota: ' . $txtI]; }
+                        }
+                    ?>
+                    <h2 class="mb-2"><?php echo h($codigo); ?><?php foreach ($iconesNota as $ic): ?> <a href="excesso.php?busca=<?php echo urlencode($codigo); ?>" class="text-decoration-none align-middle" style="font-size:1.4rem" title="<?php echo h($ic[1]); ?> (lançado no Controle)"><?php echo $ic[0]; ?></a><?php endforeach; ?><?php if ($plantaSel !== ''): ?> <span class="badge bg-primary align-middle">Planta <?php echo h($plantaSel); ?></span><?php endif; ?></h2>
                     <?php if (count($plantasComp) >= 2): ?>
                         <div class="btn-group btn-group-sm" role="group" aria-label="Planta">
                             <a class="btn <?php echo $plantaSel === '' ? 'btn-primary' : 'btn-outline-primary'; ?>" href="?codigo=<?php echo urlencode($codigo); ?>" title="Todas as plantas somadas">Todas</a>
@@ -542,97 +553,10 @@ if ($erroDetalhe === null) {
             <p class="mb-1"><strong>Fornecedor(es):</strong> <?php echo h($infoComponente['fornecedores'] ?: 'Não informado'); ?></p>
             <p class="mb-1"><strong>Projeto(s):</strong> <?php echo h($infoComponente['projetos'] ?: '—'); ?></p>
             <?php if ($plantaSel !== ''): ?><p class="mb-1 text-primary"><strong>Visão da planta <?php echo h($plantaSel); ?>:</strong> estoque, programação e EDI só desta planta<?php echo $plantaSel === ($plantasComp[0] ?? '') ? ' (inclui o que está sem planta)' : ''; ?>.</p><?php endif; ?>
-            <p class="mb-0"><strong>Estoque físico atual (hoje):</strong> <?php echo numeroBr($estoqueAtual); ?><?php if (!empty($codigosAntigos)): ?> <small class="text-muted">(inclui <?php echo h(implode(', ', $codigosAntigos)); ?>)</small><?php endif; ?><?php if ($defeitoDet > 0): ?> <small class="text-danger">(já sem <?php echo numeroBr($defeitoDet, 0); ?> em defeito — ver Notas)</small><?php endif; ?></p>
+            <p class="mb-0"><strong>Estoque físico atual (hoje):</strong> <?php echo numeroBr($estoqueAtual); ?><?php if (!empty($codigosAntigos)): ?> <small class="text-muted">(inclui <?php echo h(implode(', ', $codigosAntigos)); ?>)</small><?php endif; ?><?php if ($defeitoDet > 0): ?> <small class="text-danger">(já sem <?php echo numeroBr($defeitoDet, 0); ?> em defeito — ver <a class="text-danger" href="excesso.php?busca=<?php echo urlencode($codigo); ?>">Controle</a>)</small><?php endif; ?></p>
             <?php if ($fimProjetoDet !== null): ?><p class="mb-0 mt-1">🏁 <strong>Fim do projeto:</strong> <?php echo h(date('d/m/Y', strtotime($fimProjetoDet))); ?> — demanda depois dessa data não conta e não há compra com chegada depois dela (<a href="excesso.php">Excesso</a>).</p><?php endif; ?>
         </section>
 
-        <?php
-            // Notas do componente (ativas e histórico)
-            $notasTela = [];
-            if ($temTabelaNota) {
-                $stmtNL = mysqli_prepare($conn, "SELECT id, COALESCE(TRIM(planta), '') AS planta, tipo, quantidade, texto, criado_por, criado_em, ativo, encerrado_em, encerrado_por FROM componente_nota WHERE TRIM(codigo_componente) = ? ORDER BY ativo DESC, criado_em DESC LIMIT 50");
-                mysqli_stmt_bind_param($stmtNL, 's', $codigo);
-                mysqli_stmt_execute($stmtNL);
-                $notasTela = mysqli_fetch_all(mysqli_stmt_get_result($stmtNL), MYSQLI_ASSOC);
-                mysqli_stmt_close($stmtNL);
-            }
-            $rotNota = ['nota' => ['📝 Nota', 'secondary'], 'defeito' => ['⚠ Defeito', 'danger'], 'parado' => ['⏸ Parado', 'warning']];
-            $ativasNota = array_filter($notasTela, fn($n) => (int) $n['ativo'] === 1);
-        ?>
-        <details class="table-card mb-4 p-3" id="notas" <?php echo (!empty($ativasNota) || isset($_GET['nota'])) ? 'open' : ''; ?>>
-            <summary class="fw-bold" style="cursor:pointer">📝 Notas do componente<?php if (!empty($ativasNota)): ?> <span class="badge bg-primary"><?php echo count($ativasNota); ?> ativa(s)</span><?php endif; ?></summary>
-            <?php if (!$temTabelaNota): ?>
-                <div class="alert alert-warning mt-2 mb-0">A tabela <code>componente_nota</code> ainda não foi criada no banco.</div>
-            <?php else: ?>
-                <?php if (($_GET['nota'] ?? '') === 'erro'): ?><div class="alert alert-danger py-2 mt-2">Escreva a nota (e a quantidade, se for Defeito).</div><?php endif; ?>
-                <form method="POST" class="row g-2 align-items-end mt-1">
-                    <input type="hidden" name="acao" value="salvar_nota">
-                    <input type="hidden" name="codigo" value="<?php echo h($codigo); ?>">
-                    <div class="col-6 col-md-2">
-                        <label class="form-label small mb-1">Tipo</label>
-                        <select name="tipo" class="form-select form-select-sm" id="tipo-nota">
-                            <option value="nota">📝 Nota (só aviso)</option>
-                            <option value="defeito">⚠ Defeito (tira do estoque)</option>
-                            <option value="parado">⏸ Parado (não comprar)</option>
-                        </select>
-                    </div>
-                    <div class="col-6 col-md-2" id="campo-qtd-nota" style="display:none">
-                        <label class="form-label small mb-1">Qtd com defeito</label>
-                        <input type="text" name="quantidade" class="form-control form-control-sm" inputmode="decimal">
-                    </div>
-                    <?php if (count($plantasComp) >= 2): ?>
-                    <div class="col-6 col-md-1">
-                        <label class="form-label small mb-1">Planta</label>
-                        <select name="planta_nota" class="form-select form-select-sm">
-                            <option value="">—</option>
-                            <?php foreach ($plantasComp as $plOp): ?><option value="<?php echo h($plOp); ?>" <?php echo $plantaSel === $plOp ? 'selected' : ''; ?>><?php echo h($plOp); ?></option><?php endforeach; ?>
-                        </select>
-                    </div>
-                    <?php endif; ?>
-                    <div class="col-12 col-md">
-                        <label class="form-label small mb-1">Nota</label>
-                        <input type="text" name="texto" maxlength="2000" class="form-control form-control-sm" placeholder="Ex.: lote 2311 com rebarba, aguardando análise do fornecedor" required>
-                    </div>
-                    <div class="col-6 col-md-auto d-grid">
-                        <button class="btn btn-primary btn-sm" type="submit">Salvar nota</button>
-                    </div>
-                </form>
-                <?php if (!empty($notasTela)): ?>
-                <div class="table-responsive mt-3">
-                    <table class="table table-sm align-middle mb-0">
-                        <thead><tr><th>Tipo</th><th class="text-end">Qtd</th><th class="text-center">Planta</th><th>Nota</th><th>Quem / quando</th><th></th></tr></thead>
-                        <tbody>
-                        <?php foreach ($notasTela as $n): $ativa = (int) $n['ativo'] === 1; ?>
-                            <tr class="<?php echo $ativa ? '' : 'text-muted'; ?>">
-                                <td><span class="badge bg-<?php echo h($rotNota[$n['tipo']][1] ?? 'secondary'); ?><?php echo $ativa ? '' : '-subtle text-dark'; ?>"><?php echo h($rotNota[$n['tipo']][0] ?? $n['tipo']); ?></span></td>
-                                <td class="text-end"><?php echo $n['quantidade'] !== null ? numeroBr($n['quantidade'], 0) : ''; ?></td>
-                                <td class="text-center"><?php echo h($n['planta'] ?: '—'); ?></td>
-                                <td style="white-space:pre-wrap"><?php echo h($n['texto']); ?></td>
-                                <td class="small"><?php echo h(($n['criado_por'] ?: '—') . ' · ' . date('d/m/Y H:i', strtotime((string) $n['criado_em']))); ?><?php if (!$ativa && $n['encerrado_em']): ?><br>encerrada <?php echo h(date('d/m/Y', strtotime((string) $n['encerrado_em'])) . ($n['encerrado_por'] ? ' por ' . $n['encerrado_por'] : '')); ?><?php endif; ?></td>
-                                <td>
-                                    <?php if ($ativa): ?>
-                                    <form method="POST" class="m-0" onsubmit="return confirm('Encerrar esta nota? <?php echo $n['tipo'] === 'defeito' ? 'A quantidade volta pro estoque do MRP.' : ($n['tipo'] === 'parado' ? 'O componente volta a ter sugestão de compra.' : ''); ?>');">
-                                        <input type="hidden" name="acao" value="encerrar_nota">
-                                        <input type="hidden" name="codigo" value="<?php echo h($codigo); ?>">
-                                        <input type="hidden" name="id" value="<?php echo (int) $n['id']; ?>">
-                                        <button class="btn btn-outline-secondary btn-sm" type="submit">Encerrar</button>
-                                    </form>
-                                    <?php endif; ?>
-                                </td>
-                            </tr>
-                        <?php endforeach; ?>
-                        </tbody>
-                    </table>
-                </div>
-                <?php endif; ?>
-                <script>
-                    (function () {
-                        const t = document.getElementById('tipo-nota'), c = document.getElementById('campo-qtd-nota');
-                        if (t && c) { const f = () => { c.style.display = t.value === 'defeito' ? '' : 'none'; }; t.addEventListener('change', f); f(); }
-                    })();
-                </script>
-            <?php endif; ?>
-        </details>
 
         <?php if ($entradasBloqueadas > 0): ?>
             <div class="alert alert-danger" role="alert">
@@ -657,7 +581,7 @@ if ($erroDetalhe === null) {
         <?php if ($substituidoPor !== null): ?>
         <?php elseif ($paradoDet): ?>
             <div class="alert alert-warning" role="alert">
-                ⏸ Este componente está marcado como <strong>Parado</strong> nas <a href="#notas">Notas</a>: o consumo aparece no saldo abaixo,
+                ⏸ Este componente está marcado como <strong>Parado</strong> no <a href="excesso.php?busca=<?php echo urlencode($codigo); ?>">Controle</a>: o consumo aparece no saldo abaixo,
                 mas o sistema não sugere compra até a nota ser encerrada.
             </div>
         <?php elseif ($encerradoDet): ?>
