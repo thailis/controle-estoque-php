@@ -289,22 +289,51 @@ function compararFotoPlanejamento(mysqli $conn, array $fotoAtual, DateTimeImmuta
             }
         }
         if ($salvar) {
-            mysqli_begin_transaction($conn);
-            $stmtDel = mysqli_prepare($conn, "DELETE FROM planejamento_foto WHERE data = ? OR data < ?");
-            $limite = $hoje->modify('-60 days')->format('Y-m-d');
-            mysqli_stmt_bind_param($stmtDel, 'ss', $hojeTxt, $limite);
-            mysqli_stmt_execute($stmtDel);
-            mysqli_stmt_close($stmtDel);
-            $stmtIns = mysqli_prepare($conn, "INSERT INTO planejamento_foto (data, codigo_componente, planta, seq, data_entrega, quantidade) VALUES (?, ?, ?, ?, ?, ?)");
+            // Monta as linhas da foto de hoje
+            $linhasFoto = [];
             foreach ($fotoAtual as $ch => $parcelasFoto) {
                 [$cod, $pl] = explode('|', $ch, 2);
                 foreach ($parcelasFoto as $seq => $pf) {
-                    mysqli_stmt_bind_param($stmtIns, 'sssisd', $hojeTxt, $cod, $pl, $seq, $pf[0], $pf[1]);
-                    mysqli_stmt_execute($stmtIns);
+                    $linhasFoto[] = [$cod, $pl, (int) $seq, $pf[0], round((float) $pf[1], 4)];
                 }
             }
-            mysqli_stmt_close($stmtIns);
-            mysqli_commit($conn);
+            // Só regrava se mudou desde a última gravação de hoje (1 leitura em vez de
+            // apagar e inserir tudo a cada acesso)
+            $stmtHoje = mysqli_prepare($conn, "SELECT TRIM(codigo_componente) AS c, COALESCE(TRIM(planta), '') AS p, seq, data_entrega, quantidade FROM planejamento_foto WHERE data = ? ORDER BY codigo_componente, planta, seq");
+            mysqli_stmt_bind_param($stmtHoje, 's', $hojeTxt);
+            mysqli_stmt_execute($stmtHoje);
+            $jaGravada = [];
+            foreach (mysqli_fetch_all(mysqli_stmt_get_result($stmtHoje), MYSQLI_ASSOC) as $lh) {
+                $jaGravada[] = $lh['c'] . '|' . $lh['p'] . '|' . (int) $lh['seq'] . '|' . substr((string) $lh['data_entrega'], 0, 10) . '|' . round((float) $lh['quantidade'], 4);
+            }
+            mysqli_stmt_close($stmtHoje);
+            $novaFoto = array_map(fn($l) => implode('|', $l), $linhasFoto);
+            sort($jaGravada);
+            sort($novaFoto);
+            if ($jaGravada !== $novaFoto) {
+                mysqli_begin_transaction($conn);
+                $stmtDel = mysqli_prepare($conn, "DELETE FROM planejamento_foto WHERE data = ? OR data < ?");
+                $limite = $hoje->modify('-60 days')->format('Y-m-d');
+                mysqli_stmt_bind_param($stmtDel, 'ss', $hojeTxt, $limite);
+                mysqli_stmt_execute($stmtDel);
+                mysqli_stmt_close($stmtDel);
+                // INSERT em lotes de 400 linhas (1 ida ao banco por lote — o banco fica
+                // longe do Render, linha a linha deixava a tela lenta)
+                foreach (array_chunk($linhasFoto, 400) as $lote) {
+                    $sqlLote = "INSERT INTO planejamento_foto (data, codigo_componente, planta, seq, data_entrega, quantidade) VALUES "
+                        . implode(', ', array_fill(0, count($lote), '(?, ?, ?, ?, ?, ?)'));
+                    $tiposLote = str_repeat('sssisd', count($lote));
+                    $valoresLote = [];
+                    foreach ($lote as $l) {
+                        array_push($valoresLote, $hojeTxt, $l[0], $l[1], $l[2], $l[3], $l[4]);
+                    }
+                    $stmtIns = mysqli_prepare($conn, $sqlLote);
+                    mysqli_stmt_bind_param($stmtIns, $tiposLote, ...$valoresLote);
+                    mysqli_stmt_execute($stmtIns);
+                    mysqli_stmt_close($stmtIns);
+                }
+                mysqli_commit($conn);
+            }
         }
     } catch (Throwable $e) {
         try { mysqli_rollback($conn); } catch (Throwable $e2) { /* nada */ }
