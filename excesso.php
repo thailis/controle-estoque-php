@@ -1,5 +1,5 @@
 <?php
-// excesso.php — Excesso e obsolescência + Fim de projeto
+// excesso.php — Controle (excesso e obsolescência) + Fim de projeto
 //
 // 1) FIM DE PROJETO (tabela projeto_fim): projeto da BOM + data de término. Vale no MRP
 //    inteiro (ver condicaoFimProjetoSql / carregarFimProjetoComponentes em mrp_calculo.php):
@@ -191,7 +191,7 @@ foreach ($linhas as $l) {
 
 if (($_GET['exportar'] ?? '') === 'csv' && $erro === null) {
     header('Content-Type: text/csv; charset=UTF-8');
-    header('Content-Disposition: attachment; filename="excesso-obsolescencia-' . date('Y-m-d') . '.csv"');
+    header('Content-Disposition: attachment; filename="controle-estoque-parado-' . date('Y-m-d') . '.csv"');
     echo "\xEF\xBB\xBF";
     $o = fopen('php://output', 'w');
     fputcsv($o, ['Componente', 'Descricao', 'Fornecedor', 'Projeto', 'Tipo', 'Estoque', 'Defeito', 'A chegar', 'Demanda 6 meses', 'Demanda total EDI', 'Cobertura (meses)', 'Qtd parada', 'Moeda', 'Net price', 'Valor parado', 'Fim projeto', 'Sobra no fim', 'Valor sobra'], ';', '"', '');
@@ -212,13 +212,18 @@ unset($qsBase['fim']);
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Excesso e obsolescência</title>
+    <title>Controle</title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
     <link href="assets/dashboard.css" rel="stylesheet">
     <style>
         .dashboard-container { max-width: 98vw !important; }
-        .tabela-exc td, .tabela-exc th { white-space: nowrap; vertical-align: middle; font-size: .82rem; }
-        .tabela-exc td.desc { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+        /* Colunas mais juntas (menos espaço lateral) */
+        .tabela-exc td, .tabela-exc th { white-space: nowrap; vertical-align: middle; font-size: .8rem; padding: 6px 8px !important; }
+        .tabela-exc th { font-size: .74rem; }
+        /* Texto longo vira "..." e aparece inteiro passando o mouse */
+        .tabela-exc td.desc { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+        .tabela-exc td.forn { max-width: 130px; overflow: hidden; text-overflow: ellipsis; }
+        .tabela-exc td.proj { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
     </style>
 </head>
 <body>
@@ -226,7 +231,7 @@ unset($qsBase['fim']);
         <div class="container-fluid dashboard-container d-flex flex-wrap align-items-center justify-content-between gap-3">
             <div>
                 <span class="eyebrow">Supply Chain • Estoque parado</span>
-                <h1>Excesso e obsolescência</h1>
+                <h1>Controle</h1>
                 <p class="mb-0">O que está parado hoje, o que vai sobrar no fim dos projetos e quanto vale</p>
             </div>
             <nav class="d-flex flex-wrap gap-2">
@@ -357,8 +362,8 @@ unset($qsBase['fim']);
                             <td><?php foreach ($l['tipos'] as $t): ?><span class="badge bg-<?php echo hx($rotTipo[$t][1]); ?> me-1" title="<?php echo hx($rotTipo[$t][2]); ?>"><?php echo hx($rotTipo[$t][0]); ?></span><?php endforeach; ?></td>
                             <td><strong><?php echo hx($l['codigo']); ?></strong><?php if ($l['antigos']): ?> <small class="text-muted">(+<?php echo hx(implode(', ', $l['antigos'])); ?>)</small><?php endif; ?><?php if ($l['parado']): ?> <span class="badge bg-light text-dark border">⏸</span><?php endif; ?></td>
                             <td class="desc" title="<?php echo hx($l['descricao']); ?>"><?php echo hx($l['descricao']); ?></td>
-                            <td><?php echo hx($l['fornecedores'] ?: '—'); ?></td>
-                            <td><?php echo hx($l['projetos'] ?: '—'); ?></td>
+                            <td class="forn" title="<?php echo hx($l['fornecedores']); ?>"><?php echo hx($l['fornecedores'] ?: '—'); ?></td>
+                            <td class="proj" title="<?php echo hx($l['projetos']); ?>"><?php echo hx($l['projetos'] ?: '—'); ?></td>
                             <td class="text-end"><?php echo nx($l['estoque']); ?><?php if ($l['defeito'] > 0): ?><small class="d-block text-danger">−<?php echo nx($l['defeito']); ?> defeito</small><?php endif; ?></td>
                             <td class="text-end"><?php echo $l['programado'] > 0 ? nx($l['programado']) : '—'; ?></td>
                             <td class="text-end"><?php echo nx($l['dem6']); ?></td>
