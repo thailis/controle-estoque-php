@@ -899,18 +899,11 @@ try {
             <div class="barra-projecao">
                 <div class="info">
                     <strong>Saldo dia a dia</strong> • <?php echo numeroBr($totalComponentes); ?> componente(s) • de <?php echo h($hoje->format('d/m/Y')); ?> até <?php echo h($dataLimite->format('d/m/Y')); ?> • coluna amarela = hoje
-                    <?php if (!empty($totalSimuladas)): ?>
-                        <?php if ($mostrarSimulacao): ?>
-                            • <span class="aviso-sim">🟢 COM simulação: <?php echo (int) $totalSimuladas; ?> entrada(s) simulada(s) em verde</span> (só pra você, não estão na Programação)
-                        <?php else: ?>
-                            • <span class="text-secondary fw-bold">⚪ SEM simulação</span> (saldo só com a Programação — <?php echo (int) $totalSimuladas; ?> entrada(s) simulada(s) escondida(s))
-                        <?php endif; ?>
-                    <?php endif; ?>
                 </div>
                 <?php if (!empty($totalSimuladas)): ?>
-                    <a class="btn btn-sm text-nowrap <?php echo $mostrarSimulacao ? 'btn-success' : 'btn-outline-secondary'; ?>"
+                    <a id="btn-alternar-sim" class="btn btn-sm text-nowrap <?php echo $mostrarSimulacao ? 'btn-success' : 'btn-outline-secondary'; ?>"
                        href="<?php echo h(urlComGeral(['sem_sim' => $mostrarSimulacao ? '1' : null])); ?>"
-                       title="<?php echo $mostrarSimulacao ? 'Agora: COM simulação. Clique pra ver o saldo SEM a simulação.' : 'Agora: SEM simulação. Clique pra ver o saldo COM a simulação.'; ?>">🔁 Alternar (<?php echo $mostrarSimulacao ? 'com' : 'sem'; ?> simulação)</a>
+                       title="<?php echo $mostrarSimulacao ? 'Agora: COM simulação. Clique pra ver o saldo SEM a simulação.' : 'Agora: SEM simulação. Clique pra ver o saldo COM a simulação.'; ?>">🔁 Alternar</a>
                 <?php endif; ?>
                 <form method="GET" class="d-flex align-items-center gap-2">
                     <?php foreach ($_GET as $chave => $valor): ?>
@@ -1063,6 +1056,36 @@ try {
 
         <?php endif; ?>
     </main>
+    <script>
+        // "Alternar" recarrega a página: guarda a rolagem da tabela (pros lados e pra
+        // baixo) e da página antes, e restaura depois — a tela fica no mesmo lugar.
+        (function () {
+            const CHAVE = 'evolucao_geral_scroll_alternar';
+            const caixa = document.querySelector('.scroll-wrapper');
+            const botao = document.getElementById('btn-alternar-sim');
+            if (botao) {
+                botao.addEventListener('click', function () {
+                    try {
+                        sessionStorage.setItem(CHAVE, JSON.stringify({
+                            x: caixa ? caixa.scrollLeft : 0,
+                            y: caixa ? caixa.scrollTop : 0,
+                            pagina: window.scrollY
+                        }));
+                    } catch (e) {}
+                });
+            }
+            let salvo = null;
+            try { salvo = JSON.parse(sessionStorage.getItem(CHAVE) || 'null'); sessionStorage.removeItem(CHAVE); } catch (e) { salvo = null; }
+            if (salvo) {
+                const restaurar = function () {
+                    if (caixa) { caixa.scrollLeft = salvo.x || 0; caixa.scrollTop = salvo.y || 0; }
+                    window.scrollTo(0, salvo.pagina || 0);
+                };
+                restaurar();
+                window.addEventListener('load', restaurar);
+            }
+        })();
+    </script>
     <script>
         // Marca/desmarca o componente clicado. A marcação fica guardada neste
         // navegador, então continua lá ao trocar de página, filtrar ou recarregar.
