@@ -145,6 +145,59 @@ function buscarPnsBom(mysqli $conn, array $materiais): array
     return $mapa;
 }
 
+// EDI x BOM pela planta: o EDI só gera demanda nas linhas da BOM do MESMO material
+// com a MESMA planta (ou sem planta) — mesma regra de condicaoPlantaEdiBomSql().
+// Devolve as combinações material|planta do arquivo que NÃO têm linha na BOM
+// (MRP <> N) pra essa planta: a demanda delas não entra em nenhum cálculo.
+function ediSemBomNaPlanta(mysqli $conn, array $entradas): array
+{
+    if (empty($entradas) || !tabelaTemColunaMrp($conn, 'bomnova', 'planta')) {
+        return [];
+    }
+    $materiais = array_values(array_unique(array_map(fn($e) => (string) $e['material'], $entradas)));
+    $plantasBom = [];   // material => [planta => true]
+    $bomSemPlanta = []; // material => true (linha sem planta vale pra qualquer planta)
+    $temBom = [];
+    foreach (array_chunk($materiais, 400) as $bloco) {
+        $ph = implode(',', array_fill(0, count($bloco), '?'));
+        $stmt = mysqli_prepare($conn, "
+            SELECT DISTINCT TRIM(material) AS material, TRIM(COALESCE(planta, '')) AS planta
+            FROM bomnova
+            WHERE TRIM(material) IN ($ph) AND (mrp IS NULL OR UPPER(TRIM(mrp)) <> 'N')
+        ");
+        mysqli_stmt_bind_param($stmt, str_repeat('s', count($bloco)), ...$bloco);
+        mysqli_stmt_execute($stmt);
+        foreach (mysqli_fetch_all(mysqli_stmt_get_result($stmt), MYSQLI_ASSOC) as $l) {
+            $temBom[$l['material']] = true;
+            if ($l['planta'] === '') { $bomSemPlanta[$l['material']] = true; }
+            else { $plantasBom[$l['material']][$l['planta']] = true; }
+        }
+        mysqli_stmt_close($stmt);
+    }
+    $problemas = []; // material|planta => [material, modelo, planta, quantidade, plantas da BOM]
+    foreach ($entradas as $e) {
+        $mat = (string) $e['material'];
+        $pl = trim((string) ($e['planta'] ?? ''));
+        if ($pl === '' || isset($bomSemPlanta[$mat]) || isset($plantasBom[$mat][$pl])) {
+            continue;
+        }
+        $chave = $mat . '|' . $pl;
+        if (!isset($problemas[$chave])) {
+            $lista = array_keys($plantasBom[$mat] ?? []);
+            sort($lista, SORT_STRING);
+            $problemas[$chave] = [
+                'material' => $mat,
+                'modelo' => (string) ($e['modelo'] ?? ''),
+                'planta' => $pl,
+                'quantidade' => 0.0,
+                'plantas_bom' => isset($temBom[$mat]) ? implode('/', $lista) : '',
+            ];
+        }
+        $problemas[$chave]['quantidade'] += (float) $e['quantidade'];
+    }
+    return array_values($problemas);
+}
+
 function calcularPeriodoSemana(int $semana): ?array
 {
     if ($semana >= 30 && $semana <= 53) {
@@ -268,7 +321,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
     // Planta vem SEMPRE da coluna "Planta" do arquivo (não há mais seleção na tela)
     $plantaImportacao = '';
 
-    if ($_FILES['arquivo_csv']['error'] !== UPLOAD_ERR_OK) {
+    if (!$ediTemPlanta) {
+        // Planta é obrigatória no EDI: sem a coluna no banco não dá pra gravar a planta
+        $mensagens[] = "❌ Importação bloqueada: a tabela edi ainda não tem a coluna planta no banco. Rode uma vez: ALTER TABLE controle_mrp.edi ADD COLUMN planta VARCHAR(10) NULL; — nada foi alterado.";
+    } elseif ($_FILES['arquivo_csv']['error'] !== UPLOAD_ERR_OK) {
         $mensagens[] = "❌ Erro no upload do arquivo.";
     } else {
         $planilha = lerPlanilhaEdi($_FILES['arquivo_csv']['tmp_name'], $nomeArquivo);
@@ -571,6 +627,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                         $mensagens[] = "✅ Importação concluída: $importados inserida(s), $erros erro(s)."
                             . ($plantasArquivo ? ' Planta: ' . implode(', ', $plantasArquivo) . '.' : ($ediTemPlanta ? ' (sem planta)' : ''))
                             . ($versaoId ? ' Versão guardada no Histórico EDI.' : (historicoEdiDisponivel($conn) ? '' : ' (Histórico EDI ainda não ativado — rode o SQL das tabelas.)'));
+
+                        // Aviso: EDI numa planta que a BOM do material não tem — importado,
+                        // mas a demanda NÃO entra no Planejamento / Evolução (não acha componente).
+                        $semBomPlanta = ediSemBomNaPlanta($conn, $entradas);
+                        if (!empty($semBomPlanta)) {
+                            $itensAviso = array_map(function ($p) {
+                                return $p['material'] . ($p['modelo'] !== '' ? ' (' . $p['modelo'] . ')' : '')
+                                    . ' planta ' . $p['planta'] . ' — ' . number_format($p['quantidade'], 0, ',', '.') . ' un'
+                                    . ($p['plantas_bom'] !== '' ? ', BOM só tem ' . $p['plantas_bom'] : ', material sem linha ativa na BOM');
+                            }, array_slice($semBomPlanta, 0, 20));
+                            $mensagens[] = '⚠️ ATENÇÃO: ' . count($semBomPlanta) . ' material(is) com EDI numa planta que não está na BOM — foi importado, mas a demanda NÃO entra no Planejamento nem na Evolução até a BOM ter essa planta (ou o EDI ser corrigido): '
+                                . implode('; ', $itensAviso) . (count($semBomPlanta) > 20 ? '; …' : '') . '.';
+                        }
                     } catch (Throwable $erroImport) {
                         mysqli_rollback($conn);
                         $mensagens[] = '❌ Erro na importação — nada foi alterado: ' . $erroImport->getMessage();
@@ -1828,7 +1897,7 @@ unset($r);
                     <?php if (!empty($mensagens)): ?>
                     <div class="mb-3">
                         <?php foreach ($mensagens as $msg): ?>
-                            <div><?php echo htmlspecialchars($msg); ?></div>
+                            <div<?php echo str_starts_with($msg, '⚠️ ATENÇÃO') ? ' class="alert alert-danger py-2 my-2 fw-semibold"' : ''; ?>><?php echo htmlspecialchars($msg); ?></div>
                         <?php endforeach; ?>
                     </div>
                     <?php endif; ?>
