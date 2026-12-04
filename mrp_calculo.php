@@ -466,6 +466,7 @@ if (!function_exists('carregarNotasComponentes')) {
             return $cache;
         }
         $cache = [];
+        try {
         if (!tabelaTemColunaMrp($conn, 'componente_nota', 'tipo')) {
             return $cache;
         }
@@ -482,6 +483,10 @@ if (!function_exists('carregarNotasComponentes')) {
                 $cache[$c]['parado'] = true;
             }
             $cache[$c]['notas'][] = $l;
+        }
+        } catch (Throwable $e) {
+            error_log('carregarNotasComponentes: ' . $e->getMessage());
+            $cache = [];
         }
         return $cache;
     }
@@ -513,10 +518,34 @@ if (!function_exists('textoNotasComponente')) {
 if (!function_exists('condicaoFimProjetoSql')) {
     function condicaoFimProjetoSql(mysqli $conn, string $aliasBom = 'b', string $aliasEdi = 'e'): string
     {
-        if (!tabelaTemColunaMrp($conn, 'projeto_fim', 'data_fim')) {
-            return '';
+        // Sem subconsulta dentro do JOIN (o TiDB não aceita bem): as datas de fim são
+        // lidas aqui e entram como condição fixa. Qualquer erro → sem filtro (não derruba a tela).
+        static $cache = [];
+        $chave = $aliasBom . '|' . $aliasEdi;
+        if (isset($cache[$chave])) {
+            return $cache[$chave];
         }
-        return " AND NOT EXISTS (SELECT 1 FROM projeto_fim pf WHERE UPPER(TRIM(pf.projeto)) = UPPER(TRIM({$aliasBom}.projeto)) AND {$aliasEdi}.data_inicio > pf.data_fim)";
+        $cache[$chave] = '';
+        try {
+            if (!tabelaTemColunaMrp($conn, 'projeto_fim', 'data_fim')) {
+                return '';
+            }
+            $partes = [];
+            $res = mysqli_query($conn, "SELECT TRIM(projeto) AS projeto, data_fim FROM projeto_fim WHERE projeto IS NOT NULL AND TRIM(projeto) <> '' AND data_fim IS NOT NULL");
+            while ($res && ($l = mysqli_fetch_assoc($res))) {
+                $proj = mysqli_real_escape_string($conn, mb_strtoupper((string) $l['projeto'], 'UTF-8'));
+                $fim = substr((string) $l['data_fim'], 0, 10);
+                if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $fim)) { continue; }
+                $partes[] = "(UPPER(TRIM(COALESCE({$aliasBom}.projeto, ''))) = '{$proj}' AND {$aliasEdi}.data_inicio > '{$fim}')";
+            }
+            if (!empty($partes)) {
+                $cache[$chave] = ' AND NOT (' . implode(' OR ', $partes) . ')';
+            }
+        } catch (Throwable $e) {
+            error_log('condicaoFimProjetoSql: ' . $e->getMessage());
+            $cache[$chave] = '';
+        }
+        return $cache[$chave];
     }
 }
 
@@ -530,6 +559,7 @@ if (!function_exists('carregarFimProjetoComponentes')) {
             return $cache;
         }
         $cache = [];
+        try {
         if (!tabelaTemColunaMrp($conn, 'projeto_fim', 'data_fim')) {
             return $cache;
         }
@@ -543,6 +573,10 @@ if (!function_exists('carregarFimProjetoComponentes')) {
             if ((int) $l['todos'] === 1 && $l['fim']) {
                 $cache[(string) $l['c']] = substr((string) $l['fim'], 0, 10);
             }
+        }
+        } catch (Throwable $e) {
+            error_log('carregarFimProjetoComponentes: ' . $e->getMessage());
+            $cache = [];
         }
         return $cache;
     }
@@ -758,6 +792,36 @@ function calcularParcelasCompraPlanejamento(
     };
 
     $leadDias = $frozenDias + $transitDias;
+
+    // Primeira chegada POSSÍVEL (pedido hoje + Lead Time + Transit Time; com janelas, a
+    // 1ª janela a partir daí). Só a falta ANTES dela é atraso — nenhuma compra chega a
+    // tempo. Com MRP_REPOR_ATRASO = false essa falta é baixada UMA vez, já no começo,
+    // a partir da 1ª chegada possível. Antes a baixa era feita dentro de cada revisão:
+    //  - se a revisão não gerava compra, a baixa era descartada e o saldo seguia
+    //    "devendo" o atraso — as revisões seguintes erravam a conta e o saldo ficava
+    //    negativo depois da 1ª chegada (ex.: furo de 12/01 a 02/03 sem compra);
+    //  - uma compra movida pra mesma janela via de novo o negativo de antes da 1ª
+    //    chegada e baixava o atraso duas vezes — o Estoque Mínimo furava entre janelas.
+    $iPrimeiraChegadaPossivel = min($n - 1, $leadDias);
+    if (!empty($janelasChegada)) {
+        $chaveMinChegada = $dias[$iPrimeiraChegadaPossivel]->format('Y-m-d');
+        foreach ($janelasChegada as $j) {
+            if ($j >= $chaveMinChegada && isset($indicePorData[$j])) {
+                $iPrimeiraChegadaPossivel = $indicePorData[$j];
+                break;
+            }
+        }
+    }
+    $atrasoInicial = 0.0;
+    if (!MRP_REPOR_ATRASO) {
+        $saldoAntesPrimeira = $iPrimeiraChegadaPossivel > 0 ? $saldoPorDia[$iPrimeiraChegadaPossivel - 1] : $saldoInicialPlanejamento;
+        $atrasoInicial = max(0.0, -$saldoAntesPrimeira);
+        if ($atrasoInicial > 0) {
+            for ($k = $iPrimeiraChegadaPossivel; $k < $n; $k++) {
+                $saldoPorDia[$k] += $atrasoInicial;
+            }
+        }
+    }
 
     // Ritmo da revisão: normalmente MENSAL. Se o Estoque Máximo for menor que 30 dias,
     // a revisão passa a ser a cada "Estoque Máximo" dias (mínimo 7 = semanal) — senão
@@ -982,8 +1046,9 @@ function calcularParcelasCompraPlanejamento(
         //    a compra cobre só a demanda dali em diante;
         //  - repor: nada é baixado — a "cobertura mínima" abaixo obriga a compra a zerar
         //    o negativo, ou seja, a compra cobre também o atraso.
-        $saldoAntesChegada = $iDisponibilidade > 0 ? $saldoLocal[$iDisponibilidade - 1] : $saldoInicialPlanejamento;
-        $atrasoNaoReposto = MRP_REPOR_ATRASO ? 0.0 : max(0.0, -$saldoAntesChegada);
+        // (O atraso de antes da 1ª chegada possível já foi baixado no começo — ver
+        // $atrasoInicial; aqui não baixa mais nada.)
+        $atrasoNaoReposto = 0.0;
         if ($atrasoNaoReposto > 0) {
             for ($k = $iDisponibilidade; $k < $n; $k++) {
                 $saldoLocal[$k] += $atrasoNaoReposto;
@@ -1178,6 +1243,11 @@ function calcularParcelasCompraPlanejamento(
     $saldoPorDiaChave = [];
     foreach ($dias as $i => $dia) {
         $saldoPorDiaChave[$dia->format('Y-m-d')] = $saldoPorDia[$i];
+    }
+
+    // Aviso na tela: o atraso baixado aparece na 1ª compra sugerida
+    if ($atrasoInicial > 0 && !empty($parcelas)) {
+        $parcelas[0]['atraso_nao_reposto'] += $atrasoInicial;
     }
 
     return ['parcelas' => $parcelas, 'saldo_por_dia' => $saldoPorDiaChave];
