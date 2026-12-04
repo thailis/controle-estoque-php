@@ -1097,13 +1097,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'sincron
         $compAberto = [];
         $resMapa = mysqli_query($connImp, "
             SELECT UPPER(TRIM(processo)) AS p, UPPER(TRIM(COALESCE(codigo_componente, ''))) AS c,
-                   MAX(CASE WHEN COALESCE(NULLIF(LOWER(TRIM(status)), ''), 'aberto') = 'aberto' THEN 1 ELSE 0 END) AS aberto
+                   MAX(CASE WHEN COALESCE(NULLIF(LOWER(TRIM(status)), ''), 'aberto') = 'aberto' THEN 1 ELSE 0 END) AS aberto,
+                   MAX(CASE WHEN LOWER(TRIM(COALESCE(status, ''))) = 'cancelado' THEN 0 ELSE 1 END) AS nao_cancelado
             FROM processos
             WHERE processo IS NOT NULL AND TRIM(processo) <> ''
             GROUP BY UPPER(TRIM(processo)), UPPER(TRIM(COALESCE(codigo_componente, '')))
         ");
+        // $procNaoCancelado[P] = P tem pelo menos uma linha que NÃO está cancelada
+        // (processo existente fora desse mapa = processo TODO cancelado)
+        $procNaoCancelado = [];
         while ($l = mysqli_fetch_assoc($resMapa)) {
             $procExiste[$l['p']] = true;
+            if ((int) $l['nao_cancelado'] === 1) { $procNaoCancelado[$l['p']] = true; }
             if ((int) $l['aberto'] === 1) {
                 $procAberto[$l['p']] = true;
                 if ($l['c'] !== '') { $compAberto[$l['p']][$l['c']] = true; }
@@ -1289,8 +1294,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'sincron
             $pKey = (string) $pend['p'];
             $cKey = (string) $pend['c'];
             $remover = false;
+            $motivoRemocao = '';
             if (isset($procAberto[$pKey])) {
                 $remover = !isset($compAberto[$pKey][$cKey]);
+            } elseif (isset($procExiste[$pKey]) && !isset($procNaoCancelado[$pKey])) {
+                // Processo TODO cancelado em Processos: a linha pendente sai (qualquer origem)
+                $remover = true;
+                $motivoRemocao = ' – processo cancelado';
             } elseif (!isset($procExiste[$pKey]) && !empty($procExiste) && $pend['origem'] === 'sync') {
                 $remover = true;
             }
@@ -1300,11 +1310,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'sincron
                 mysqli_stmt_execute($stmtRemove);
                 if (mysqli_stmt_affected_rows($stmtRemove) > 0) {
                     $sincRemovidas++;
-                    $sincRemovidasLista[] = $pend['componente_original'] . ' (' . $pend['processo_original'] . ')';
+                    $sincRemovidasLista[] = $pend['componente_original'] . ' (' . $pend['processo_original'] . $motivoRemocao . ')';
                 }
             }
         }
         mysqli_stmt_close($stmtRemove);
+
+        // Linhas ATENDIDAS de processo TODO cancelado: não são excluídas (já entraram
+        // no estoque) — vão pro aviso "Resolver à mão".
+        if (!empty($procExiste)) {
+            $resAtendCanc = mysqli_query($conn, "
+                SELECT UPPER(TRIM(processo)) AS p, TRIM(processo) AS processo_original,
+                       TRIM(codigo_componente) AS componente_original, data
+                FROM programacao
+                WHERE COALESCE(atendido, 0) = 1 AND processo IS NOT NULL AND TRIM(processo) <> ''
+            ");
+            while ($resAtendCanc && ($ac = mysqli_fetch_assoc($resAtendCanc))) {
+                if (isset($procExiste[$ac['p']]) && !isset($procNaoCancelado[$ac['p']])) {
+                    $dataAcTxt = $ac['data'] ? (new DateTimeImmutable($ac['data']))->format('d/m/Y') : 'sem data';
+                    $sincConflitoAtendida[] = $ac['componente_original'] . ' (' . $ac['processo_original'] . ' cancelado, ' . $dataAcTxt . ')';
+                }
+            }
+        }
 
         mysqli_commit($conn);
         mysqli_stmt_close($stmtBusca);
@@ -1721,7 +1748,7 @@ $flashMap = [
             . (int) ($_GET['sinc_exist'] ?? 0) . ' atualizada(s) com mudança (quantidade, preço, moeda ou planta), '
             . (int) ($_GET['sinc_semmud'] ?? 0) . ' já existiam sem nenhuma mudança.'
             . ((int) ($_GET['sinc_rem'] ?? 0) > 0
-                ? ' 🗑️ ' . (int) $_GET['sinc_rem'] . ' removida(s) por não estarem mais no processo: <strong>' . htmlspecialchars((string) ($_GET['sinc_rem_lista'] ?? ''), ENT_QUOTES, 'UTF-8') . '</strong>.'
+                ? ' 🗑️ ' . (int) $_GET['sinc_rem'] . ' removida(s) por não estarem mais no processo ou por processo cancelado: <strong>' . htmlspecialchars((string) ($_GET['sinc_rem_lista'] ?? ''), ENT_QUOTES, 'UTF-8') . '</strong>.'
                 : '')
             . ((int) ($_GET['sinc_cons'] ?? 0) > 0
                 ? ' 🧹 ' . (int) $_GET['sinc_cons'] . ' linha(s) excluída(s) para a quantidade bater com o processo (mesmo componente no mesmo processo/PO com PO ou processo em branco): <strong>' . htmlspecialchars((string) ($_GET['sinc_cons_lista'] ?? ''), ENT_QUOTES, 'UTF-8') . '</strong>.'
@@ -1742,7 +1769,7 @@ $flashMap = [
                 ? '<br>⚠️ Ficaram de fora por não ter PO no processo: <strong>' . htmlspecialchars((string) $_GET['sinc_sempo'], ENT_QUOTES, 'UTF-8') . '</strong> — preencha o PO em Processos e sincronize de novo.'
                 : '')
             . (trim((string) ($_GET['sinc_conf'] ?? '')) !== ''
-                ? '<br>⚠️ <strong>Resolver à mão:</strong> linha(s) <strong>Atendida(s)</strong> sobrando no mesmo processo (PO ou processo em branco) — não foram excluídas porque já entraram no estoque: <strong>' . htmlspecialchars((string) $_GET['sinc_conf'], ENT_QUOTES, 'UTF-8') . '</strong>.'
+                ? '<br>⚠️ <strong>Resolver à mão:</strong> linha(s) <strong>Atendida(s)</strong> sobrando no mesmo processo (PO ou processo em branco) ou de processo cancelado — não foram excluídas porque já entraram no estoque: <strong>' . htmlspecialchars((string) $_GET['sinc_conf'], ENT_QUOTES, 'UTF-8') . '</strong>.'
                 : '')
             . (trim((string) ($_GET['sinc_semdata'] ?? '')) !== ''
                 ? '<br>⚠️ Ficaram de fora por não ter ETA prevista no Follow: <strong>' . htmlspecialchars((string) $_GET['sinc_semdata'], ENT_QUOTES, 'UTF-8') . '</strong> — preencha a data prevista no Follow e sincronize de novo.'
