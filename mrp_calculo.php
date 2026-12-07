@@ -525,6 +525,36 @@ if (!function_exists('textoNotasComponente')) {
     }
 }
 
+// ---------- Volumes do projeto (tela Controle) ----------
+// Tabela projeto_volume: uma linha por SAP PN (= material da BOM/EDI) com SOP/EOP.
+// Fim do material = 31/12 do ano do EOP. Retorna [material => 'AAAA-12-31'].
+if (!function_exists('carregarFimPorMaterialMrp')) {
+    function carregarFimPorMaterialMrp(mysqli $conn): array
+    {
+        static $cache = null;
+        if ($cache !== null) {
+            return $cache;
+        }
+        $cache = [];
+        try {
+            if (!tabelaTemColunaMrp($conn, 'projeto_volume', 'sap_pn') || !tabelaTemColunaMrp($conn, 'projeto_volume', 'eop')) {
+                return $cache;
+            }
+            $res = mysqli_query($conn, "SELECT TRIM(sap_pn) AS m, MAX(eop) AS eop FROM projeto_volume WHERE sap_pn IS NOT NULL AND TRIM(sap_pn) <> '' AND eop IS NOT NULL GROUP BY TRIM(sap_pn)");
+            while ($res && ($l = mysqli_fetch_assoc($res))) {
+                $ano = (int) $l['eop'];
+                if ($ano >= 2000 && $ano <= 2100) {
+                    $cache[(string) $l['m']] = sprintf('%04d-12-31', $ano);
+                }
+            }
+        } catch (Throwable $e) {
+            error_log('carregarFimPorMaterialMrp: ' . $e->getMessage());
+            $cache = [];
+        }
+        return $cache;
+    }
+}
+
 // ---------- Fim de projeto (tela Excesso e obsolescência) ----------
 // Demanda do EDI DEPOIS do fim do projeto da linha da BOM é ignorada. Usar logo
 // depois do JOIN edi (junto com condicaoPlantaEdiBomSql). '' se a tabela não existir.
@@ -541,19 +571,30 @@ if (!function_exists('condicaoFimProjetoSql')) {
         $cache[$chave] = '';
         try {
             if (!preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $aliasBom) || !preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $aliasEdi)
-                || !tabelaTemColunaMrp($conn, 'projeto_fim', 'data_fim')
-                || !tabelaTemColunaMrp($conn, 'projeto_fim', 'projeto')
-                || !tabelaTemColunaMrp($conn, 'bomnova', 'projeto')
                 || !tabelaTemColunaMrp($conn, 'edi', 'data_inicio')) {
                 return '';
             }
             $partes = [];
-            $res = mysqli_query($conn, "SELECT TRIM(projeto) AS projeto, data_fim FROM projeto_fim WHERE projeto IS NOT NULL AND TRIM(projeto) <> '' AND data_fim IS NOT NULL");
-            while ($res && ($l = mysqli_fetch_assoc($res))) {
-                $proj = mysqli_real_escape_string($conn, mb_strtoupper((string) $l['projeto'], 'UTF-8'));
-                $fim = substr((string) $l['data_fim'], 0, 10);
-                if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $fim)) { continue; }
-                $partes[] = "(UPPER(TRIM(COALESCE({$aliasBom}.projeto, ''))) = '{$proj}' AND {$aliasEdi}.data_inicio > '{$fim}')";
+            // Antigo: fim por nome de projeto (projeto_fim), se a tabela existir
+            if (tabelaTemColunaMrp($conn, 'projeto_fim', 'data_fim') && tabelaTemColunaMrp($conn, 'projeto_fim', 'projeto')
+                && tabelaTemColunaMrp($conn, 'bomnova', 'projeto')) {
+                $res = mysqli_query($conn, "SELECT TRIM(projeto) AS projeto, data_fim FROM projeto_fim WHERE projeto IS NOT NULL AND TRIM(projeto) <> '' AND data_fim IS NOT NULL");
+                while ($res && ($l = mysqli_fetch_assoc($res))) {
+                    $proj = mysqli_real_escape_string($conn, mb_strtoupper((string) $l['projeto'], 'UTF-8'));
+                    $fim = substr((string) $l['data_fim'], 0, 10);
+                    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $fim)) { continue; }
+                    $partes[] = "(UPPER(TRIM(COALESCE({$aliasBom}.projeto, ''))) = '{$proj}' AND {$aliasEdi}.data_inicio > '{$fim}')";
+                }
+            }
+            // Novo: fim por material (SAP PN + EOP da tabela projeto_volume), agrupado por data
+            if (tabelaTemColunaMrp($conn, 'edi', 'material')) {
+                $porData = [];
+                foreach (carregarFimPorMaterialMrp($conn) as $mat => $fim) {
+                    $porData[$fim][] = "'" . mysqli_real_escape_string($conn, (string) $mat) . "'";
+                }
+                foreach ($porData as $fim => $mats) {
+                    $partes[] = "(TRIM({$aliasEdi}.material) IN (" . implode(',', $mats) . ") AND {$aliasEdi}.data_inicio > '{$fim}')";
+                }
             }
             if (!empty($partes)) {
                 $cache[$chave] = ' AND NOT (' . implode(' OR ', $partes) . ')';
@@ -566,8 +607,9 @@ if (!function_exists('condicaoFimProjetoSql')) {
     }
 }
 
-// Componente cujos projetos (linhas da BOM que planejam) TODOS têm fim cadastrado →
-// data do último fim. Depois dela não sugere compra. Quem tem algum projeto sem fim fica de fora.
+// Componente cujas linhas da BOM (que planejam) TODAS têm fim → data do último fim.
+// Fim da linha = EOP do material (projeto_volume) ou, se não tiver, fim do projeto (projeto_fim).
+// Depois dela não sugere compra. Quem tem alguma linha sem fim fica de fora.
 if (!function_exists('carregarFimProjetoComponentes')) {
     function carregarFimProjetoComponentes(mysqli $conn): array
     {
@@ -577,23 +619,35 @@ if (!function_exists('carregarFimProjetoComponentes')) {
         }
         $cache = [];
         try {
-        foreach ([['projeto_fim', 'data_fim'], ['projeto_fim', 'projeto'], ['bomnova', 'codigo_componente'], ['bomnova', 'projeto'], ['bomnova', 'mrp']] as [$tbF, $colF]) {
-            if (!tabelaTemColunaMrp($conn, $tbF, $colF)) {
-                if ($tbF !== 'projeto_fim') { error_log("carregarFimProjetoComponentes: falta a coluna {$tbF}.{$colF}"); }
+            foreach ([['bomnova', 'codigo_componente'], ['bomnova', 'material'], ['bomnova', 'projeto'], ['bomnova', 'mrp']] as [$tbF, $colF]) {
+                if (!tabelaTemColunaMrp($conn, $tbF, $colF)) {
+                    error_log("carregarFimProjetoComponentes: falta a coluna {$tbF}.{$colF}");
+                    return $cache;
+                }
+            }
+            $fimMat = carregarFimPorMaterialMrp($conn);
+            $fimProj = [];
+            if (tabelaTemColunaMrp($conn, 'projeto_fim', 'data_fim') && tabelaTemColunaMrp($conn, 'projeto_fim', 'projeto')) {
+                $res = mysqli_query($conn, "SELECT TRIM(projeto) AS p, MAX(data_fim) AS f FROM projeto_fim WHERE projeto IS NOT NULL AND data_fim IS NOT NULL GROUP BY TRIM(projeto)");
+                while ($res && ($l = mysqli_fetch_assoc($res))) { $fimProj[mb_strtoupper((string) $l['p'], 'UTF-8')] = substr((string) $l['f'], 0, 10); }
+            }
+            if (empty($fimMat) && empty($fimProj)) {
                 return $cache;
             }
-        }
-        $res = mysqli_query($conn, "SELECT TRIM(b.codigo_componente) AS c, MIN(CASE WHEN pf.data_fim IS NULL THEN 0 ELSE 1 END) AS todos, MAX(pf.data_fim) AS fim
-            FROM bomnova b
-            LEFT JOIN projeto_fim pf ON UPPER(TRIM(pf.projeto)) = UPPER(TRIM(b.projeto))
-            WHERE b.codigo_componente IS NOT NULL AND TRIM(b.codigo_componente) <> ''
-              AND (b.mrp IS NULL OR UPPER(TRIM(b.mrp)) <> 'N')
-            GROUP BY TRIM(b.codigo_componente)");
-        while ($res && ($l = mysqli_fetch_assoc($res))) {
-            if ((int) $l['todos'] === 1 && $l['fim']) {
-                $cache[(string) $l['c']] = substr((string) $l['fim'], 0, 10);
+            $res = mysqli_query($conn, "SELECT DISTINCT TRIM(codigo_componente) AS c, TRIM(COALESCE(material, '')) AS m, TRIM(COALESCE(projeto, '')) AS p
+                FROM bomnova
+                WHERE codigo_componente IS NOT NULL AND TRIM(codigo_componente) <> '' AND (mrp IS NULL OR UPPER(TRIM(mrp)) <> 'N')");
+            $semFim = [];
+            $maxFim = [];
+            while ($res && ($l = mysqli_fetch_assoc($res))) {
+                $c = (string) $l['c'];
+                $f = $fimMat[(string) $l['m']] ?? ($fimProj[mb_strtoupper((string) $l['p'], 'UTF-8')] ?? null);
+                if ($f === null) { $semFim[$c] = true; continue; }
+                if (!isset($maxFim[$c]) || $f > $maxFim[$c]) { $maxFim[$c] = $f; }
             }
-        }
+            foreach ($maxFim as $c => $f) {
+                if (!isset($semFim[$c])) { $cache[(string) $c] = $f; }
+            }
         } catch (Throwable $e) {
             error_log('carregarFimProjetoComponentes: ' . $e->getMessage());
             $cache = [];
