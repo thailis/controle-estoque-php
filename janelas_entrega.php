@@ -216,7 +216,7 @@ $fornecedoresBom = [];
 $resF = mysqli_query($conn, "SELECT DISTINCT UPPER(TRIM(fornecedor)) AS f FROM bomnova WHERE fornecedor IS NOT NULL AND TRIM(fornecedor) <> ''");
 while ($resF && ($l = mysqli_fetch_assoc($resF))) { $fornecedoresBom[$l['f']] = true; }
 
-$nomePlanta = ['2401' => 'GVT', '2402' => 'GRU', '2403' => 'Americana', '2404' => 'Camaçari'];
+$nomePlanta = ['2401' => 'GVT', '2402' => 'GRU', '2403' => 'AMC', '2404' => 'CMC'];
 ?>
 <!DOCTYPE html>
 <html lang="pt-BR">
