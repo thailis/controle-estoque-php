@@ -409,13 +409,13 @@ $sqlForn = "
     FROM parametros_compra p
     JOIN bomnova b ON TRIM(b.codigo_componente) = TRIM(p.codigo_componente)
     WHERE b.fornecedor IS NOT NULL AND TRIM(b.fornecedor) <> ''"
-    . ($busca !== '' ? " AND p.codigo_componente LIKE ?" : '') . "
+    . ($busca !== '' ? " AND (UPPER(p.codigo_componente) LIKE ? OR EXISTS (SELECT 1 FROM bomnova bpj WHERE TRIM(bpj.codigo_componente) = TRIM(p.codigo_componente) AND UPPER(COALESCE(bpj.projeto, '')) LIKE ?))" : '') . "
     ORDER BY fornecedor
 ";
 $stmtForn = mysqli_prepare($conn, $sqlForn);
 if ($busca !== '') {
-    $buscaLikeForn = "%$busca%";
-    mysqli_stmt_bind_param($stmtForn, 's', $buscaLikeForn);
+    $buscaLikeForn = '%' . mb_strtoupper($busca, 'UTF-8') . '%';
+    mysqli_stmt_bind_param($stmtForn, 'ss', $buscaLikeForn, $buscaLikeForn);
 }
 mysqli_stmt_execute($stmtForn);
 $resForn = mysqli_stmt_get_result($stmtForn);
@@ -434,11 +434,12 @@ $condicoes = [];
 $params = [];
 $tipos = '';
 
+// Busca livre: componente OU projeto (da BOM), sem diferenciar maiúscula/minúscula
 if ($busca !== '') {
-    $condicoes[] = "p.codigo_componente LIKE ?";
-    $buscaLike = "%$busca%";
-    $params[] = $buscaLike;
-    $tipos .= 's';
+    $condicoes[] = "(UPPER(p.codigo_componente) LIKE ? OR EXISTS (SELECT 1 FROM bomnova bpj WHERE TRIM(bpj.codigo_componente) = TRIM(p.codigo_componente) AND UPPER(COALESCE(bpj.projeto, '')) LIKE ?))";
+    $buscaLike = '%' . mb_strtoupper($busca, 'UTF-8') . '%';
+    array_push($params, $buscaLike, $buscaLike);
+    $tipos .= 'ss';
 }
 
 if ($fornecedorFiltro !== '') {
@@ -809,7 +810,7 @@ if (!empty($rows)) {
         <div class="card p-2 mb-3">
             <form method="GET" class="row g-2 align-items-center">
                 <div class="col-auto flex-grow-1">
-                    <input type="text" name="busca" class="form-control" placeholder="Buscar por componente..." value="<?php echo h($busca); ?>">
+                    <input type="text" name="busca" class="form-control" placeholder="Buscar por componente ou projeto..." value="<?php echo h($busca); ?>">
                 </div>
                 <div class="col-auto">
                     <select name="fornecedor" class="form-select" onchange="this.form.submit()">
