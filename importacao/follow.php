@@ -400,9 +400,10 @@ $busca = isset($_GET['busca']) ? trim($_GET['busca']) : '';
 $filtroStatus = isset($_GET['status']) ? trim($_GET['status']) : 'aberto'; // aberto | todos | pendente | integrado
 $filtroCondicao = isset($_GET['condicao']) ? trim($_GET['condicao']) : 'todos'; // todos | em_tempo | atencao | atrasado
 // Categoria vem de Processos (tooling / project / other...)
-$filtroCategoria = trim($_GET['categoria'] ?? '');
+// Sem diferenciar maiúscula/minúscula: "Release", "release" e "RELEASE" viram uma opção só (RELEASE)
+$filtroCategoria = mb_strtoupper(trim($_GET['categoria'] ?? ''), 'UTF-8');
 $categoriasDisponiveis = [];
-$resCategorias = mysqli_query($conn, "SELECT DISTINCT TRIM(categoria) AS categoria FROM processos WHERE categoria IS NOT NULL AND TRIM(categoria) <> '' ORDER BY categoria");
+$resCategorias = mysqli_query($conn, "SELECT DISTINCT UPPER(TRIM(categoria)) AS categoria FROM processos WHERE categoria IS NOT NULL AND TRIM(categoria) <> '' ORDER BY 1");
 if ($resCategorias) {
     while ($l = mysqli_fetch_assoc($resCategorias)) { $categoriasDisponiveis[] = $l['categoria']; }
 }
@@ -455,7 +456,7 @@ if ($filtroCondicao === 'em_tempo') {
 }
 
 if ($filtroCategoria !== '') {
-    $condicoes[] = "EXISTS (SELECT 1 FROM processos pcat WHERE pcat.processo = f.processo AND TRIM(pcat.categoria) = ?)";
+    $condicoes[] = "EXISTS (SELECT 1 FROM processos pcat WHERE pcat.processo = f.processo AND UPPER(TRIM(pcat.categoria)) = ?)";
     $params[] = $filtroCategoria;
     $tipos .= 's';
 }
