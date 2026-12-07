@@ -94,6 +94,28 @@ $tabelaNotaOk = tabelaTemColunaMrp($conn, 'componente_nota', 'tipo');
 // Coluna referencia: NULL = componente; 'processo' / 'po' = nota livre (não mexe no MRP)
 $colRefNotaOk = $tabelaNotaOk && tabelaTemColunaMrp($conn, 'componente_nota', 'referencia');
 const NOTA_REFS = ['processo' => 'Processo', 'po' => 'PO'];
+// Coluna finalizado: nota finalizada fica na lista mas perde o efeito (defeito volta pro estoque, parado volta a sugerir compra)
+$colFinOk = $tabelaNotaOk && tabelaTemColunaMrp($conn, 'componente_nota', 'finalizado');
+
+// ---------- Situação da nota: Pendente ⇄ Finalizado (por nota) ----------
+if ($colFinOk && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'alternar_situacao_nota') {
+    exigirComprador();
+    $codNota = trim((string) ($_POST['codigo'] ?? ''));
+    $idNota = (int) ($_POST['id'] ?? 0);
+    $voltaQs = (string) ($_POST['voltar'] ?? '');
+    $autor = mb_substr(trim(nomeUsuarioLogado()), 0, 100);
+    $agoraSp = (new DateTimeImmutable('now', new DateTimeZone('America/Sao_Paulo')))->format('Y-m-d H:i:s');
+    $stmtN = mysqli_prepare($conn, "UPDATE componente_nota
+        SET finalizado_em = CASE WHEN COALESCE(finalizado, 0) = 1 THEN NULL ELSE ? END,
+            finalizado_por = CASE WHEN COALESCE(finalizado, 0) = 1 THEN NULL ELSE ? END,
+            finalizado = CASE WHEN COALESCE(finalizado, 0) = 1 THEN 0 ELSE 1 END -- por último: o MySQL/TiDB aplica o SET em ordem
+        WHERE id = ? AND TRIM(codigo_componente) = ? AND ativo = 1");
+    mysqli_stmt_bind_param($stmtN, 'ssis', $agoraSp, $autor, $idNota, $codNota);
+    mysqli_stmt_execute($stmtN);
+    mysqli_stmt_close($stmtN);
+    header('Location: excesso.php' . ($voltaQs !== '' ? '?' . $voltaQs : '') . '#c-' . rawurlencode($codNota));
+    exit;
+}
 
 // ---------- Encerrar nota (volta o estoque do defeito / volta a sugerir compra) ----------
 if ($tabelaNotaOk && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'encerrar_nota_controle') {
@@ -365,6 +387,24 @@ try {
             $notasLivres[] = $l;
         }
     }
+    // Notas de componente do Controle (pendentes E finalizadas). O MRP só usa as pendentes
+    // (carregarNotasComponentes); aqui as finalizadas continuam aparecendo, com o botão verde.
+    $notasCtl = [];
+    $resN = mysqli_query($conn, "SELECT id, TRIM(codigo_componente) AS c, tipo, quantidade, texto, criado_por, criado_em"
+        . ($colFinOk ? ", COALESCE(finalizado, 0) AS finalizado, finalizado_em, finalizado_por" : ", 0 AS finalizado, NULL AS finalizado_em, NULL AS finalizado_por")
+        . " FROM componente_nota WHERE ativo = 1"
+        . ($colRefNotaOk ? " AND (referencia IS NULL OR TRIM(referencia) = '' OR referencia = 'componente')" : '')
+        . " ORDER BY criado_em DESC");
+    while ($resN && ($l = mysqli_fetch_assoc($resN))) {
+        $c = (string) $l['c'];
+        $notasCtl[$c] ??= ['defeito' => 0.0, 'parado' => false, 'notas' => []];
+        if ((int) $l['finalizado'] === 0) {
+            if ($l['tipo'] === 'defeito') { $notasCtl[$c]['defeito'] += (float) $l['quantidade']; }
+            if ($l['tipo'] === 'parado') { $notasCtl[$c]['parado'] = true; }
+        }
+        $notasCtl[$c]['notas'][] = $l;
+    }
+    $notas = $notasCtl;
     $fimComp = carregarFimProjetoComponentes($conn);
 
     // Substituição: o código antigo é consumido pelo novo → soma no novo e sai da lista
@@ -377,7 +417,7 @@ try {
         $antigos = codigosAntigosDe($subs, $c);
         foreach ($antigos as $a) { $est += $estoque[$a] ?? 0.0; $pr += $prog[$a] ?? 0.0; }
         $defeito = (float) ($notas[$c]['defeito'] ?? 0);
-        $est -= $defeito; // defeito fica fora (está nas Notas do componente)
+        $est -= $defeito; // defeito PENDENTE fica fora do estoque
         $demTotal = (float) ($dem[$c]['total'] ?? 0);
         $dem6 = (float) ($dem[$c]['seis'] ?? 0);
         $fim = $fimComp[$c] ?? null;
@@ -410,9 +450,11 @@ try {
             'antigos' => $antigos, 'parado' => !empty($notas[$c]['parado']),
             'notas' => $notas[$c]['notas'] ?? [],
             'tipos_nota' => $tiposNota,
+            'pendentes' => count(array_filter($notas[$c]['notas'], fn($n) => (int) $n['finalizado'] === 0)),
         ];
     }
-    usort($linhas, fn($a, $b) => [max($b['valor_parado'] ?? 0, $b['valor_sobra'] ?? 0), $a['codigo']] <=> [max($a['valor_parado'] ?? 0, $a['valor_sobra'] ?? 0), $b['codigo']]);
+    // Quem tem nota pendente primeiro; depois pelo código
+    usort($linhas, fn($a, $b) => [$b['pendentes'] > 0, $a['codigo']] <=> [$a['pendentes'] > 0, $b['codigo']]);
 } catch (Throwable $e) {
     error_log('excesso.php: ' . $e->getMessage());
     $erro = 'Não foi possível carregar os dados.';
@@ -436,7 +478,7 @@ if (($_GET['exportar'] ?? '') === 'csv' && $erro === null) {
     foreach ($linhas as $l) {
         fputcsv($o, [$l['codigo'], $l['descricao'], $l['fornecedores'], $l['projetos'], implode(' + ', $l['tipos']), nx($l['estoque']), nx($l['defeito']), nx($l['programado']), nx($l['dem6']), nx($l['dem_total']),
             $l['cobertura'] !== null ? nx($l['cobertura'], 1) : 'sem demanda', nx($l['qtd_parada']), $l['moeda'], $l['preco'] !== null ? nx($l['preco'], 4) : '', $l['valor_parado'] !== null ? nx($l['valor_parado'], 2) : '',
-            $l['fim'] ? date('d/m/Y', strtotime($l['fim'])) : '', implode(' | ', array_map(fn($n) => $n['tipo'] . ': ' . $n['texto'], $l['notas']))], ';', '"', '');
+            $l['fim'] ? date('d/m/Y', strtotime($l['fim'])) : '', implode(' | ', array_map(fn($n) => ((int) $n['finalizado'] === 1 ? '[finalizado] ' : '[pendente] ') . $n['tipo'] . ': ' . $n['texto'], $l['notas']))], ';', '"', '');
     }
     fclose($o);
     exit;
@@ -464,7 +506,9 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
         .tabela-exc td.forn { max-width: 130px; overflow: hidden; text-overflow: ellipsis; }
         .tabela-exc td.proj { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
         .tabela-exc td.col-nota-tipo { min-width: 90px; }
-        .tabela-exc td.col-nota { min-width: 280px; max-width: 360px; white-space: normal; }
+        .tabela-exc td.col-nota, .tabela-exc th.col-nota { width: 100%; min-width: 320px; white-space: normal; }
+        .tabela-exc .btn-sit { font-size: .72rem; padding: 2px 8px; white-space: nowrap; }
+        .tabela-exc tr.linha-comp > td { border-top: 2px solid #dee2e6; }
         .tabela-exc .nota-ativa { max-width: 360px; margin-bottom: 2px; white-space: normal; }
         /* Projetos e volumes: largura pelo conteúdo, espaço igual entre colunas, título quebra em 2 linhas */
         .tabela-vol { width: auto; min-width: 100%; }
@@ -623,7 +667,7 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
                 <div>
                     <span class="eyebrow text-primary">Lista</span>
                     <h2><?php echo count($linhas); ?> componente(s) com nota</h2>
-                    <p>Só os componentes incluídos em "Nova nota" (ativa). Encerrar a nota (✕) tira da lista. Estoque já sem o que está em Defeito. Demanda = EDI pendente × consumo da BOM, sem o que é depois do fim do projeto.</p>
+                    <p>Só os componentes incluídos em "Nova nota". Situação por nota: 🟡 Pendente ⇄ ✅ Finalizado (finalizado: defeito volta pro estoque do MRP, parado volta a sugerir compra). ✕ tira a nota da lista. Estoque já sem o que está em Defeito. Demanda = EDI pendente × consumo da BOM, sem o que é depois do fim do projeto.</p>
                 </div>
                 <div class="d-flex gap-2">
                     <form method="GET" class="d-flex gap-2">
@@ -645,53 +689,52 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
                 <table class="table tabela-exc align-middle mb-0">
                     <thead>
                         <tr>
-                            <th title="Situação do estoque (informativo)">Situação</th><th>Código</th><th>Descrição</th><th>Fornecedor</th><th>Projeto</th>
+                            <th title="Clique pra alternar. Finalizado: defeito volta pro estoque do MRP, parado volta a sugerir compra, nota só fica marcada">Situação</th><th>Código</th><th>Descrição</th><th>Fornecedor</th><th>Projeto</th>
                             <th class="text-end">Estoque</th><th class="text-end" title="Programação em aberto (ainda vai chegar)">A chegar</th>
-                            <th class="text-end">Demanda <?php echo EXCESSO_MESES; ?>m</th><th class="text-end" title="Estoque ÷ média mensal da demanda dos próximos <?php echo EXCESSO_MESES; ?> meses">Cobertura</th>
-                            <th class="text-end" title="Obsoleto: todo o estoque. Excesso: estoque − demanda <?php echo EXCESSO_MESES; ?> meses">Qtd parada</th>
-                            <th class="text-end">Net price</th><th class="text-end">Valor parado</th>
-                            <th class="text-center">Fim projeto</th><th>Tipo nota</th><th>Nota</th><th></th>
+                            <th>Tipo nota</th><th class="col-nota">Nota</th><th></th>
                         </tr>
                     </thead>
                     <tbody>
                     <?php if (empty($linhas)): ?>
-                        <tr><td colspan="16" class="empty-state">Nenhum componente com nota ativa<?php echo $tipoFiltro !== 'todos' || $busca !== '' || $fornFiltro !== '' ? ' nesse filtro' : ' — inclua em "Nova nota" acima'; ?>.</td></tr>
-                    <?php else: foreach ($linhas as $l): ?>
-                        <tr id="c-<?php echo hx($l['codigo']); ?>">
-                            <td><?php foreach ($l['tipos'] as $t): ?><span class="badge bg-<?php echo hx($rotTipo[$t][1]); ?> me-1" title="<?php echo hx($rotTipo[$t][2]); ?>"><?php echo hx($rotTipo[$t][0]); ?></span><?php endforeach; ?><?php if (empty($l['tipos'])): ?><span class="text-muted small">—</span><?php endif; ?></td>
-                            <td><strong><?php echo hx($l['codigo']); ?></strong><?php if ($l['antigos']): ?> <small class="text-muted">(+<?php echo hx(implode(', ', $l['antigos'])); ?>)</small><?php endif; ?><?php if ($l['parado']): ?> <span class="badge bg-light text-dark border">⏸</span><?php endif; ?></td>
-                            <td class="desc" title="<?php echo hx($l['descricao']); ?>"><?php echo hx($l['descricao']); ?></td>
-                            <td class="forn" title="<?php echo hx($l['fornecedores']); ?>"><?php echo hx($l['fornecedores'] ?: '—'); ?></td>
-                            <td class="proj" title="<?php echo hx($l['projetos']); ?>"><?php echo hx($l['projetos'] ?: '—'); ?></td>
-                            <td class="text-end"><?php echo nx($l['estoque']); ?><?php if ($l['defeito'] > 0): ?><small class="d-block text-danger">−<?php echo nx($l['defeito']); ?> defeito</small><?php endif; ?></td>
-                            <td class="text-end"><?php echo $l['programado'] > 0 ? nx($l['programado']) : '—'; ?></td>
-                            <td class="text-end"><?php echo nx($l['dem6']); ?></td>
-                            <td class="text-end"><?php echo $l['cobertura'] !== null ? nx($l['cobertura'], 1) . ' m' : '<span class="text-muted">sem demanda</span>'; ?></td>
-                            <td class="text-end"><strong><?php echo $l['qtd_parada'] > 0 ? nx($l['qtd_parada']) : '—'; ?></strong></td>
-                            <td class="text-end"><?php echo $l['preco'] !== null ? hx($l['moeda']) . ' ' . nx($l['preco'], 4) : '<span class="text-muted" title="Sem Net Price na BOM">—</span>'; ?></td>
-                            <td class="text-end"><strong><?php echo $l['valor_parado'] !== null && $l['qtd_parada'] > 0 ? hx($l['moeda']) . ' ' . nx($l['valor_parado'], 2) : '—'; ?></strong></td>
-                            <td class="text-center"><?php echo $l['fim'] ? hx(date('d/m/Y', strtotime($l['fim']))) : '—'; ?></td>
-                            <td class="col-nota-tipo"><?php foreach ($l['tipos_nota'] as $tn): ?><div class="small"><?php echo hx($rotNotaTipo[$tn] ?? $tn); ?></div><?php endforeach; ?></td>
-                            <td class="col-nota">
-                                <?php foreach ($l['notas'] as $n): ?>
-                                    <div class="small text-truncate nota-ativa" title="<?php echo hx(($n['criado_por'] ?: '') . ' · ' . date('d/m/Y', strtotime((string) $n['criado_em'])) . ': ' . $n['texto']); ?>">
-                                        <span class="badge <?php echo $n['tipo'] === 'defeito' ? 'bg-danger' : ($n['tipo'] === 'parado' ? 'bg-warning text-dark' : 'bg-secondary'); ?>"><?php echo $n['tipo'] === 'defeito' ? '⚠ ' . nx($n['quantidade']) : ($n['tipo'] === 'parado' ? '⏸' : '📝'); ?></span>
-                                        <?php echo hx($n['texto']); ?>
-                                        <?php if ($tabelaNotaOk): ?>
-                                        <form method="POST" class="d-inline m-0" onsubmit="return confirm('Encerrar esta nota? <?php echo $n['tipo'] === 'defeito' ? 'A quantidade volta pro estoque do MRP.' : ($n['tipo'] === 'parado' ? 'O componente volta a ter sugestão de compra.' : ''); ?>');">
-                                            <input type="hidden" name="acao" value="encerrar_nota_controle">
-                                            <input type="hidden" name="codigo" value="<?php echo hx($l['codigo']); ?>">
-                                            <input type="hidden" name="id" value="<?php echo (int) $n['id']; ?>">
-                                            <input type="hidden" name="voltar" value="<?php echo hx(http_build_query($qsBase)); ?>">
-                                            <button type="submit" class="btn btn-link btn-sm p-0 text-danger text-decoration-none" title="Encerrar nota">✕</button>
-                                        </form>
-                                        <?php endif; ?>
-                                    </div>
-                                <?php endforeach; ?>
+                        <tr><td colspan="10" class="empty-state">Nenhum componente com nota ativa<?php echo $tipoFiltro !== 'todos' || $busca !== '' || $fornFiltro !== '' ? ' nesse filtro' : ' — inclua em "Nova nota" acima'; ?>.</td></tr>
+                    <?php else: foreach ($linhas as $l): $nN = max(1, count($l['notas'])); foreach (array_values($l['notas']) as $iN => $n): $fin = (int) $n['finalizado'] === 1; ?>
+                        <tr<?php echo $iN === 0 ? ' id="c-' . hx($l['codigo']) . '" class="linha-comp"' : ''; ?>>
+                            <td class="col-sit">
+                                <?php if ($colFinOk): ?>
+                                <form method="POST" class="m-0">
+                                    <input type="hidden" name="acao" value="alternar_situacao_nota">
+                                    <input type="hidden" name="codigo" value="<?php echo hx($l['codigo']); ?>">
+                                    <input type="hidden" name="id" value="<?php echo (int) $n['id']; ?>">
+                                    <input type="hidden" name="voltar" value="<?php echo hx(http_build_query($qsBase)); ?>">
+                                    <button type="submit" class="btn btn-sm <?php echo $fin ? 'btn-success' : 'btn-warning'; ?> btn-sit"
+                                        title="<?php echo hx($fin ? 'Finalizado' . ($n['finalizado_por'] ? ' por ' . $n['finalizado_por'] : '') . ($n['finalizado_em'] ? ' em ' . date('d/m/Y', strtotime((string) $n['finalizado_em'])) : '') . ' — clique pra voltar a Pendente' : ($n['tipo'] === 'defeito' ? 'Clique pra finalizar: a quantidade volta pro estoque do MRP' : ($n['tipo'] === 'parado' ? 'Clique pra finalizar: volta a sugerir compra no Planejamento' : 'Clique pra finalizar a nota'))); ?>"><?php echo $fin ? '✅ Finalizado' : '🟡 Pendente'; ?></button>
+                                </form>
+                                <?php else: ?><span class="text-muted small" title="Falta a coluna finalizado em componente_nota">—</span><?php endif; ?>
                             </td>
-                            <td><a class="btn btn-outline-primary btn-sm" href="detalhe_componente.php?codigo=<?php echo urlencode($l['codigo']); ?>">Detalhe</a></td>
+                            <?php if ($iN === 0): $rs = $nN > 1 ? ' rowspan="' . $nN . '"' : ''; ?>
+                            <td<?php echo $rs; ?>><strong><?php echo hx($l['codigo']); ?></strong><?php if ($l['antigos']): ?> <small class="text-muted">(+<?php echo hx(implode(', ', $l['antigos'])); ?>)</small><?php endif; ?></td>
+                            <td<?php echo $rs; ?> class="desc" title="<?php echo hx($l['descricao']); ?>"><?php echo hx($l['descricao']); ?></td>
+                            <td<?php echo $rs; ?> class="forn" title="<?php echo hx($l['fornecedores']); ?>"><?php echo hx($l['fornecedores'] ?: '—'); ?></td>
+                            <td<?php echo $rs; ?> class="proj" title="<?php echo hx($l['projetos']); ?>"><?php echo hx($l['projetos'] ?: '—'); ?></td>
+                            <td<?php echo $rs; ?> class="text-end"><?php echo nx($l['estoque']); ?><?php if ($l['defeito'] > 0): ?><small class="d-block text-danger">−<?php echo nx($l['defeito']); ?> defeito</small><?php endif; ?></td>
+                            <td<?php echo $rs; ?> class="text-end"><?php echo $l['programado'] > 0 ? nx($l['programado']) : '—'; ?></td>
+                            <?php endif; ?>
+                            <td class="col-nota-tipo<?php echo $fin ? ' text-muted' : ''; ?>"><span class="small"><?php echo hx($rotNotaTipo[$n['tipo']] ?? $n['tipo']); ?><?php echo $n['tipo'] === 'defeito' ? ' ' . nx($n['quantidade']) : ''; ?></span></td>
+                            <td class="col-nota<?php echo $fin ? ' text-muted' : ''; ?>">
+                                <span class="small" title="<?php echo hx(($n['criado_por'] ?: '') . ' · ' . date('d/m/Y', strtotime((string) $n['criado_em']))); ?>"><?php echo hx($n['texto']); ?></span>
+                                <form method="POST" class="d-inline m-0" onsubmit="return confirm('Tirar esta nota da lista?<?php echo !$fin && $n['tipo'] === 'defeito' ? ' A quantidade volta pro estoque do MRP.' : (!$fin && $n['tipo'] === 'parado' ? ' O componente volta a ter sugestão de compra.' : ''); ?>');">
+                                    <input type="hidden" name="acao" value="encerrar_nota_controle">
+                                    <input type="hidden" name="codigo" value="<?php echo hx($l['codigo']); ?>">
+                                    <input type="hidden" name="id" value="<?php echo (int) $n['id']; ?>">
+                                    <input type="hidden" name="voltar" value="<?php echo hx(http_build_query($qsBase)); ?>">
+                                    <button type="submit" class="btn btn-link btn-sm p-0 ms-1 text-danger text-decoration-none" title="Tirar da lista">✕</button>
+                                </form>
+                            </td>
+                            <?php if ($iN === 0): ?>
+                            <td<?php echo $rs; ?>><a class="btn btn-outline-primary btn-sm" href="detalhe_componente.php?codigo=<?php echo urlencode($l['codigo']); ?>">Detalhe</a></td>
+                            <?php endif; ?>
                         </tr>
-                    <?php endforeach; endif; ?>
+                    <?php endforeach; endforeach; endif; ?>
                     </tbody>
                 </table>
             </div>

@@ -485,6 +485,8 @@ if (!function_exists('carregarNotasComponentes')) {
         }
         // Notas por Processo / PO (coluna referencia preenchida) são livres e não entram no MRP
         $soComponente = tabelaTemColunaMrp($conn, 'componente_nota', 'referencia') ? " AND (referencia IS NULL OR TRIM(referencia) = '' OR referencia = 'componente')" : '';
+        // Nota finalizada (Controle) não tem mais efeito: defeito volta pro estoque, parado volta a sugerir compra
+        if (tabelaTemColunaMrp($conn, 'componente_nota', 'finalizado')) { $soComponente .= " AND COALESCE(finalizado, 0) = 0"; }
         $res = mysqli_query($conn, "SELECT id, TRIM(codigo_componente) AS c, COALESCE(TRIM(planta), '') AS planta, tipo, quantidade, texto, criado_por, criado_em FROM componente_nota WHERE ativo = 1{$soComponente} ORDER BY criado_em DESC");
         while ($res && ($l = mysqli_fetch_assoc($res))) {
             $c = (string) $l['c'];
