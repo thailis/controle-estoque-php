@@ -1119,7 +1119,7 @@ switch ($_GET['sim'] ?? '') {
         <?php elseif ($mudancas['data_ref'] === null): ?>
             <div class="alert alert-light border py-2 small">🕑 <strong>O que mudou:</strong> a primeira foto das sugestões foi guardada hoje — a partir do próximo dia esta tela mostra o que mudou.</div>
         <?php else: ?>
-        <details class="table-card mb-4 p-3" <?php echo !empty($itensMud) ? 'open' : ''; ?>>
+        <details class="table-card mb-4 p-3">
             <summary class="fw-bold" style="cursor:pointer">
                 O que mudou desde <?php echo h($mudancas['data_ref']->format('d/m/Y')); ?>
                 <?php if (empty($itensMud)): ?><span class="text-muted fw-normal">— nada mudou nos próximos <?php echo $meses; ?> meses</span><?php endif; ?>
