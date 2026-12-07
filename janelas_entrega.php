@@ -308,7 +308,7 @@ $nomePlanta = ['2401' => 'GVT', '2402' => 'GRU', '2403' => 'Americana', '2404' =
                         $proxR = gerarJanelasRegra(substr((string) $r['data_inicio'], 0, 10), (int) $r['intervalo_semanas'], $hoje, $fim); ?>
                         <tr>
                             <td class="text-start"><strong><?php echo hj($r['fornecedor']); ?></strong><?php if (!isset($fornecedoresBom[mb_strtoupper($r['fornecedor'], 'UTF-8')])): ?> <span class="badge bg-warning-subtle text-dark border" title="Esse nome não aparece na coluna Fornecedor da BOM — a regra não vai ser usada até o nome bater">não está na BOM</span><?php endif; ?></td>
-                            <td><?php echo hj($r['planta'] . (isset($nomePlanta[$r['planta']]) ? ' — ' . $nomePlanta[$r['planta']] : '')); ?></td>
+                            <td><?php echo hj($r['planta']); ?></td>
                             <?php $idRegra = $r['fornecedor'] . '|' . $r['planta']; ?>
                             <td class="celula-editavel" data-id="<?php echo hj($idRegra); ?>" data-campo="intervalo" data-valor-bruto="<?php echo (int) $r['intervalo_semanas']; ?>" title="Duplo clique para editar (semanas)">a cada <?php echo (int) $r['intervalo_semanas']; ?> semana<?php echo (int) $r['intervalo_semanas'] > 1 ? 's' : ''; ?></td>
                             <td class="celula-editavel" data-id="<?php echo hj($idRegra); ?>" data-campo="inicio" data-valor-bruto="<?php echo hj(date('d/m/Y', strtotime((string) $r['data_inicio']))); ?>" title="Duplo clique para editar (dd/mm/aaaa) — qualquer janela já conhecida serve de referência"><?php echo hj(date('d/m/Y', strtotime((string) $r['data_inicio']))); ?></td>
@@ -349,7 +349,7 @@ $nomePlanta = ['2401' => 'GVT', '2402' => 'GRU', '2403' => 'Americana', '2404' =
                         $sobreposta = isset($regras[$chave]) ? 'regra' : (isset($chavesPlanilha[$chave]) ? 'planilha' : ''); ?>
                         <tr class="<?php echo $sobreposta ? 'text-muted' : ''; ?>">
                             <td class="text-start"><strong><?php echo hj($fa); ?></strong><?php if ($sobreposta): ?> <span class="badge bg-light text-secondary border" title="Não está valendo: a <?php echo hj($sobreposta); ?> tem prioridade">usando <?php echo hj($sobreposta); ?></span><?php endif; ?></td>
-                            <td><?php echo hj($pa . (isset($nomePlanta[$pa]) ? ' — ' . $nomePlanta[$pa] : '')); ?></td>
+                            <td><?php echo hj($pa); ?></td>
                             <td>a cada <?php echo (int) $a['passo']; ?> semanas</td>
                             <td><?php echo (int) $a['entregas']; ?></td>
                             <td><?php echo (int) $a['regular']; ?>%</td>
@@ -434,7 +434,7 @@ $nomePlanta = ['2401' => 'GVT', '2402' => 'GRU', '2403' => 'Americana', '2404' =
                     ?>
                         <tr>
                             <td class="text-start"><strong><?php echo hj($f); ?></strong><?php if (!$naBom): ?> <span class="badge bg-warning-subtle text-dark border" title="Esse nome não aparece na coluna Fornecedor da BOM — a janela não vai ser usada até o nome bater">não está na BOM</span><?php endif; ?></td>
-                            <td><?php echo hj($pl . (isset($nomePlanta[$pl]) ? ' — ' . $nomePlanta[$pl] : '')); ?></td>
+                            <td><?php echo hj($pl); ?></td>
                             <td><?php echo $passo ? 'a cada ' . $passo . ' semana' . ($passo > 1 ? 's' : '') : '—'; ?></td>
                             <td><?php echo hj(date('d/m/Y', strtotime($ultima))); ?></td>
                             <td class="text-start">
