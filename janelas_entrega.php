@@ -166,7 +166,10 @@ if ($tabelaRegraOk && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?
     $f = trim(preg_replace('/\s+/', ' ', (string) ($_POST['fornecedor'] ?? '')));
     $pl = normalizarPlantaMrp((string) ($_POST['planta'] ?? ''));
     $sem = (int) ($_POST['intervalo'] ?? 0);
-    $ini = DateTimeImmutable::createFromFormat('!Y-m-d', (string) ($_POST['inicio'] ?? ''));
+    // Aceita dd/mm/aaaa (campo da tela) ou aaaa-mm-dd (botão "Fixar como regra")
+    $iniTxt = trim((string) ($_POST['inicio'] ?? ''));
+    $ini = DateTimeImmutable::createFromFormat('!d/m/Y', $iniTxt) ?: DateTimeImmutable::createFromFormat('!Y-m-d', $iniTxt);
+    if ($ini && $ini->format('d/m/Y') !== $iniTxt && $ini->format('Y-m-d') !== $iniTxt) { $ini = false; } // ex.: 31/02 não vale
     if ($f === '' || $pl === '' || $sem < 1 || $sem > 26 || !$ini) {
         header('Location: janelas_entrega.php?regra=erro');
         exit;
@@ -291,7 +294,7 @@ $nomePlanta = ['2401' => 'GVT', '2402' => 'GRU', '2403' => 'AMC', '2404' => 'CMC
                 </div>
                 <div class="col-6 col-md-2">
                     <label class="form-label small mb-1">Primeira janela (chegada)</label>
-                    <input type="date" name="inicio" class="form-control form-control-sm" required>
+                    <input type="text" name="inicio" class="form-control form-control-sm js-data-br" placeholder="dd/mm/aaaa" maxlength="10" inputmode="numeric" pattern="\d{2}/\d{2}/\d{4}" title="dd/mm/aaaa" autocomplete="off" required>
                 </div>
                 <div class="col-6 col-md-2 d-grid">
                     <button class="btn btn-primary btn-sm" type="submit">Salvar regra</button>
@@ -459,6 +462,13 @@ $nomePlanta = ['2401' => 'GVT', '2402' => 'GRU', '2403' => 'AMC', '2404' => 'CMC
         </details>
     </main>
     <script>
+        // Data dd/mm/aaaa: coloca as barras sozinho enquanto digita
+        document.querySelectorAll('.js-data-br').forEach((inp) => {
+            inp.addEventListener('input', () => {
+                const n = inp.value.replace(/\D/g, '').slice(0, 8);
+                inp.value = n.length > 4 ? n.slice(0, 2) + '/' + n.slice(2, 4) + '/' + n.slice(4) : (n.length > 2 ? n.slice(0, 2) + '/' + n.slice(2) : n);
+            });
+        });
         window.INLINE_EDIT_ENDPOINT = 'janelas_entrega.php';
         window.INLINE_EDIT_ACAO = 'ajax_editar_regra';
         // Depois de salvar, recarrega pra atualizar as próximas janelas
