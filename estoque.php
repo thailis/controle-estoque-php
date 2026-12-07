@@ -848,6 +848,7 @@ if (!empty($componentes)) {
             <a class="btn btn-outline-secondary btn-sm" href="evolucao_geral.php">Evolução geral</a>
             <a class="btn btn-outline-secondary btn-sm" href="planejamento_compras.php">Planejamento de compras</a>
             <a class="btn btn-outline-secondary btn-sm" href="pedido_compra.php">📄 Pedido de Compra</a>
+            <a class="btn btn-outline-secondary btn-sm" href="excesso.php">📦 Controle</a>
         </nav>
         <div class="card bg-primary text-white px-4 py-3 mb-3">
             <div class="d-flex flex-wrap align-items-baseline gap-3">

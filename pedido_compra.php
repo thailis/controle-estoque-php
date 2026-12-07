@@ -457,6 +457,7 @@ if ($resProcessosProgramacao) {
                 <a class="btn btn-outline-light btn-sm" href="evolucao_geral.php">Evolução geral</a>
                 <a class="btn btn-outline-light btn-sm" href="planejamento_compras.php">Planejamento de compras</a>
                 <a class="btn btn-light btn-sm" href="pedido_compra.php">📄 Pedido de Compra</a>
+                <a class="btn btn-outline-light btn-sm" href="excesso.php">📦 Controle</a>
                 <button type="button" class="btn btn-warning btn-sm" onclick="window.print()">⬇️ Baixar PDF</button>
             </nav>
         </div>

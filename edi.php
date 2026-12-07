@@ -146,6 +146,63 @@ function buscarDadosBom(mysqli $conn, array $materiais): array
     return $dados;
 }
 
+// Projeto e Tipo pela COLUNA MODELO da BOM (modelo do cliente, ex.: 1101101XKN75A).
+// O modelo identifica o produto final melhor que o material: se uma linha da BOM
+// estiver cadastrada no material errado, o nome do EDI continua certo.
+// Devolve [MODELO em maiúsculas => ['projeto' => ..., 'tipo' => ...]] (o mais frequente).
+function nomesBomPorModelo(mysqli $conn, array $modelos): array
+{
+    $modelos = array_values(array_unique(array_filter(array_map(fn($m) => mb_strtoupper(trim((string) $m), 'UTF-8'), $modelos), fn($m) => $m !== '')));
+    if (empty($modelos)) {
+        return [];
+    }
+    $saida = [];
+    foreach (array_chunk($modelos, 500) as $lote) {
+        $ph = implode(',', array_fill(0, count($lote), '?'));
+        $stmt = mysqli_prepare($conn, "
+            SELECT UPPER(TRIM(modelo)) AS modelo, TRIM(COALESCE(projeto, '')) AS projeto, TRIM(COALESCE(tipo, '')) AS tipo, COUNT(*) AS n
+            FROM bomnova
+            WHERE UPPER(TRIM(modelo)) IN ($ph)
+            GROUP BY UPPER(TRIM(modelo)), TRIM(COALESCE(projeto, '')), TRIM(COALESCE(tipo, ''))
+        ");
+        mysqli_stmt_bind_param($stmt, str_repeat('s', count($lote)), ...$lote);
+        mysqli_stmt_execute($stmt);
+        $res = mysqli_stmt_get_result($stmt);
+        $contP = [];
+        $contT = [];
+        while ($l = mysqli_fetch_assoc($res)) {
+            $m = (string) $l['modelo'];
+            if ($l['projeto'] !== '') { $contP[$m][$l['projeto']] = ($contP[$m][$l['projeto']] ?? 0) + (int) $l['n']; }
+            if ($l['tipo'] !== '') { $contT[$m][$l['tipo']] = ($contT[$m][$l['tipo']] ?? 0) + (int) $l['n']; }
+        }
+        mysqli_stmt_close($stmt);
+        foreach ($lote as $m) {
+            $p = $contP[$m] ?? [];
+            $t = $contT[$m] ?? [];
+            arsort($p);
+            arsort($t);
+            if ($p || $t) {
+                $saida[$m] = ['projeto' => $p ? (string) array_key_first($p) : null, 'tipo' => $t ? (string) array_key_first($t) : null];
+            }
+        }
+    }
+    return $saida;
+}
+
+// Aplica Projeto/Tipo (coluna "marca" no banco) pelo modelo nas linhas do EDI.
+// Linha sem modelo (ou modelo que não está na BOM) fica com o que já tinha.
+function aplicarNomesPorModeloEdi(mysqli $conn, array &$linhas): void
+{
+    $mapa = nomesBomPorModelo($conn, array_map(fn($l) => (string) ($l['modelo'] ?? ''), $linhas));
+    foreach ($linhas as &$l) {
+        $n = $mapa[mb_strtoupper(trim((string) ($l['modelo'] ?? '')), 'UTF-8')] ?? null;
+        if ($n === null) { continue; }
+        if ($n['projeto'] !== null) { $l['projeto'] = $n['projeto']; }
+        if ($n['tipo'] !== null) { $l['marca'] = $n['tipo']; }
+    }
+    unset($l);
+}
+
 // Atalho: só o PN (material => pn), pra quem só precisa dele.
 function buscarPnsBom(mysqli $conn, array $materiais): array
 {
@@ -536,6 +593,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                         $mensagens[] = '❌ Nenhuma linha válida no arquivo — nada foi alterado.';
                     }
                 } else {
+                    aplicarNomesPorModeloEdi($conn, $entradas); // Projeto/Tipo pela coluna Modelo da BOM
                     $materiaisArquivo = array_values(array_unique(array_column($entradas, 'material')));
                     $pendentesApagados = 0;
                     $puladosAtendidos = 0;
@@ -1048,6 +1106,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'sincron
         $linhasSync += max(0, mysqli_stmt_affected_rows($stmtSync));
     }
     mysqli_stmt_close($stmtSync);
+    // Depois do material, Projeto/Tipo pela coluna Modelo (prevalece)
+    $resModelosEdi = mysqli_query($conn, "SELECT DISTINCT UPPER(TRIM(modelo)) AS modelo FROM edi WHERE modelo IS NOT NULL AND TRIM(modelo) <> ''");
+    $modelosEdi = [];
+    while ($resModelosEdi && ($l = mysqli_fetch_assoc($resModelosEdi))) { $modelosEdi[] = $l['modelo']; }
+    $stmtSyncMod = mysqli_prepare($conn, "UPDATE edi SET projeto = COALESCE(?, projeto), marca = COALESCE(?, marca) WHERE UPPER(TRIM(modelo)) = ?");
+    foreach (nomesBomPorModelo($conn, $modelosEdi) as $mod => $n) {
+        $modS = (string) $mod;
+        mysqli_stmt_bind_param($stmtSyncMod, 'sss', $n['projeto'], $n['tipo'], $modS);
+        mysqli_stmt_execute($stmtSyncMod);
+        $linhasSync += max(0, mysqli_stmt_affected_rows($stmtSyncMod));
+    }
+    mysqli_stmt_close($stmtSyncMod);
     header('Location: edi.php?' . http_build_query(['flash' => 'sync_bom', 'sync_linhas' => $linhasSync, 'sync_sem_bom' => $semBom]));
     exit;
 }
@@ -1061,6 +1131,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'inserir
     $marcaManual = $dadosBomManual['tipo'];
     $projetoManual = $dadosBomManual['projeto'];
     $modeloManual = $dadosBomManual['modelo']; // Modelo vem da BOM
+    // Projeto/Tipo pela coluna Modelo da BOM (prevalece sobre o material)
+    $nomeModeloManual = nomesBomPorModelo($conn, [(string) $modeloManual])[mb_strtoupper(trim((string) $modeloManual), 'UTF-8')] ?? null;
+    if ($nomeModeloManual) {
+        $projetoManual = $nomeModeloManual['projeto'] ?? $projetoManual;
+        $marcaManual = $nomeModeloManual['tipo'] ?? $marcaManual;
+    }
     $eventoManual = trim($_POST['evento_manual'] ?? '');
     $plantaManual = $ediTemPlanta ? normalizarPlantaMrp((string) ($_POST['planta_manual'] ?? '')) : '';
     $dataManualTexto = trim($_POST['data_manual'] ?? '');
@@ -1322,14 +1398,23 @@ function projetoExibidoPorMaterialEdi(mysqli $conn): array
         return $mapa;
     }
     $gravado = [];
-    $res = mysqli_query($conn, "SELECT TRIM(material) AS material, MAX(TRIM(projeto)) AS projeto FROM edi WHERE material IS NOT NULL AND TRIM(material) <> '' GROUP BY TRIM(material)");
+    $modeloGravado = [];
+    $res = mysqli_query($conn, "SELECT TRIM(material) AS material, MAX(TRIM(projeto)) AS projeto, MAX(TRIM(modelo)) AS modelo FROM edi WHERE material IS NOT NULL AND TRIM(material) <> '' GROUP BY TRIM(material)");
     while ($res && ($l = mysqli_fetch_assoc($res))) {
         $gravado[$l['material']] = (string) ($l['projeto'] ?? '');
+        $modeloGravado[$l['material']] = (string) ($l['modelo'] ?? '');
     }
     $dadosBom = buscarDadosBom($conn, array_keys($gravado));
+    // Modelo do material (o do EDI; se vazio, o da BOM) → projeto pela coluna Modelo
+    $modeloMat = [];
+    foreach ($gravado as $mat => $_) {
+        $modeloMat[$mat] = $modeloGravado[$mat] !== '' ? $modeloGravado[$mat] : (string) ($dadosBom[$mat]['modelo'] ?? '');
+    }
+    $porModelo = nomesBomPorModelo($conn, array_values($modeloMat));
     $mapa = [];
     foreach ($gravado as $mat => $projetoGravado) {
-        $projeto = trim((string) ($dadosBom[$mat]['projeto'] ?? ''));
+        $projetoModelo = $porModelo[mb_strtoupper(trim($modeloMat[$mat]), 'UTF-8')]['projeto'] ?? null;
+        $projeto = $projetoModelo !== null ? $projetoModelo : trim((string) ($dadosBom[$mat]['projeto'] ?? ''));
         $mapa[(string) $mat] = $projeto !== '' ? $projeto : $projetoGravado;
     }
     return $mapa;
@@ -1735,12 +1820,17 @@ if (($_GET['exportar'] ?? '') === 'csv') {
     fputcsv($saida, ['Material', 'Planta', 'Tipo', 'Projeto', 'Modelo', 'Evento', 'Semana', 'Quantidade', 'Ano', 'Data', 'Atendido'], ';', '"', '');
     $linhasExport = mysqli_fetch_all($resultExport, MYSQLI_ASSOC);
     $dadosBomExport = buscarDadosBom($conn, array_map(fn($l) => $l['material'], $linhasExport));
+    foreach ($linhasExport as &$linhaPre) {
+        $dPre = $dadosBomExport[trim((string) $linhaPre['material'])] ?? null;
+        $linhaPre['marca'] = $dPre['tipo'] ?? $linhaPre['marca'];
+        $linhaPre['projeto'] = $dPre['projeto'] ?? $linhaPre['projeto'];
+        $linhaPre['modelo'] = trim((string) ($linhaPre['modelo'] ?? '')) !== '' ? $linhaPre['modelo'] : ($dPre['modelo'] ?? $linhaPre['modelo']);
+    }
+    unset($linhaPre);
+    aplicarNomesPorModeloEdi($conn, $linhasExport); // Projeto/Tipo pelo modelo
     foreach ($linhasExport as $linhaExport) {
         $dExp = $dadosBomExport[trim((string) $linhaExport['material'])] ?? null;
         $pnExport = $dExp['pn'] ?? $linhaExport['pn2'];
-        $linhaExport['marca'] = $dExp['tipo'] ?? $linhaExport['marca'];
-        $linhaExport['projeto'] = $dExp['projeto'] ?? $linhaExport['projeto'];
-        $linhaExport['modelo'] = trim((string) ($linhaExport['modelo'] ?? '')) !== '' ? $linhaExport['modelo'] : ($dExp['modelo'] ?? $linhaExport['modelo']);
         fputcsv($saida, [
             $linhaExport['material'], (string) ($linhaExport['planta'] ?? ''), $linhaExport['marca'], $linhaExport['projeto'],
             $linhaExport['modelo'], $linhaExport['evento'], $linhaExport['semana'], $linhaExport['quantidade'],
@@ -1789,6 +1879,8 @@ foreach ($rows as &$r) {
     }
 }
 unset($r);
+// Projeto e Tipo pelo MODELO (prevalece sobre o material)
+aplicarNomesPorModeloEdi($conn, $rows);
 ?>
 <!DOCTYPE html>
 <html lang="pt-BR">
@@ -1879,6 +1971,7 @@ unset($r);
             <a class="btn btn-outline-secondary btn-sm" href="evolucao_geral.php">Evolução geral</a>
             <a class="btn btn-outline-secondary btn-sm" href="planejamento_compras.php">Planejamento de compras</a>
             <a class="btn btn-outline-secondary btn-sm" href="pedido_compra.php">📄 Pedido de Compra</a>
+            <a class="btn btn-outline-secondary btn-sm" href="excesso.php">📦 Controle</a>
         </nav>
         <div class="card bg-primary text-white px-4 py-3 mb-3">
             <div class="d-flex flex-wrap align-items-baseline gap-3">

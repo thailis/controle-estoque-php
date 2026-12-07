@@ -508,6 +508,7 @@ if ($erroDetalhe === null) {
                 <a class="btn btn-outline-light btn-sm" href="evolucao_geral.php">Evolução geral</a>
                 <a class="btn btn-outline-light btn-sm" href="planejamento_compras.php">Planejamento de compras</a>
                 <a class="btn btn-outline-light btn-sm" href="pedido_compra.php">📄 Pedido de Compra</a>
+                <a class="btn btn-outline-light btn-sm" href="excesso.php">📦 Controle</a>
             </nav>
         </div>
     </header>
@@ -587,7 +588,7 @@ if ($erroDetalhe === null) {
         <?php elseif ($encerradoDet): ?>
             <div class="alert alert-secondary" role="alert">
                 🏁 O(s) projeto(s) deste componente terminaram em <?php echo h(date('d/m/Y', strtotime($fimProjetoDet))); ?>: sem sugestão de compra.
-                O que sobrar no estoque aparece em <a href="excesso.php">Excesso e obsolescência</a>.
+                O que sobrar no estoque aparece em <a href="excesso.php">Controle</a>.
             </div>
         <?php elseif ($semPlanejamento): ?>
             <div class="alert alert-secondary" role="alert">
