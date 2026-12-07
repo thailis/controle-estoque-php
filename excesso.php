@@ -3,7 +3,7 @@
 //
 // 1) PROJETOS / VOLUMES (tabela projeto_volume): uma linha por SAP PN (= material da BOM/EDI)
 //    com OEM, projeto, modelo, SOP, EOP, Lifecycle volume etc. Anos/Annual/Monthly/Weekly/Daily
-//    são calculados. Fim = 31/12 do EOP e vale no MRP inteiro (condicaoFimProjetoSql /
+//    são calculados. Fim = último dia do mês do EOP (SOP/EOP em mm/aaaa) e vale no MRP inteiro (condicaoFimProjetoSql /
 //    carregarFimProjetoComponentes em mrp_calculo.php): demanda do EDI do material depois do
 //    fim é ignorada e componente só de materiais encerrados não tem compra depois do fim.
 // 2) LISTA: SÓ os componentes com nota ativa (lançada no quadro "Nova nota" — tem que ser
@@ -30,12 +30,13 @@ function nx($v, int $d = 0): string
     return number_format((float) $v, $d, ',', '.');
 }
 
-$tabelaVolOk = tabelaTemColunaMrp($conn, 'projeto_volume', 'sap_pn');
+// SOP/EOP em mês/ano: colunas sop_mes / eop_mes (DATE, dia 01). sop/eop (ano) continuam gravados juntos.
+$tabelaVolOk = tabelaTemColunaMrp($conn, 'projeto_volume', 'sap_pn') && tabelaTemColunaMrp($conn, 'projeto_volume', 'eop_mes');
 // Campos digitados (os volumes por ano/mês/semana/dia são calculados)
 const VOL_CAMPOS = [
     'oem' => ['OEM', 60], 'projeto' => ['Projeto', 100], 'modelo' => ['Modelo', 100], 'item' => ['Item', 100],
     'oem_pn' => ['OEM PN', 60], 'sap_pn' => ['SAP PN', 40], 'descricao' => ['Descrição do Item', 255],
-    'sop' => ['SOP', 4], 'eop' => ['EOP', 4], 'lifecycle_volume' => ['Lifecycle Volume', 20],
+    'sop' => ['SOP', 7], 'eop' => ['EOP', 7], 'lifecycle_volume' => ['Lifecycle Volume', 20],
     'pm' => ['PM', 100], 'engenheiro' => ['Engenheiro', 100],
 ];
 
@@ -46,10 +47,20 @@ function numeroBr(string $v): ?float
     $v = str_contains($v, ',') ? str_replace(['.', ','], ['', '.'], $v) : str_replace('.', '', $v);
     return is_numeric($v) ? (float) $v : null;
 }
-// Anos = EOP − SOP; Annual = Lifecycle ÷ Anos; Monthly = Annual ÷ 12; Weekly = Annual ÷ 48; Daily = Monthly ÷ 24
+// 'AAAA-MM-01' → 'MM/AAAA'
+function mesAnoBr(?string $d): string
+{
+    return ($d !== null && preg_match('/^(\d{4})-(\d{2})/', $d, $m)) ? $m[2] . '/' . $m[1] : '';
+}
+// Anos = (EOP − SOP em meses) ÷ 12; Annual = Lifecycle ÷ Anos; Monthly = Annual ÷ 12; Weekly = Annual ÷ 48; Daily = Monthly ÷ 24
 function volumesCalculados(array $l): array
 {
-    $anos = ($l['sop'] !== null && $l['eop'] !== null) ? (int) $l['eop'] - (int) $l['sop'] : null;
+    $anos = null;
+    if (!empty($l['sop_mes']) && !empty($l['eop_mes'])) {
+        [$sa, $sm] = array_map('intval', explode('-', substr((string) $l['sop_mes'], 0, 7)));
+        [$ea, $em] = array_map('intval', explode('-', substr((string) $l['eop_mes'], 0, 7)));
+        $anos = (($ea * 12 + $em) - ($sa * 12 + $sm)) / 12;
+    }
     $life = $l['lifecycle_volume'] !== null ? (float) $l['lifecycle_volume'] : null;
     $anual = ($anos !== null && $anos > 0 && $life !== null) ? $life / $anos : null;
     return [
@@ -64,9 +75,12 @@ function valorCampoVolume(string $campo, string $valor): array
 {
     $valor = trim(preg_replace('/\s+/', ' ', $valor));
     if ($campo === 'sop' || $campo === 'eop') {
+        // mm/aaaa (aceita m/aaaa e mm-aaaa) → 'AAAA-MM-01'
         if ($valor === '') { return [null, null]; }
-        $ano = (int) preg_replace('/\D/', '', $valor);
-        return ($ano >= 2000 && $ano <= 2100) ? [$ano, null] : [null, 'Ano inválido (ex.: 2026).'];
+        if (!preg_match('/^(\d{1,2})\s*[\/\-.]\s*(\d{4})$/', $valor, $m) || (int) $m[1] < 1 || (int) $m[1] > 12 || (int) $m[2] < 2000 || (int) $m[2] > 2100) {
+            return [null, 'Use mês/ano: mm/aaaa (ex.: 03/2026).'];
+        }
+        return [sprintf('%04d-%02d-01', (int) $m[2], (int) $m[1]), null];
     }
     if ($campo === 'lifecycle_volume') {
         if ($valor === '') { return [null, null]; }
@@ -210,10 +224,12 @@ if ($tabelaVolOk && $_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POST['ac
     }
     $autor = mb_substr(trim(nomeUsuarioLogado()), 0, 100);
     $agoraSp = (new DateTimeImmutable('now', new DateTimeZone('America/Sao_Paulo')))->format('Y-m-d H:i:s');
-    $stmt = mysqli_prepare($conn, "INSERT INTO projeto_volume (oem, projeto, modelo, item, oem_pn, sap_pn, descricao, sop, eop, lifecycle_volume, pm, engenheiro, atualizado_em, atualizado_por)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-    mysqli_stmt_bind_param($stmt, 'sssssssiidssss', $vals['oem'], $vals['projeto'], $vals['modelo'], $vals['item'], $vals['oem_pn'], $vals['sap_pn'], $vals['descricao'],
-        $vals['sop'], $vals['eop'], $vals['lifecycle_volume'], $vals['pm'], $vals['engenheiro'], $agoraSp, $autor);
+    $sopAno = $vals['sop'] !== null ? (int) substr($vals['sop'], 0, 4) : null;
+    $eopAno = $vals['eop'] !== null ? (int) substr($vals['eop'], 0, 4) : null;
+    $stmt = mysqli_prepare($conn, "INSERT INTO projeto_volume (oem, projeto, modelo, item, oem_pn, sap_pn, descricao, sop, eop, sop_mes, eop_mes, lifecycle_volume, pm, engenheiro, atualizado_em, atualizado_por)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    mysqli_stmt_bind_param($stmt, 'sssssssiissdssss', $vals['oem'], $vals['projeto'], $vals['modelo'], $vals['item'], $vals['oem_pn'], $vals['sap_pn'], $vals['descricao'],
+        $sopAno, $eopAno, $vals['sop'], $vals['eop'], $vals['lifecycle_volume'], $vals['pm'], $vals['engenheiro'], $agoraSp, $autor);
     mysqli_stmt_execute($stmt);
     header('Location: excesso.php?vol=ok#vol-' . rawurlencode((string) $vals['sap_pn']));
     exit;
@@ -234,14 +250,14 @@ if ($tabelaVolOk && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? 
     }
     [$v, $errV] = valorCampoVolume($campo, (string) ($_POST['valor'] ?? ''));
     if ($errV !== null) { echo json_encode(['ok' => false, 'erro' => $errV]); exit; }
-    $stmt = mysqli_prepare($conn, "SELECT sop, eop FROM projeto_volume WHERE id = ?");
+    $stmt = mysqli_prepare($conn, "SELECT sop_mes AS sop, eop_mes AS eop FROM projeto_volume WHERE id = ?");
     mysqli_stmt_bind_param($stmt, 'i', $idV);
     mysqli_stmt_execute($stmt);
     $atual = mysqli_fetch_assoc(mysqli_stmt_get_result($stmt));
     mysqli_stmt_close($stmt);
     if (!$atual) { echo json_encode(['ok' => false, 'erro' => 'Linha não encontrada.']); exit; }
-    $sopN = $campo === 'sop' ? $v : ($atual['sop'] !== null ? (int) $atual['sop'] : null);
-    $eopN = $campo === 'eop' ? $v : ($atual['eop'] !== null ? (int) $atual['eop'] : null);
+    $sopN = $campo === 'sop' ? $v : ($atual['sop'] !== null ? substr((string) $atual['sop'], 0, 10) : null);
+    $eopN = $campo === 'eop' ? $v : ($atual['eop'] !== null ? substr((string) $atual['eop'], 0, 10) : null);
     if ($sopN !== null && $eopN !== null && $eopN < $sopN) { echo json_encode(['ok' => false, 'erro' => 'EOP não pode ser antes do SOP.']); exit; }
     if ($campo === 'sap_pn') {
         $stmt = mysqli_prepare($conn, "SELECT id FROM projeto_volume WHERE TRIM(sap_pn) = ? AND id <> ? LIMIT 1");
@@ -253,11 +269,18 @@ if ($tabelaVolOk && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? 
     }
     $autor = mb_substr(trim(nomeUsuarioLogado()), 0, 100);
     $agoraSp = (new DateTimeImmutable('now', new DateTimeZone('America/Sao_Paulo')))->format('Y-m-d H:i:s');
-    $tipoV = in_array($campo, ['sop', 'eop'], true) ? 'i' : ($campo === 'lifecycle_volume' ? 'd' : 's');
-    $stmt = mysqli_prepare($conn, "UPDATE projeto_volume SET {$campo} = ?, atualizado_em = ?, atualizado_por = ? WHERE id = ?");
-    mysqli_stmt_bind_param($stmt, $tipoV . 'ssi', $v, $agoraSp, $autor, $idV);
+    if (in_array($campo, ['sop', 'eop'], true)) {
+        // grava o mês (sop_mes/eop_mes) e o ano junto (sop/eop)
+        $anoV = $v !== null ? (int) substr($v, 0, 4) : null;
+        $stmt = mysqli_prepare($conn, "UPDATE projeto_volume SET {$campo}_mes = ?, {$campo} = ?, atualizado_em = ?, atualizado_por = ? WHERE id = ?");
+        mysqli_stmt_bind_param($stmt, 'sissi', $v, $anoV, $agoraSp, $autor, $idV);
+    } else {
+        $tipoV = $campo === 'lifecycle_volume' ? 'd' : 's';
+        $stmt = mysqli_prepare($conn, "UPDATE projeto_volume SET {$campo} = ?, atualizado_em = ?, atualizado_por = ? WHERE id = ?");
+        mysqli_stmt_bind_param($stmt, $tipoV . 'ssi', $v, $agoraSp, $autor, $idV);
+    }
     mysqli_stmt_execute($stmt);
-    $exibido = $v === null ? '—' : ($campo === 'lifecycle_volume' ? nx($v) : (string) $v);
+    $exibido = $v === null ? '—' : ($campo === 'lifecycle_volume' ? nx($v) : (in_array($campo, ['sop', 'eop'], true) ? mesAnoBr($v) : (string) $v));
     echo json_encode(['ok' => true, 'exibido' => $exibido]);
     exit;
 }
@@ -443,6 +466,12 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
         .tabela-exc td.col-nota-tipo { min-width: 90px; }
         .tabela-exc td.col-nota { min-width: 280px; max-width: 360px; white-space: normal; }
         .tabela-exc .nota-ativa { max-width: 360px; margin-bottom: 2px; white-space: normal; }
+        /* Projetos e volumes: largura pelo conteúdo, espaço igual entre colunas, título quebra em 2 linhas */
+        .tabela-vol { width: auto; min-width: 100%; }
+        .tabela-vol th { white-space: normal; line-height: 1.15; vertical-align: bottom; min-width: 64px; }
+        .tabela-vol td, .tabela-vol th { padding: 6px 14px !important; }
+        .tabela-vol th.text-end, .tabela-vol td.text-end { text-align: right; }
+        .tabela-vol td.desc { max-width: 240px; }
     </style>
 </head>
 <body>
@@ -467,7 +496,7 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
         <?php if (($_GET['nota'] ?? '') === 'fora_bom'): ?><div class="alert alert-danger py-2">❌ O componente <strong><?php echo hx($_GET['cod'] ?? ''); ?></strong> não está na BOM (ou está com MRP = N). A nota não foi salva.</div><?php endif; ?>
         <?php if (($_GET['nota'] ?? '') === 'sem_coluna'): ?><div class="alert alert-warning py-2">Falta a coluna <code>referencia</code> em <code>componente_nota</code> — rode o SQL e tente de novo.</div><?php endif; ?>
         <?php if (($_GET['nota'] ?? '') === 'erro'): ?><div class="alert alert-danger py-2">Escreva a nota (e a quantidade, se for Defeito).</div><?php endif; ?>
-        <?php if (($_GET['vol'] ?? '') === 'ok'): ?><div class="alert alert-success py-2">✅ Linha salva — o fim (31/12 do EOP) já vale no Planejamento, Dashboard, Detalhe e Evolução.</div><?php endif; ?>
+        <?php if (($_GET['vol'] ?? '') === 'ok'): ?><div class="alert alert-success py-2">✅ Linha salva — o fim (último dia do mês do EOP) já vale no Planejamento, Dashboard, Detalhe e Evolução.</div><?php endif; ?>
         <?php if (($_GET['vol'] ?? '') === 'erro'): ?><div class="alert alert-danger py-2"><?php echo hx($_GET['msg'] ?? 'Confira os campos.'); ?></div><?php endif; ?>
         <?php if (($_GET['vol'] ?? '') === 'excluido'): ?><div class="alert alert-secondary py-2">Linha excluída.</div><?php endif; ?>
 
@@ -476,18 +505,18 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
                 <div>
                     <span class="eyebrow text-primary">Projetos</span>
                     <h2>Projetos e volumes</h2>
-                    <p>SAP PN = material da BOM/EDI. Fim do projeto = 31/12 do EOP: depois disso a demanda do EDI desse material não conta, e componente usado só em materiais encerrados não recebe compra depois do fim. Anos, Annual, Monthly, Weekly e Daily são calculados. Duplo clique na célula para editar.</p>
+                    <p>SAP PN = material da BOM/EDI. SOP e EOP em mm/aaaa. Fim do projeto = último dia do mês do EOP: depois disso a demanda do EDI desse material não conta, e componente usado só em materiais encerrados não recebe compra depois do fim. Anos, Annual, Monthly, Weekly e Daily são calculados. Duplo clique na célula para editar.</p>
                 </div>
             </div>
             <?php if (!$tabelaVolOk): ?>
-                <div class="alert alert-warning mx-3">A tabela <code>projeto_volume</code> ainda não foi criada no banco.</div>
+                <div class="alert alert-warning mx-3">A tabela <code>projeto_volume</code> (com as colunas <code>sop_mes</code> e <code>eop_mes</code>) ainda não está no banco — rode o SQL.</div>
             <?php else: ?>
             <form method="POST" class="row g-2 align-items-end px-3 pb-3" id="form-volume">
                 <input type="hidden" name="acao" value="salvar_volume">
                 <?php foreach (VOL_CAMPOS as $campo => [$rotulo, $tam]): ?>
                 <div class="<?php echo in_array($campo, ['sop', 'eop'], true) ? 'col-3 col-md-1' : ($campo === 'descricao' ? 'col-12 col-md-3' : 'col-6 col-md-2'); ?>">
                     <label class="form-label small mb-1"><?php echo hx($rotulo); ?></label>
-                    <input type="text" name="<?php echo hx($campo); ?>" class="form-control form-control-sm"<?php echo $campo === 'sap_pn' ? ' list="lista-materiais" required autocomplete="off"' : ($campo === 'oem_pn' ? ' list="lista-modelos" autocomplete="off"' : ''); ?><?php echo in_array($campo, ['sop', 'eop'], true) ? ' inputmode="numeric" maxlength="4" placeholder="2026"' : ''; ?><?php echo $campo === 'lifecycle_volume' ? ' inputmode="decimal"' : ''; ?>>
+                    <input type="text" name="<?php echo hx($campo); ?>" class="form-control form-control-sm"<?php echo $campo === 'sap_pn' ? ' list="lista-materiais" required autocomplete="off"' : ($campo === 'oem_pn' ? ' list="lista-modelos" autocomplete="off"' : ''); ?><?php echo in_array($campo, ['sop', 'eop'], true) ? ' inputmode="numeric" maxlength="7" placeholder="mm/aaaa" pattern="\d{1,2}/\d{4}" title="mm/aaaa" autocomplete="off" data-mes-ano="1"' : ''; ?><?php echo $campo === 'lifecycle_volume' ? ' inputmode="decimal"' : ''; ?>>
                 </div>
                 <?php endforeach; ?>
                 <datalist id="lista-materiais"><?php foreach (array_keys($materiaisBom) as $m): ?><option value="<?php echo hx($m); ?>"><?php endforeach; ?></datalist>
@@ -498,10 +527,10 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
                 </div>
             </form>
             <div class="table-responsive">
-                <table class="table table-sm tabela-exc mb-0">
+                <table class="table table-sm tabela-exc tabela-vol mb-0">
                     <thead><tr>
                         <th>OEM</th><th>Projeto</th><th>Modelo</th><th>Item</th><th>OEM PN</th><th>SAP PN</th><th>Descrição do Item</th>
-                        <th class="text-center">SOP</th><th class="text-center" title="Fim = 31/12 do EOP">EOP</th><th class="text-center" title="EOP − SOP">Anos de projeto</th>
+                        <th class="text-center">SOP</th><th class="text-center" title="Fim = último dia do mês do EOP">EOP</th><th class="text-center" title="(EOP − SOP em meses) ÷ 12">Anos de projeto</th>
                         <th class="text-end">Lifecycle Volume</th><th class="text-end" title="Lifecycle ÷ Anos">Annual Volume</th><th class="text-end" title="Annual ÷ 12">Monthly Volume</th>
                         <th class="text-end" title="Annual ÷ 48">Weekly Volume</th><th class="text-end" title="Monthly ÷ 24">Daily Volume</th><th>PM</th><th>Engenheiro</th><th></th>
                     </tr></thead>
@@ -512,6 +541,7 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
                         $cel = function (string $campo, string $classe = '') use ($v, $idV): string {
                             $bruto = (string) ($v[$campo] ?? '');
                             if ($campo === 'lifecycle_volume' && $v[$campo] !== null) { $bruto = nx($v[$campo]); }
+                            if ($campo === 'sop' || $campo === 'eop') { $bruto = mesAnoBr($v[$campo . '_mes'] ?? null); }
                             $exib = $bruto === '' ? '—' : $bruto;
                             return '<td class="celula-editavel ' . $classe . '" data-id="' . $idV . '" data-campo="' . hx($campo) . '" data-valor-bruto="' . hx($bruto) . '" title="Duplo clique para editar">' . hx($exib) . '</td>';
                         }; ?>
@@ -519,7 +549,7 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
                             <?php echo $cel('oem') . $cel('projeto') . $cel('modelo') . $cel('item') . $cel('oem_pn'); ?>
                             <td class="celula-editavel" data-id="<?php echo $idV; ?>" data-campo="sap_pn" data-valor-bruto="<?php echo hx($v['sap_pn']); ?>" title="Duplo clique para editar"><strong><?php echo hx($v['sap_pn']); ?></strong><?php if (!isset($materiaisBom[trim((string) $v['sap_pn'])])): ?> <span class="badge bg-warning-subtle text-dark border" title="Nenhuma linha da BOM com esse material — confira o código">não está na BOM</span><?php endif; ?></td>
                             <?php echo $cel('descricao', 'desc') . $cel('sop', 'text-center') . $cel('eop', 'text-center'); ?>
-                            <td class="text-center"><?php echo $calc['anos'] !== null ? (int) $calc['anos'] : '—'; ?></td>
+                            <td class="text-center"><?php echo $calc['anos'] !== null ? (abs($calc['anos'] - round($calc['anos'])) < 0.001 ? (int) round($calc['anos']) : nx($calc['anos'], 1)) : '—'; ?></td>
                             <?php echo $cel('lifecycle_volume', 'text-end'); ?>
                             <td class="text-end"><?php echo $calc['anual'] !== null ? nx($calc['anual']) : '—'; ?></td>
                             <td class="text-end"><?php echo $calc['mensal'] !== null ? nx($calc['mensal']) : '—'; ?></td>
@@ -763,6 +793,13 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
                 inp.addEventListener('change', () => buscar(campo));
             });
         })();
+        // SOP/EOP: mm/aaaa — coloca a barra sozinho
+        document.querySelectorAll('[data-mes-ano]').forEach((inp) => {
+            inp.addEventListener('input', () => {
+                const n = inp.value.replace(/\D/g, '').slice(0, 6);
+                inp.value = n.length > 2 ? n.slice(0, 2) + '/' + n.slice(2) : n;
+            });
+        });
         window.INLINE_EDIT_ENDPOINT = 'excesso.php';
         window.INLINE_EDIT_ACAO = 'ajax_editar_volume';
         // Depois de salvar, recarrega pra refazer Anos/Annual/Monthly/Weekly/Daily

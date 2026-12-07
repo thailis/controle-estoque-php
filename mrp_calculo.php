@@ -542,8 +542,16 @@ if (!function_exists('carregarFimPorMaterialMrp')) {
             if (!tabelaTemColunaMrp($conn, 'projeto_volume', 'sap_pn') || !tabelaTemColunaMrp($conn, 'projeto_volume', 'eop')) {
                 return $cache;
             }
-            $res = mysqli_query($conn, "SELECT TRIM(sap_pn) AS m, MAX(eop) AS eop FROM projeto_volume WHERE sap_pn IS NOT NULL AND TRIM(sap_pn) <> '' AND eop IS NOT NULL GROUP BY TRIM(sap_pn)");
+            // Com mês (eop_mes): fim = último dia do mês do EOP. Só com ano: 31/12 do EOP.
+            $temMes = tabelaTemColunaMrp($conn, 'projeto_volume', 'eop_mes');
+            $res = mysqli_query($conn, "SELECT TRIM(sap_pn) AS m, MAX(eop) AS eop" . ($temMes ? ", MAX(eop_mes) AS eop_mes" : '') . " FROM projeto_volume
+                WHERE sap_pn IS NOT NULL AND TRIM(sap_pn) <> '' AND (eop IS NOT NULL" . ($temMes ? " OR eop_mes IS NOT NULL" : '') . ") GROUP BY TRIM(sap_pn)");
             while ($res && ($l = mysqli_fetch_assoc($res))) {
+                $mes = $temMes && !empty($l['eop_mes']) ? substr((string) $l['eop_mes'], 0, 10) : null;
+                if ($mes !== null && preg_match('/^\d{4}-\d{2}-\d{2}$/', $mes)) {
+                    $cache[(string) $l['m']] = (new DateTimeImmutable($mes))->format('Y-m-t');
+                    continue;
+                }
                 $ano = (int) $l['eop'];
                 if ($ano >= 2000 && $ano <= 2100) {
                     $cache[(string) $l['m']] = sprintf('%04d-12-31', $ano);
