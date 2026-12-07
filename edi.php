@@ -25,7 +25,7 @@ function normalizarModeloImportacaoEdi(?string $modelo): string
 $ediTemPlanta = tabelaTemColunaMrp($conn, 'edi', 'planta');
 // Plantas do combo (lançamento manual e filtro): 2401/2402 fixas + todas as plantas
 // que já existem no EDI ou na BOM (ex.: 2403) — planta nova aparece sozinha.
-$plantasEdiOpcoes = ['2401' => '2401 — GVT', '2402' => '2402 — GUA'];
+$plantasEdiOpcoes = ['2401' => '2401', '2402' => '2402'];
 foreach ([['edi', $ediTemPlanta], ['bomnova', tabelaTemColunaMrp($conn, 'bomnova', 'planta')]] as [$tabPl, $temPl]) {
     if (!$temPl) { continue; }
     $resPlOp = @mysqli_query($conn, "SELECT DISTINCT TRIM(planta) AS planta FROM `$tabPl` WHERE planta IS NOT NULL AND TRIM(planta) <> ''");
