@@ -77,6 +77,9 @@ function valorCampoVolume(string $campo, string $valor): array
     return [$valor === '' ? null : mb_substr($valor, 0, VOL_CAMPOS[$campo][1]), null];
 }
 $tabelaNotaOk = tabelaTemColunaMrp($conn, 'componente_nota', 'tipo');
+// Coluna referencia: NULL = componente; 'processo' / 'po' = nota livre (não mexe no MRP)
+$colRefNotaOk = $tabelaNotaOk && tabelaTemColunaMrp($conn, 'componente_nota', 'referencia');
+const NOTA_REFS = ['processo' => 'Processo', 'po' => 'PO'];
 
 // ---------- Encerrar nota (volta o estoque do defeito / volta a sugerir compra) ----------
 if ($tabelaNotaOk && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'encerrar_nota_controle') {
@@ -100,6 +103,27 @@ if ($tabelaNotaOk && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ??
     $codNota = trim((string) ($_POST['codigo'] ?? ''));
     $voltaQs = (string) ($_POST['voltar'] ?? '');
     $volta = 'excesso.php' . ($voltaQs !== '' ? '?' . $voltaQs : '');
+    // Processo / PO: texto livre, só nota (sem BOM, sem efeito no MRP)
+    $refNota = (string) ($_POST['referencia'] ?? 'componente');
+    if (isset(NOTA_REFS[$refNota])) {
+        $txtNota = mb_substr(trim((string) ($_POST['texto'] ?? '')), 0, 2000);
+        $codNota = mb_substr(trim(preg_replace('/\s+/', ' ', $codNota)), 0, 40);
+        if (!$colRefNotaOk || $codNota === '' || $txtNota === '') {
+            header('Location: ' . $volta . (str_contains($volta, '?') ? '&' : '?') . 'nota=' . ($colRefNotaOk ? 'erro' : 'sem_coluna'));
+            exit;
+        }
+        $autor = mb_substr(trim(nomeUsuarioLogado()), 0, 100);
+        $agoraSp = (new DateTimeImmutable('now', new DateTimeZone('America/Sao_Paulo')))->format('Y-m-d H:i:s');
+        $plNull = null;
+        $qtdNull = null;
+        $tipoLivre = 'nota';
+        $stmtN = mysqli_prepare($conn, "INSERT INTO componente_nota (codigo_componente, referencia, planta, tipo, quantidade, texto, criado_por, criado_em, ativo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)");
+        mysqli_stmt_bind_param($stmtN, 'ssssdsss', $codNota, $refNota, $plNull, $tipoLivre, $qtdNull, $txtNota, $autor, $agoraSp);
+        mysqli_stmt_execute($stmtN);
+        mysqli_stmt_close($stmtN);
+        header('Location: ' . $volta . '#notas-livres');
+        exit;
+    }
     $tipoNota = (string) ($_POST['tipo_nota'] ?? 'nota');
     if (!in_array($tipoNota, ['nota', 'defeito', 'parado'], true)) { $tipoNota = 'nota'; }
     $txtNota = mb_substr(trim((string) ($_POST['texto'] ?? '')), 0, 2000);
@@ -128,6 +152,29 @@ if ($tabelaNotaOk && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ??
     mysqli_stmt_execute($stmtN);
     mysqli_stmt_close($stmtN);
     header('Location: ' . $volta . '#c-' . rawurlencode($codNota));
+    exit;
+}
+
+// ---------- Projetos / volumes: buscar na BOM pelo SAP PN (material) ou OEM PN (modelo) ----------
+// Prefere a linha do próprio material (componente = material), que é a do conjunto.
+if (($_GET['ajax'] ?? '') === 'bom_material') {
+    header('Content-Type: application/json; charset=UTF-8');
+    $sapB = trim((string) ($_GET['sap_pn'] ?? ''));
+    $oemB = trim((string) ($_GET['oem_pn'] ?? ''));
+    if ($sapB === '' && $oemB === '') { echo json_encode(['ok' => false]); exit; }
+    $sqlB = "SELECT TRIM(material) AS sap_pn, TRIM(COALESCE(modelo, '')) AS oem_pn, TRIM(COALESCE(projeto, '')) AS projeto, COALESCE(descricao, '') AS descricao
+        FROM bomnova WHERE " . ($sapB !== '' ? "TRIM(material) = ?" : "UPPER(TRIM(modelo)) = UPPER(?)") . "
+        ORDER BY CASE WHEN TRIM(codigo_componente) = TRIM(material) THEN 0 ELSE 1 END, CASE WHEN mrp IS NULL OR UPPER(TRIM(mrp)) <> 'N' THEN 0 ELSE 1 END
+        LIMIT 1";
+    $stmtB = mysqli_prepare($conn, $sqlB);
+    $valB = $sapB !== '' ? $sapB : $oemB;
+    mysqli_stmt_bind_param($stmtB, 's', $valB);
+    mysqli_stmt_execute($stmtB);
+    $lB = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtB));
+    mysqli_stmt_close($stmtB);
+    if (!$lB) { echo json_encode(['ok' => false]); exit; }
+    $lB['descricao'] = trim(preg_split('/\R/', (string) $lB['descricao'])[0] ?? ''); // só a 1ª linha (a 2ª é em chinês)
+    echo json_encode(['ok' => true] + $lB);
     exit;
 }
 
@@ -224,9 +271,11 @@ $fornFiltro = trim((string) ($_GET['fornecedor'] ?? ''));
 
 $erro = null;
 $linhas = [];
+$notasLivres = [];
 $comp = [];
 $volumes = [];
 $materiaisBom = [];
+$modelosBom = [];
 $fornecedoresLista = [];
 try {
     // Projetos / volumes (SAP PN = material da BOM)
@@ -236,6 +285,8 @@ try {
     }
     $res = mysqli_query($conn, "SELECT DISTINCT TRIM(material) AS m FROM bomnova WHERE material IS NOT NULL AND TRIM(material) <> '' AND (mrp IS NULL OR UPPER(TRIM(mrp)) <> 'N') ORDER BY m");
     while ($res && ($l = mysqli_fetch_assoc($res))) { $materiaisBom[(string) $l['m']] = true; }
+    $res = mysqli_query($conn, "SELECT DISTINCT TRIM(modelo) AS m FROM bomnova WHERE modelo IS NOT NULL AND TRIM(modelo) <> '' ORDER BY m");
+    while ($res && ($l = mysqli_fetch_assoc($res))) { $modelosBom[(string) $l['m']] = true; }
 
     // Componentes (MRP ≠ N) com fornecedor, projetos e preço
     $res = mysqli_query($conn, "SELECT TRIM(codigo_componente) AS c,
@@ -280,7 +331,17 @@ try {
     while ($l = mysqli_fetch_assoc($r)) { $dem[(string) $l['c']] = $l; }
     mysqli_stmt_close($stmt);
 
-    $notas = carregarNotasComponentes($conn);
+    $notas = carregarNotasComponentes($conn); // só notas de componente
+    $notasLivres = [];
+    if ($colRefNotaOk) {
+        $res = mysqli_query($conn, "SELECT id, TRIM(codigo_componente) AS ref_codigo, referencia, texto, criado_por, criado_em FROM componente_nota
+            WHERE ativo = 1 AND referencia IN ('processo', 'po') ORDER BY criado_em DESC");
+        while ($res && ($l = mysqli_fetch_assoc($res))) {
+            if ($busca !== '' && stripos($l['ref_codigo'] . ' ' . $l['texto'], $busca) === false) { continue; }
+            if (!in_array($tipoFiltro, ['todos', 'nota'], true)) { continue; }
+            $notasLivres[] = $l;
+        }
+    }
     $fimComp = carregarFimProjetoComponentes($conn);
 
     // Substituição: o código antigo é consumido pelo novo → soma no novo e sai da lista
@@ -404,6 +465,7 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
     <main class="container-fluid dashboard-container py-4">
         <?php if ($erro): ?><div class="alert alert-danger"><?php echo hx($erro); ?></div><?php endif; ?>
         <?php if (($_GET['nota'] ?? '') === 'fora_bom'): ?><div class="alert alert-danger py-2">❌ O componente <strong><?php echo hx($_GET['cod'] ?? ''); ?></strong> não está na BOM (ou está com MRP = N). A nota não foi salva.</div><?php endif; ?>
+        <?php if (($_GET['nota'] ?? '') === 'sem_coluna'): ?><div class="alert alert-warning py-2">Falta a coluna <code>referencia</code> em <code>componente_nota</code> — rode o SQL e tente de novo.</div><?php endif; ?>
         <?php if (($_GET['nota'] ?? '') === 'erro'): ?><div class="alert alert-danger py-2">Escreva a nota (e a quantidade, se for Defeito).</div><?php endif; ?>
         <?php if (($_GET['vol'] ?? '') === 'ok'): ?><div class="alert alert-success py-2">✅ Linha salva — o fim (31/12 do EOP) já vale no Planejamento, Dashboard, Detalhe e Evolução.</div><?php endif; ?>
         <?php if (($_GET['vol'] ?? '') === 'erro'): ?><div class="alert alert-danger py-2"><?php echo hx($_GET['msg'] ?? 'Confira os campos.'); ?></div><?php endif; ?>
@@ -420,15 +482,17 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
             <?php if (!$tabelaVolOk): ?>
                 <div class="alert alert-warning mx-3">A tabela <code>projeto_volume</code> ainda não foi criada no banco.</div>
             <?php else: ?>
-            <form method="POST" class="row g-2 align-items-end px-3 pb-3">
+            <form method="POST" class="row g-2 align-items-end px-3 pb-3" id="form-volume">
                 <input type="hidden" name="acao" value="salvar_volume">
                 <?php foreach (VOL_CAMPOS as $campo => [$rotulo, $tam]): ?>
                 <div class="<?php echo in_array($campo, ['sop', 'eop'], true) ? 'col-3 col-md-1' : ($campo === 'descricao' ? 'col-12 col-md-3' : 'col-6 col-md-2'); ?>">
                     <label class="form-label small mb-1"><?php echo hx($rotulo); ?></label>
-                    <input type="text" name="<?php echo hx($campo); ?>" class="form-control form-control-sm"<?php echo $campo === 'sap_pn' ? ' list="lista-materiais" required autocomplete="off"' : ''; ?><?php echo in_array($campo, ['sop', 'eop'], true) ? ' inputmode="numeric" maxlength="4" placeholder="2026"' : ''; ?><?php echo $campo === 'lifecycle_volume' ? ' inputmode="decimal"' : ''; ?>>
+                    <input type="text" name="<?php echo hx($campo); ?>" class="form-control form-control-sm"<?php echo $campo === 'sap_pn' ? ' list="lista-materiais" required autocomplete="off"' : ($campo === 'oem_pn' ? ' list="lista-modelos" autocomplete="off"' : ''); ?><?php echo in_array($campo, ['sop', 'eop'], true) ? ' inputmode="numeric" maxlength="4" placeholder="2026"' : ''; ?><?php echo $campo === 'lifecycle_volume' ? ' inputmode="decimal"' : ''; ?>>
                 </div>
                 <?php endforeach; ?>
                 <datalist id="lista-materiais"><?php foreach (array_keys($materiaisBom) as $m): ?><option value="<?php echo hx($m); ?>"><?php endforeach; ?></datalist>
+                <datalist id="lista-modelos"><?php foreach (array_keys($modelosBom) as $m): ?><option value="<?php echo hx($m); ?>"><?php endforeach; ?></datalist>
+                <div class="col-12 small text-muted js-bom-msg"></div>
                 <div class="col-12 col-md-auto d-grid">
                     <button class="btn btn-primary btn-sm" type="submit">Incluir</button>
                 </div>
@@ -483,18 +547,25 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
                 <div>
                     <span class="eyebrow text-primary">Incluir na lista</span>
                     <h2>Nova nota</h2>
-                    <p>Só item da BOM. Ao salvar, o componente entra na lista abaixo. Defeito tira a quantidade do estoque do MRP; Parado não sugere compra (o consumo continua contando).</p>
+                    <p>Componente: só item da BOM — Defeito tira a quantidade do estoque do MRP; Parado não sugere compra (o consumo continua contando). Processo / PO: nota livre, só informativa (não mexe no MRP).</p>
                 </div>
             </div>
             <form method="POST" class="row g-2 align-items-end px-3 pb-3" id="form-nota-nova">
                 <input type="hidden" name="acao" value="salvar_nota_controle">
                 <input type="hidden" name="voltar" value="<?php echo hx(http_build_query($qsBase)); ?>">
-                <div class="col-6 col-md-2">
-                    <label class="form-label small mb-1">Componente</label>
-                    <input type="text" name="codigo" list="lista-comp-nota" class="form-control form-control-sm" required autocomplete="off" placeholder="Código da BOM">
-                    <datalist id="lista-comp-nota"><?php foreach ($comp as $cL => $iL): ?><option value="<?php echo hx($cL); ?>"><?php echo hx($iL['descricao']); ?></option><?php endforeach; ?></datalist>
+                <div class="col-6 col-md-1">
+                    <label class="form-label small mb-1">Referência</label>
+                    <select name="referencia" class="form-select form-select-sm js-ref-nota">
+                        <option value="componente">Componente</option>
+                        <?php foreach (NOTA_REFS as $rv => $rr): ?><option value="<?php echo hx($rv); ?>"><?php echo hx($rr); ?></option><?php endforeach; ?>
+                    </select>
                 </div>
                 <div class="col-6 col-md-2">
+                    <label class="form-label small mb-1 js-rot-codigo">Componente</label>
+                    <input type="text" name="codigo" list="lista-comp-nota" class="form-control form-control-sm js-codigo-nota" required autocomplete="off" placeholder="Código da BOM">
+                    <datalist id="lista-comp-nota"><?php foreach ($comp as $cL => $iL): ?><option value="<?php echo hx($cL); ?>"><?php echo hx($iL['descricao']); ?></option><?php endforeach; ?></datalist>
+                </div>
+                <div class="col-6 col-md-2 js-bloco-tipo">
                     <label class="form-label small mb-1">Tipo</label>
                     <select name="tipo_nota" class="form-select form-select-sm js-tipo-nota" form="form-nota-nova">
                         <option value="nota">📝 Nota</option>
@@ -595,6 +666,45 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
                 </table>
             </div>
         </section>
+
+        <?php if ($colRefNotaOk): ?>
+        <section class="table-card mt-4" id="notas-livres">
+            <div class="table-toolbar">
+                <div>
+                    <span class="eyebrow text-primary">Nota livre</span>
+                    <h2><?php echo count($notasLivres); ?> nota(s) por Processo / PO</h2>
+                    <p>Só informativas — não mexem no MRP. Encerrar (✕) tira da lista.</p>
+                </div>
+            </div>
+            <div class="table-responsive">
+                <table class="table tabela-exc align-middle mb-0">
+                    <thead><tr><th>Referência</th><th>Número</th><th>Nota</th><th>Por</th><th>Em</th><th></th></tr></thead>
+                    <tbody>
+                    <?php if (empty($notasLivres)): ?>
+                        <tr><td colspan="6" class="empty-state">Nenhuma nota por Processo / PO.</td></tr>
+                    <?php else: foreach ($notasLivres as $n): ?>
+                        <tr>
+                            <td><span class="badge bg-secondary"><?php echo hx(NOTA_REFS[$n['referencia']] ?? $n['referencia']); ?></span></td>
+                            <td><strong><?php echo hx($n['ref_codigo']); ?></strong></td>
+                            <td class="col-nota"><?php echo hx($n['texto']); ?></td>
+                            <td><?php echo hx($n['criado_por'] ?: '—'); ?></td>
+                            <td><?php echo hx(date('d/m/Y', strtotime((string) $n['criado_em']))); ?></td>
+                            <td>
+                                <form method="POST" class="m-0" onsubmit="return confirm('Encerrar esta nota?');">
+                                    <input type="hidden" name="acao" value="encerrar_nota_controle">
+                                    <input type="hidden" name="codigo" value="<?php echo hx($n['ref_codigo']); ?>">
+                                    <input type="hidden" name="id" value="<?php echo (int) $n['id']; ?>">
+                                    <input type="hidden" name="voltar" value="<?php echo hx(http_build_query($qsBase)); ?>">
+                                    <button type="submit" class="btn btn-link btn-sm p-0 text-danger text-decoration-none" title="Encerrar nota">✕</button>
+                                </form>
+                            </td>
+                        </tr>
+                    <?php endforeach; endif; ?>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+        <?php endif; ?>
     </main>
     <script>
         // Defeito pede a quantidade
@@ -604,6 +714,55 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
             const at = () => { if (q) { q.style.display = sel.value === 'defeito' ? '' : 'none'; q.required = sel.value === 'defeito'; } };
             sel.addEventListener('change', at); at();
         });
+        // Referência Processo / PO: texto livre, só Nota (esconde Tipo/Qtd e a lista da BOM)
+        document.querySelectorAll('.js-ref-nota').forEach((ref) => {
+            const f = ref.closest('form');
+            const cod = f.querySelector('.js-codigo-nota');
+            const rot = f.querySelector('.js-rot-codigo');
+            const bloco = f.querySelector('.js-bloco-tipo');
+            const tipo = f.querySelector('.js-tipo-nota');
+            const qtd = f.querySelector('.js-qtd-nota');
+            const at = () => {
+                const livre = ref.value !== 'componente';
+                rot.textContent = livre ? (ref.value === 'po' ? 'Nº da PO' : 'Nº do processo') : 'Componente';
+                cod.placeholder = livre ? 'Texto livre' : 'Código da BOM';
+                if (livre) { cod.removeAttribute('list'); } else { cod.setAttribute('list', 'lista-comp-nota'); }
+                bloco.style.display = livre ? 'none' : '';
+                if (livre) { tipo.value = 'nota'; tipo.dispatchEvent(new Event('change')); }
+                if (qtd) { qtd.closest('div').style.display = livre ? 'none' : ''; }
+            };
+            ref.addEventListener('change', at); at();
+        });
+        // Projetos e volumes: digitou SAP PN (material) ou OEM PN (modelo da BOM) → puxa da BOM
+        // SAP PN, OEM PN, Projeto e Descrição. Só preenche campo vazio ou que ele mesmo preencheu.
+        (() => {
+            const f = document.getElementById('form-volume');
+            if (!f) return;
+            const msg = f.querySelector('.js-bom-msg');
+            const preencher = (nome, valor) => {
+                const inp = f.querySelector('[name="' + nome + '"]');
+                if (!inp || !valor) return;
+                if (inp.value.trim() === '' || inp.dataset.auto === '1') { inp.value = valor; inp.dataset.auto = '1'; }
+            };
+            const buscar = (campo) => {
+                const inp = f.querySelector('[name="' + campo + '"]');
+                const v = inp.value.trim();
+                if (v === '' || inp.dataset.auto === '1') return;
+                fetch('excesso.php?ajax=bom_material&' + campo + '=' + encodeURIComponent(v))
+                    .then((r) => r.json())
+                    .then((d) => {
+                        if (!d.ok) { msg.textContent = 'Não achei ' + (campo === 'sap_pn' ? 'esse SAP PN (material)' : 'esse OEM PN (modelo)') + ' na BOM.'; return; }
+                        msg.textContent = 'Dados puxados da BOM — confira antes de incluir.';
+                        ['sap_pn', 'oem_pn', 'projeto', 'descricao'].forEach((c) => { if (c !== campo) preencher(c, d[c]); });
+                    })
+                    .catch(() => {});
+            };
+            ['sap_pn', 'oem_pn'].forEach((campo) => {
+                const inp = f.querySelector('[name="' + campo + '"]');
+                inp.addEventListener('input', () => { inp.dataset.auto = '0'; });
+                inp.addEventListener('change', () => buscar(campo));
+            });
+        })();
         window.INLINE_EDIT_ENDPOINT = 'excesso.php';
         window.INLINE_EDIT_ACAO = 'ajax_editar_volume';
         // Depois de salvar, recarrega pra refazer Anos/Annual/Monthly/Weekly/Daily

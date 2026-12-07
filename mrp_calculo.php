@@ -483,7 +483,9 @@ if (!function_exists('carregarNotasComponentes')) {
         if (!tabelaTemColunaMrp($conn, 'componente_nota', 'tipo')) {
             return $cache;
         }
-        $res = mysqli_query($conn, "SELECT id, TRIM(codigo_componente) AS c, COALESCE(TRIM(planta), '') AS planta, tipo, quantidade, texto, criado_por, criado_em FROM componente_nota WHERE ativo = 1 ORDER BY criado_em DESC");
+        // Notas por Processo / PO (coluna referencia preenchida) são livres e não entram no MRP
+        $soComponente = tabelaTemColunaMrp($conn, 'componente_nota', 'referencia') ? " AND (referencia IS NULL OR TRIM(referencia) = '' OR referencia = 'componente')" : '';
+        $res = mysqli_query($conn, "SELECT id, TRIM(codigo_componente) AS c, COALESCE(TRIM(planta), '') AS planta, tipo, quantidade, texto, criado_por, criado_em FROM componente_nota WHERE ativo = 1{$soComponente} ORDER BY criado_em DESC");
         while ($res && ($l = mysqli_fetch_assoc($res))) {
             $c = (string) $l['c'];
             $cache[$c] ??= ['defeito' => 0.0, 'defeito_planta' => [], 'parado' => false, 'notas' => []];
