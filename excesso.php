@@ -3,9 +3,11 @@
 //
 // 1) PROJETOS / VOLUMES (tabela projeto_volume): uma linha por SAP PN (= material da BOM/EDI)
 //    com OEM, projeto, modelo, SOP, EOP, Lifecycle volume etc. Anos/Annual/Monthly/Weekly/Daily
-//    são calculados. Fim = último dia do mês do EOP (SOP/EOP em mm/aaaa) e vale no MRP inteiro (condicaoFimProjetoSql /
+//    são calculados. Fim = 31/12 do EOP e vale no MRP inteiro (condicaoFimProjetoSql /
 //    carregarFimProjetoComponentes em mrp_calculo.php): demanda do EDI do material depois do
 //    fim é ignorada e componente só de materiais encerrados não tem compra depois do fim.
+//    Coluna Tipo: vem da BOM pelo SAP PN (mesma regra do EDI — Tipo da linha do próprio
+//    material; senão o que mais aparece). Sem Tipo na BOM, vale o digitado (coluna descricao).
 // 2) LISTA: SÓ os componentes com nota ativa (lançada no quadro "Nova nota" — tem que ser
 //    item da BOM). Pra cada um mostra estoque, cobertura e a situação:
 //    - OBSOLETO: nenhuma demanda pendente no EDI (já descontado o que é depois do fim);
@@ -30,13 +32,13 @@ function nx($v, int $d = 0): string
     return number_format((float) $v, $d, ',', '.');
 }
 
-// SOP/EOP em mês/ano: colunas sop_mes / eop_mes (DATE, dia 01). sop/eop (ano) continuam gravados juntos.
-$tabelaVolOk = tabelaTemColunaMrp($conn, 'projeto_volume', 'sap_pn') && tabelaTemColunaMrp($conn, 'projeto_volume', 'eop_mes');
-// Campos digitados (os volumes por ano/mês/semana/dia são calculados)
+$tabelaVolOk = tabelaTemColunaMrp($conn, 'projeto_volume', 'sap_pn');
+// Campos digitados (os volumes por ano/mês/semana/dia são calculados).
+// "descricao" é o nome da coluna no banco; na tela aparece como Tipo.
 const VOL_CAMPOS = [
     'oem' => ['OEM', 60], 'projeto' => ['Projeto', 100], 'modelo' => ['Modelo', 100], 'item' => ['Item', 100],
-    'oem_pn' => ['OEM PN', 60], 'sap_pn' => ['SAP PN', 40], 'descricao' => ['Descrição do Item', 255],
-    'sop' => ['SOP', 7], 'eop' => ['EOP', 7], 'lifecycle_volume' => ['Lifecycle Volume', 20],
+    'oem_pn' => ['OEM PN', 60], 'sap_pn' => ['SAP PN', 40], 'descricao' => ['Tipo', 255],
+    'sop' => ['SOP', 4], 'eop' => ['EOP', 4], 'lifecycle_volume' => ['Lifecycle Volume', 20],
     'pm' => ['PM', 100], 'engenheiro' => ['Engenheiro', 100],
 ];
 
@@ -47,20 +49,10 @@ function numeroBr(string $v): ?float
     $v = str_contains($v, ',') ? str_replace(['.', ','], ['', '.'], $v) : str_replace('.', '', $v);
     return is_numeric($v) ? (float) $v : null;
 }
-// 'AAAA-MM-01' → 'MM/AAAA'
-function mesAnoBr(?string $d): string
-{
-    return ($d !== null && preg_match('/^(\d{4})-(\d{2})/', $d, $m)) ? $m[2] . '/' . $m[1] : '';
-}
-// Anos = (EOP − SOP em meses) ÷ 12; Annual = Lifecycle ÷ Anos; Monthly = Annual ÷ 12; Weekly = Annual ÷ 48; Daily = Monthly ÷ 24
+// Anos = EOP − SOP; Annual = Lifecycle ÷ Anos; Monthly = Annual ÷ 12; Weekly = Annual ÷ 48; Daily = Monthly ÷ 24
 function volumesCalculados(array $l): array
 {
-    $anos = null;
-    if (!empty($l['sop_mes']) && !empty($l['eop_mes'])) {
-        [$sa, $sm] = array_map('intval', explode('-', substr((string) $l['sop_mes'], 0, 7)));
-        [$ea, $em] = array_map('intval', explode('-', substr((string) $l['eop_mes'], 0, 7)));
-        $anos = (($ea * 12 + $em) - ($sa * 12 + $sm)) / 12;
-    }
+    $anos = ($l['sop'] !== null && $l['eop'] !== null) ? (int) $l['eop'] - (int) $l['sop'] : null;
     $life = $l['lifecycle_volume'] !== null ? (float) $l['lifecycle_volume'] : null;
     $anual = ($anos !== null && $anos > 0 && $life !== null) ? $life / $anos : null;
     return [
@@ -70,17 +62,48 @@ function volumesCalculados(array $l): array
         'diario' => $anual !== null ? $anual / 12 / 24 : null,
     ];
 }
+// Tipo da BOM por material (mesma regra do EDI): o Tipo da linha em que o componente é o
+// próprio material; senão o Tipo que mais aparece nas linhas daquele material.
+function tiposBomPorMaterial(mysqli $conn, array $materiais): array
+{
+    $materiais = array_values(array_unique(array_filter(array_map(fn($m) => trim((string) $m), $materiais), fn($m) => $m !== '')));
+    if (empty($materiais) || !tabelaTemColunaMrp($conn, 'bomnova', 'tipo')) {
+        return [];
+    }
+    $tanque = [];
+    $contagem = [];
+    foreach (array_chunk($materiais, 400) as $bloco) {
+        $ph = implode(',', array_fill(0, count($bloco), '?'));
+        $stmt = mysqli_prepare($conn, "SELECT TRIM(material) AS m, TRIM(codigo_componente) AS c, TRIM(COALESCE(tipo, '')) AS t
+            FROM bomnova WHERE TRIM(material) IN ($ph)");
+        mysqli_stmt_bind_param($stmt, str_repeat('s', count($bloco)), ...$bloco);
+        mysqli_stmt_execute($stmt);
+        foreach (mysqli_fetch_all(mysqli_stmt_get_result($stmt), MYSQLI_ASSOC) as $l) {
+            if ($l['t'] === '') { continue; }
+            if ($l['c'] === $l['m']) { $tanque[$l['m']] = $l['t']; }
+            $contagem[$l['m']][$l['t']] = ($contagem[$l['m']][$l['t']] ?? 0) + 1;
+        }
+        mysqli_stmt_close($stmt);
+    }
+    $tipos = [];
+    foreach ($materiais as $m) {
+        if (isset($tanque[$m])) {
+            $tipos[$m] = $tanque[$m];
+        } elseif (!empty($contagem[$m])) {
+            arsort($contagem[$m]);
+            $tipos[$m] = (string) array_key_first($contagem[$m]);
+        }
+    }
+    return $tipos;
+}
 // Valida/normaliza um campo; retorna [valor, erro]
 function valorCampoVolume(string $campo, string $valor): array
 {
     $valor = trim(preg_replace('/\s+/', ' ', $valor));
     if ($campo === 'sop' || $campo === 'eop') {
-        // mm/aaaa (aceita m/aaaa e mm-aaaa) → 'AAAA-MM-01'
         if ($valor === '') { return [null, null]; }
-        if (!preg_match('/^(\d{1,2})\s*[\/\-.]\s*(\d{4})$/', $valor, $m) || (int) $m[1] < 1 || (int) $m[1] > 12 || (int) $m[2] < 2000 || (int) $m[2] > 2100) {
-            return [null, 'Use mês/ano: mm/aaaa (ex.: 03/2026).'];
-        }
-        return [sprintf('%04d-%02d-01', (int) $m[2], (int) $m[1]), null];
+        $ano = (int) preg_replace('/\D/', '', $valor);
+        return ($ano >= 2000 && $ano <= 2100) ? [$ano, null] : [null, 'Ano inválido (ex.: 2026).'];
     }
     if ($campo === 'lifecycle_volume') {
         if ($valor === '') { return [null, null]; }
@@ -94,28 +117,6 @@ $tabelaNotaOk = tabelaTemColunaMrp($conn, 'componente_nota', 'tipo');
 // Coluna referencia: NULL = componente; 'processo' / 'po' = nota livre (não mexe no MRP)
 $colRefNotaOk = $tabelaNotaOk && tabelaTemColunaMrp($conn, 'componente_nota', 'referencia');
 const NOTA_REFS = ['processo' => 'Processo', 'po' => 'PO'];
-// Coluna finalizado: nota finalizada fica na lista mas perde o efeito (defeito volta pro estoque, parado volta a sugerir compra)
-$colFinOk = $tabelaNotaOk && tabelaTemColunaMrp($conn, 'componente_nota', 'finalizado');
-
-// ---------- Situação da nota: Pendente ⇄ Finalizado (por nota) ----------
-if ($colFinOk && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'alternar_situacao_nota') {
-    exigirComprador();
-    $codNota = trim((string) ($_POST['codigo'] ?? ''));
-    $idNota = (int) ($_POST['id'] ?? 0);
-    $voltaQs = (string) ($_POST['voltar'] ?? '');
-    $autor = mb_substr(trim(nomeUsuarioLogado()), 0, 100);
-    $agoraSp = (new DateTimeImmutable('now', new DateTimeZone('America/Sao_Paulo')))->format('Y-m-d H:i:s');
-    $stmtN = mysqli_prepare($conn, "UPDATE componente_nota
-        SET finalizado_em = CASE WHEN COALESCE(finalizado, 0) = 1 THEN NULL ELSE ? END,
-            finalizado_por = CASE WHEN COALESCE(finalizado, 0) = 1 THEN NULL ELSE ? END,
-            finalizado = CASE WHEN COALESCE(finalizado, 0) = 1 THEN 0 ELSE 1 END -- por último: o MySQL/TiDB aplica o SET em ordem
-        WHERE id = ? AND TRIM(codigo_componente) = ? AND ativo = 1");
-    mysqli_stmt_bind_param($stmtN, 'ssis', $agoraSp, $autor, $idNota, $codNota);
-    mysqli_stmt_execute($stmtN);
-    mysqli_stmt_close($stmtN);
-    header('Location: excesso.php' . ($voltaQs !== '' ? '?' . $voltaQs : '') . '#c-' . rawurlencode($codNota));
-    exit;
-}
 
 // ---------- Encerrar nota (volta o estoque do defeito / volta a sugerir compra) ----------
 if ($tabelaNotaOk && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'encerrar_nota_controle') {
@@ -193,6 +194,7 @@ if ($tabelaNotaOk && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ??
 
 // ---------- Projetos / volumes: buscar na BOM pelo SAP PN (material) ou OEM PN (modelo) ----------
 // Prefere a linha do próprio material (componente = material), que é a do conjunto.
+// O campo Tipo (coluna descricao) vem do Tipo da BOM, igual ao EDI.
 if (($_GET['ajax'] ?? '') === 'bom_material') {
     header('Content-Type: application/json; charset=UTF-8');
     $sapB = trim((string) ($_GET['sap_pn'] ?? ''));
@@ -209,7 +211,8 @@ if (($_GET['ajax'] ?? '') === 'bom_material') {
     $lB = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtB));
     mysqli_stmt_close($stmtB);
     if (!$lB) { echo json_encode(['ok' => false]); exit; }
-    $lB['descricao'] = trim(preg_split('/\R/', (string) $lB['descricao'])[0] ?? ''); // só a 1ª linha (a 2ª é em chinês)
+    $tipoB = tiposBomPorMaterial($conn, [$lB['sap_pn']])[$lB['sap_pn']] ?? '';
+    $lB['descricao'] = $tipoB !== '' ? $tipoB : trim(preg_split('/\R/', (string) $lB['descricao'])[0] ?? ''); // sem Tipo: 1ª linha da descrição
     echo json_encode(['ok' => true] + $lB);
     exit;
 }
@@ -246,12 +249,10 @@ if ($tabelaVolOk && $_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POST['ac
     }
     $autor = mb_substr(trim(nomeUsuarioLogado()), 0, 100);
     $agoraSp = (new DateTimeImmutable('now', new DateTimeZone('America/Sao_Paulo')))->format('Y-m-d H:i:s');
-    $sopAno = $vals['sop'] !== null ? (int) substr($vals['sop'], 0, 4) : null;
-    $eopAno = $vals['eop'] !== null ? (int) substr($vals['eop'], 0, 4) : null;
-    $stmt = mysqli_prepare($conn, "INSERT INTO projeto_volume (oem, projeto, modelo, item, oem_pn, sap_pn, descricao, sop, eop, sop_mes, eop_mes, lifecycle_volume, pm, engenheiro, atualizado_em, atualizado_por)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-    mysqli_stmt_bind_param($stmt, 'sssssssiissdssss', $vals['oem'], $vals['projeto'], $vals['modelo'], $vals['item'], $vals['oem_pn'], $vals['sap_pn'], $vals['descricao'],
-        $sopAno, $eopAno, $vals['sop'], $vals['eop'], $vals['lifecycle_volume'], $vals['pm'], $vals['engenheiro'], $agoraSp, $autor);
+    $stmt = mysqli_prepare($conn, "INSERT INTO projeto_volume (oem, projeto, modelo, item, oem_pn, sap_pn, descricao, sop, eop, lifecycle_volume, pm, engenheiro, atualizado_em, atualizado_por)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    mysqli_stmt_bind_param($stmt, 'sssssssiidssss', $vals['oem'], $vals['projeto'], $vals['modelo'], $vals['item'], $vals['oem_pn'], $vals['sap_pn'], $vals['descricao'],
+        $vals['sop'], $vals['eop'], $vals['lifecycle_volume'], $vals['pm'], $vals['engenheiro'], $agoraSp, $autor);
     mysqli_stmt_execute($stmt);
     header('Location: excesso.php?vol=ok#vol-' . rawurlencode((string) $vals['sap_pn']));
     exit;
@@ -272,14 +273,14 @@ if ($tabelaVolOk && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? 
     }
     [$v, $errV] = valorCampoVolume($campo, (string) ($_POST['valor'] ?? ''));
     if ($errV !== null) { echo json_encode(['ok' => false, 'erro' => $errV]); exit; }
-    $stmt = mysqli_prepare($conn, "SELECT sop_mes AS sop, eop_mes AS eop FROM projeto_volume WHERE id = ?");
+    $stmt = mysqli_prepare($conn, "SELECT sop, eop FROM projeto_volume WHERE id = ?");
     mysqli_stmt_bind_param($stmt, 'i', $idV);
     mysqli_stmt_execute($stmt);
     $atual = mysqli_fetch_assoc(mysqli_stmt_get_result($stmt));
     mysqli_stmt_close($stmt);
     if (!$atual) { echo json_encode(['ok' => false, 'erro' => 'Linha não encontrada.']); exit; }
-    $sopN = $campo === 'sop' ? $v : ($atual['sop'] !== null ? substr((string) $atual['sop'], 0, 10) : null);
-    $eopN = $campo === 'eop' ? $v : ($atual['eop'] !== null ? substr((string) $atual['eop'], 0, 10) : null);
+    $sopN = $campo === 'sop' ? $v : ($atual['sop'] !== null ? (int) $atual['sop'] : null);
+    $eopN = $campo === 'eop' ? $v : ($atual['eop'] !== null ? (int) $atual['eop'] : null);
     if ($sopN !== null && $eopN !== null && $eopN < $sopN) { echo json_encode(['ok' => false, 'erro' => 'EOP não pode ser antes do SOP.']); exit; }
     if ($campo === 'sap_pn') {
         $stmt = mysqli_prepare($conn, "SELECT id FROM projeto_volume WHERE TRIM(sap_pn) = ? AND id <> ? LIMIT 1");
@@ -291,18 +292,11 @@ if ($tabelaVolOk && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? 
     }
     $autor = mb_substr(trim(nomeUsuarioLogado()), 0, 100);
     $agoraSp = (new DateTimeImmutable('now', new DateTimeZone('America/Sao_Paulo')))->format('Y-m-d H:i:s');
-    if (in_array($campo, ['sop', 'eop'], true)) {
-        // grava o mês (sop_mes/eop_mes) e o ano junto (sop/eop)
-        $anoV = $v !== null ? (int) substr($v, 0, 4) : null;
-        $stmt = mysqli_prepare($conn, "UPDATE projeto_volume SET {$campo}_mes = ?, {$campo} = ?, atualizado_em = ?, atualizado_por = ? WHERE id = ?");
-        mysqli_stmt_bind_param($stmt, 'sissi', $v, $anoV, $agoraSp, $autor, $idV);
-    } else {
-        $tipoV = $campo === 'lifecycle_volume' ? 'd' : 's';
-        $stmt = mysqli_prepare($conn, "UPDATE projeto_volume SET {$campo} = ?, atualizado_em = ?, atualizado_por = ? WHERE id = ?");
-        mysqli_stmt_bind_param($stmt, $tipoV . 'ssi', $v, $agoraSp, $autor, $idV);
-    }
+    $tipoV = in_array($campo, ['sop', 'eop'], true) ? 'i' : ($campo === 'lifecycle_volume' ? 'd' : 's');
+    $stmt = mysqli_prepare($conn, "UPDATE projeto_volume SET {$campo} = ?, atualizado_em = ?, atualizado_por = ? WHERE id = ?");
+    mysqli_stmt_bind_param($stmt, $tipoV . 'ssi', $v, $agoraSp, $autor, $idV);
     mysqli_stmt_execute($stmt);
-    $exibido = $v === null ? '—' : ($campo === 'lifecycle_volume' ? nx($v) : (in_array($campo, ['sop', 'eop'], true) ? mesAnoBr($v) : (string) $v));
+    $exibido = $v === null ? '—' : ($campo === 'lifecycle_volume' ? nx($v) : (string) $v);
     echo json_encode(['ok' => true, 'exibido' => $exibido]);
     exit;
 }
@@ -319,6 +313,7 @@ $linhas = [];
 $notasLivres = [];
 $comp = [];
 $volumes = [];
+$tipoBomVol = [];
 $materiaisBom = [];
 $modelosBom = [];
 $fornecedoresLista = [];
@@ -327,6 +322,7 @@ try {
     if ($tabelaVolOk) {
         $res = mysqli_query($conn, "SELECT * FROM projeto_volume ORDER BY oem, projeto, modelo, sap_pn");
         while ($res && ($l = mysqli_fetch_assoc($res))) { $volumes[] = $l; }
+        $tipoBomVol = tiposBomPorMaterial($conn, array_column($volumes, 'sap_pn'));
     }
     $res = mysqli_query($conn, "SELECT DISTINCT TRIM(material) AS m FROM bomnova WHERE material IS NOT NULL AND TRIM(material) <> '' AND (mrp IS NULL OR UPPER(TRIM(mrp)) <> 'N') ORDER BY m");
     while ($res && ($l = mysqli_fetch_assoc($res))) { $materiaisBom[(string) $l['m']] = true; }
@@ -387,24 +383,6 @@ try {
             $notasLivres[] = $l;
         }
     }
-    // Notas de componente do Controle (pendentes E finalizadas). O MRP só usa as pendentes
-    // (carregarNotasComponentes); aqui as finalizadas continuam aparecendo, com o botão verde.
-    $notasCtl = [];
-    $resN = mysqli_query($conn, "SELECT id, TRIM(codigo_componente) AS c, tipo, quantidade, texto, criado_por, criado_em"
-        . ($colFinOk ? ", COALESCE(finalizado, 0) AS finalizado, finalizado_em, finalizado_por" : ", 0 AS finalizado, NULL AS finalizado_em, NULL AS finalizado_por")
-        . " FROM componente_nota WHERE ativo = 1"
-        . ($colRefNotaOk ? " AND (referencia IS NULL OR TRIM(referencia) = '' OR referencia = 'componente')" : '')
-        . " ORDER BY criado_em DESC");
-    while ($resN && ($l = mysqli_fetch_assoc($resN))) {
-        $c = (string) $l['c'];
-        $notasCtl[$c] ??= ['defeito' => 0.0, 'parado' => false, 'notas' => []];
-        if ((int) $l['finalizado'] === 0) {
-            if ($l['tipo'] === 'defeito') { $notasCtl[$c]['defeito'] += (float) $l['quantidade']; }
-            if ($l['tipo'] === 'parado') { $notasCtl[$c]['parado'] = true; }
-        }
-        $notasCtl[$c]['notas'][] = $l;
-    }
-    $notas = $notasCtl;
     $fimComp = carregarFimProjetoComponentes($conn);
 
     // Substituição: o código antigo é consumido pelo novo → soma no novo e sai da lista
@@ -417,7 +395,7 @@ try {
         $antigos = codigosAntigosDe($subs, $c);
         foreach ($antigos as $a) { $est += $estoque[$a] ?? 0.0; $pr += $prog[$a] ?? 0.0; }
         $defeito = (float) ($notas[$c]['defeito'] ?? 0);
-        $est -= $defeito; // defeito PENDENTE fica fora do estoque
+        $est -= $defeito; // defeito fica fora (está nas Notas do componente)
         $demTotal = (float) ($dem[$c]['total'] ?? 0);
         $dem6 = (float) ($dem[$c]['seis'] ?? 0);
         $fim = $fimComp[$c] ?? null;
@@ -450,11 +428,9 @@ try {
             'antigos' => $antigos, 'parado' => !empty($notas[$c]['parado']),
             'notas' => $notas[$c]['notas'] ?? [],
             'tipos_nota' => $tiposNota,
-            'pendentes' => count(array_filter($notas[$c]['notas'], fn($n) => (int) $n['finalizado'] === 0)),
         ];
     }
-    // Quem tem nota pendente primeiro; depois pelo código
-    usort($linhas, fn($a, $b) => [$b['pendentes'] > 0, $a['codigo']] <=> [$a['pendentes'] > 0, $b['codigo']]);
+    usort($linhas, fn($a, $b) => [max($b['valor_parado'] ?? 0, $b['valor_sobra'] ?? 0), $a['codigo']] <=> [max($a['valor_parado'] ?? 0, $a['valor_sobra'] ?? 0), $b['codigo']]);
 } catch (Throwable $e) {
     error_log('excesso.php: ' . $e->getMessage());
     $erro = 'Não foi possível carregar os dados.';
@@ -478,7 +454,7 @@ if (($_GET['exportar'] ?? '') === 'csv' && $erro === null) {
     foreach ($linhas as $l) {
         fputcsv($o, [$l['codigo'], $l['descricao'], $l['fornecedores'], $l['projetos'], implode(' + ', $l['tipos']), nx($l['estoque']), nx($l['defeito']), nx($l['programado']), nx($l['dem6']), nx($l['dem_total']),
             $l['cobertura'] !== null ? nx($l['cobertura'], 1) : 'sem demanda', nx($l['qtd_parada']), $l['moeda'], $l['preco'] !== null ? nx($l['preco'], 4) : '', $l['valor_parado'] !== null ? nx($l['valor_parado'], 2) : '',
-            $l['fim'] ? date('d/m/Y', strtotime($l['fim'])) : '', implode(' | ', array_map(fn($n) => ((int) $n['finalizado'] === 1 ? '[finalizado] ' : '[pendente] ') . $n['tipo'] . ': ' . $n['texto'], $l['notas']))], ';', '"', '');
+            $l['fim'] ? date('d/m/Y', strtotime($l['fim'])) : '', implode(' | ', array_map(fn($n) => $n['tipo'] . ': ' . $n['texto'], $l['notas']))], ';', '"', '');
     }
     fclose($o);
     exit;
@@ -506,16 +482,8 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
         .tabela-exc td.forn { max-width: 130px; overflow: hidden; text-overflow: ellipsis; }
         .tabela-exc td.proj { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
         .tabela-exc td.col-nota-tipo { min-width: 90px; }
-        .tabela-exc td.col-nota, .tabela-exc th.col-nota { width: 100%; min-width: 320px; white-space: normal; }
-        .tabela-exc .btn-sit { font-size: .72rem; padding: 2px 8px; white-space: nowrap; }
-        .tabela-exc tr.linha-comp > td { border-top: 2px solid #dee2e6; }
+        .tabela-exc td.col-nota { min-width: 280px; max-width: 360px; white-space: normal; }
         .tabela-exc .nota-ativa { max-width: 360px; margin-bottom: 2px; white-space: normal; }
-        /* Projetos e volumes: largura pelo conteúdo, espaço igual entre colunas, título quebra em 2 linhas */
-        .tabela-vol { width: auto; min-width: 100%; }
-        .tabela-vol th { white-space: normal; line-height: 1.15; vertical-align: bottom; min-width: 64px; }
-        .tabela-vol td, .tabela-vol th { padding: 6px 14px !important; }
-        .tabela-vol th.text-end, .tabela-vol td.text-end { text-align: right; }
-        .tabela-vol td.desc { max-width: 240px; }
     </style>
 </head>
 <body>
@@ -540,7 +508,7 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
         <?php if (($_GET['nota'] ?? '') === 'fora_bom'): ?><div class="alert alert-danger py-2">❌ O componente <strong><?php echo hx($_GET['cod'] ?? ''); ?></strong> não está na BOM (ou está com MRP = N). A nota não foi salva.</div><?php endif; ?>
         <?php if (($_GET['nota'] ?? '') === 'sem_coluna'): ?><div class="alert alert-warning py-2">Falta a coluna <code>referencia</code> em <code>componente_nota</code> — rode o SQL e tente de novo.</div><?php endif; ?>
         <?php if (($_GET['nota'] ?? '') === 'erro'): ?><div class="alert alert-danger py-2">Escreva a nota (e a quantidade, se for Defeito).</div><?php endif; ?>
-        <?php if (($_GET['vol'] ?? '') === 'ok'): ?><div class="alert alert-success py-2">✅ Linha salva — o fim (último dia do mês do EOP) já vale no Planejamento, Dashboard, Detalhe e Evolução.</div><?php endif; ?>
+        <?php if (($_GET['vol'] ?? '') === 'ok'): ?><div class="alert alert-success py-2">✅ Linha salva — o fim (31/12 do EOP) já vale no Planejamento, Dashboard, Detalhe e Evolução.</div><?php endif; ?>
         <?php if (($_GET['vol'] ?? '') === 'erro'): ?><div class="alert alert-danger py-2"><?php echo hx($_GET['msg'] ?? 'Confira os campos.'); ?></div><?php endif; ?>
         <?php if (($_GET['vol'] ?? '') === 'excluido'): ?><div class="alert alert-secondary py-2">Linha excluída.</div><?php endif; ?>
 
@@ -549,18 +517,18 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
                 <div>
                     <span class="eyebrow text-primary">Projetos</span>
                     <h2>Projetos e volumes</h2>
-                    <p>SAP PN = material da BOM/EDI. SOP e EOP em mm/aaaa. Fim do projeto = último dia do mês do EOP: depois disso a demanda do EDI desse material não conta, e componente usado só em materiais encerrados não recebe compra depois do fim. Anos, Annual, Monthly, Weekly e Daily são calculados. Duplo clique na célula para editar.</p>
+                    <p>SAP PN = material da BOM/EDI. Tipo vem da BOM (igual ao EDI). Fim do projeto = 31/12 do EOP: depois disso a demanda do EDI desse material não conta, e componente usado só em materiais encerrados não recebe compra depois do fim. Anos, Annual, Monthly, Weekly e Daily são calculados. Duplo clique na célula para editar.</p>
                 </div>
             </div>
             <?php if (!$tabelaVolOk): ?>
-                <div class="alert alert-warning mx-3">A tabela <code>projeto_volume</code> (com as colunas <code>sop_mes</code> e <code>eop_mes</code>) ainda não está no banco — rode o SQL.</div>
+                <div class="alert alert-warning mx-3">A tabela <code>projeto_volume</code> ainda não foi criada no banco.</div>
             <?php else: ?>
             <form method="POST" class="row g-2 align-items-end px-3 pb-3" id="form-volume">
                 <input type="hidden" name="acao" value="salvar_volume">
                 <?php foreach (VOL_CAMPOS as $campo => [$rotulo, $tam]): ?>
                 <div class="<?php echo in_array($campo, ['sop', 'eop'], true) ? 'col-3 col-md-1' : ($campo === 'descricao' ? 'col-12 col-md-3' : 'col-6 col-md-2'); ?>">
                     <label class="form-label small mb-1"><?php echo hx($rotulo); ?></label>
-                    <input type="text" name="<?php echo hx($campo); ?>" class="form-control form-control-sm"<?php echo $campo === 'sap_pn' ? ' list="lista-materiais" required autocomplete="off"' : ($campo === 'oem_pn' ? ' list="lista-modelos" autocomplete="off"' : ''); ?><?php echo in_array($campo, ['sop', 'eop'], true) ? ' inputmode="numeric" maxlength="7" placeholder="mm/aaaa" pattern="\d{1,2}/\d{4}" title="mm/aaaa" autocomplete="off" data-mes-ano="1"' : ''; ?><?php echo $campo === 'lifecycle_volume' ? ' inputmode="decimal"' : ''; ?>>
+                    <input type="text" name="<?php echo hx($campo); ?>" class="form-control form-control-sm"<?php echo $campo === 'sap_pn' ? ' list="lista-materiais" required autocomplete="off"' : ($campo === 'oem_pn' ? ' list="lista-modelos" autocomplete="off"' : ''); ?><?php echo in_array($campo, ['sop', 'eop'], true) ? ' inputmode="numeric" maxlength="4" placeholder="2026"' : ''; ?><?php echo $campo === 'lifecycle_volume' ? ' inputmode="decimal"' : ''; ?><?php echo $campo === 'descricao' ? ' placeholder="Vem da BOM pelo SAP PN"' : ''; ?>>
                 </div>
                 <?php endforeach; ?>
                 <datalist id="lista-materiais"><?php foreach (array_keys($materiaisBom) as $m): ?><option value="<?php echo hx($m); ?>"><?php endforeach; ?></datalist>
@@ -571,10 +539,10 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
                 </div>
             </form>
             <div class="table-responsive">
-                <table class="table table-sm tabela-exc tabela-vol mb-0">
+                <table class="table table-sm tabela-exc mb-0">
                     <thead><tr>
-                        <th>OEM</th><th>Projeto</th><th>Modelo</th><th>Item</th><th>OEM PN</th><th>SAP PN</th><th>Descrição do Item</th>
-                        <th class="text-center">SOP</th><th class="text-center" title="Fim = último dia do mês do EOP">EOP</th><th class="text-center" title="(EOP − SOP em meses) ÷ 12">Anos de projeto</th>
+                        <th>OEM</th><th>Projeto</th><th>Modelo</th><th>Item</th><th>OEM PN</th><th>SAP PN</th><th title="Tipo da BOM pelo SAP PN (igual ao EDI)">Tipo</th>
+                        <th class="text-center">SOP</th><th class="text-center" title="Fim = 31/12 do EOP">EOP</th><th class="text-center" title="EOP − SOP">Anos de projeto</th>
                         <th class="text-end">Lifecycle Volume</th><th class="text-end" title="Lifecycle ÷ Anos">Annual Volume</th><th class="text-end" title="Annual ÷ 12">Monthly Volume</th>
                         <th class="text-end" title="Annual ÷ 48">Weekly Volume</th><th class="text-end" title="Monthly ÷ 24">Daily Volume</th><th>PM</th><th>Engenheiro</th><th></th>
                     </tr></thead>
@@ -585,15 +553,20 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
                         $cel = function (string $campo, string $classe = '') use ($v, $idV): string {
                             $bruto = (string) ($v[$campo] ?? '');
                             if ($campo === 'lifecycle_volume' && $v[$campo] !== null) { $bruto = nx($v[$campo]); }
-                            if ($campo === 'sop' || $campo === 'eop') { $bruto = mesAnoBr($v[$campo . '_mes'] ?? null); }
                             $exib = $bruto === '' ? '—' : $bruto;
                             return '<td class="celula-editavel ' . $classe . '" data-id="' . $idV . '" data-campo="' . hx($campo) . '" data-valor-bruto="' . hx($bruto) . '" title="Duplo clique para editar">' . hx($exib) . '</td>';
-                        }; ?>
+                        };
+                        $tipoBomLinha = $tipoBomVol[trim((string) $v['sap_pn'])] ?? ''; ?>
                         <tr id="vol-<?php echo hx($v['sap_pn']); ?>">
                             <?php echo $cel('oem') . $cel('projeto') . $cel('modelo') . $cel('item') . $cel('oem_pn'); ?>
                             <td class="celula-editavel" data-id="<?php echo $idV; ?>" data-campo="sap_pn" data-valor-bruto="<?php echo hx($v['sap_pn']); ?>" title="Duplo clique para editar"><strong><?php echo hx($v['sap_pn']); ?></strong><?php if (!isset($materiaisBom[trim((string) $v['sap_pn'])])): ?> <span class="badge bg-warning-subtle text-dark border" title="Nenhuma linha da BOM com esse material — confira o código">não está na BOM</span><?php endif; ?></td>
-                            <?php echo $cel('descricao', 'desc') . $cel('sop', 'text-center') . $cel('eop', 'text-center'); ?>
-                            <td class="text-center"><?php echo $calc['anos'] !== null ? (abs($calc['anos'] - round($calc['anos'])) < 0.001 ? (int) round($calc['anos']) : nx($calc['anos'], 1)) : '—'; ?></td>
+                            <?php if ($tipoBomLinha !== ''): ?>
+                                <td class="desc" title="<?php echo hx($tipoBomLinha); ?> (da BOM — pra mudar, altere o Tipo na BOM)"><?php echo hx($tipoBomLinha); ?></td>
+                            <?php else: ?>
+                                <?php echo $cel('descricao', 'desc'); ?>
+                            <?php endif; ?>
+                            <?php echo $cel('sop', 'text-center') . $cel('eop', 'text-center'); ?>
+                            <td class="text-center"><?php echo $calc['anos'] !== null ? (int) $calc['anos'] : '—'; ?></td>
                             <?php echo $cel('lifecycle_volume', 'text-end'); ?>
                             <td class="text-end"><?php echo $calc['anual'] !== null ? nx($calc['anual']) : '—'; ?></td>
                             <td class="text-end"><?php echo $calc['mensal'] !== null ? nx($calc['mensal']) : '—'; ?></td>
@@ -667,7 +640,7 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
                 <div>
                     <span class="eyebrow text-primary">Lista</span>
                     <h2><?php echo count($linhas); ?> componente(s) com nota</h2>
-                    <p>Só os componentes incluídos em "Nova nota". Situação por nota: 🟡 Pendente ⇄ ✅ Finalizado (finalizado: defeito volta pro estoque do MRP, parado volta a sugerir compra). ✕ tira a nota da lista. Estoque já sem o que está em Defeito. Demanda = EDI pendente × consumo da BOM, sem o que é depois do fim do projeto.</p>
+                    <p>Só os componentes incluídos em "Nova nota" (ativa). Encerrar a nota (✕) tira da lista. Estoque já sem o que está em Defeito. Demanda = EDI pendente × consumo da BOM, sem o que é depois do fim do projeto.</p>
                 </div>
                 <div class="d-flex gap-2">
                     <form method="GET" class="d-flex gap-2">
@@ -689,52 +662,53 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
                 <table class="table tabela-exc align-middle mb-0">
                     <thead>
                         <tr>
-                            <th title="Clique pra alternar. Finalizado: defeito volta pro estoque do MRP, parado volta a sugerir compra, nota só fica marcada">Situação</th><th>Código</th><th>Descrição</th><th>Fornecedor</th><th>Projeto</th>
+                            <th title="Situação do estoque (informativo)">Situação</th><th>Código</th><th>Descrição</th><th>Fornecedor</th><th>Projeto</th>
                             <th class="text-end">Estoque</th><th class="text-end" title="Programação em aberto (ainda vai chegar)">A chegar</th>
-                            <th>Tipo nota</th><th class="col-nota">Nota</th><th></th>
+                            <th class="text-end">Demanda <?php echo EXCESSO_MESES; ?>m</th><th class="text-end" title="Estoque ÷ média mensal da demanda dos próximos <?php echo EXCESSO_MESES; ?> meses">Cobertura</th>
+                            <th class="text-end" title="Obsoleto: todo o estoque. Excesso: estoque − demanda <?php echo EXCESSO_MESES; ?> meses">Qtd parada</th>
+                            <th class="text-end">Net price</th><th class="text-end">Valor parado</th>
+                            <th class="text-center">Fim projeto</th><th>Tipo nota</th><th>Nota</th><th></th>
                         </tr>
                     </thead>
                     <tbody>
                     <?php if (empty($linhas)): ?>
-                        <tr><td colspan="10" class="empty-state">Nenhum componente com nota ativa<?php echo $tipoFiltro !== 'todos' || $busca !== '' || $fornFiltro !== '' ? ' nesse filtro' : ' — inclua em "Nova nota" acima'; ?>.</td></tr>
-                    <?php else: foreach ($linhas as $l): $nN = max(1, count($l['notas'])); foreach (array_values($l['notas']) as $iN => $n): $fin = (int) $n['finalizado'] === 1; ?>
-                        <tr<?php echo $iN === 0 ? ' id="c-' . hx($l['codigo']) . '" class="linha-comp"' : ''; ?>>
-                            <td class="col-sit">
-                                <?php if ($colFinOk): ?>
-                                <form method="POST" class="m-0">
-                                    <input type="hidden" name="acao" value="alternar_situacao_nota">
-                                    <input type="hidden" name="codigo" value="<?php echo hx($l['codigo']); ?>">
-                                    <input type="hidden" name="id" value="<?php echo (int) $n['id']; ?>">
-                                    <input type="hidden" name="voltar" value="<?php echo hx(http_build_query($qsBase)); ?>">
-                                    <button type="submit" class="btn btn-sm <?php echo $fin ? 'btn-success' : 'btn-warning'; ?> btn-sit"
-                                        title="<?php echo hx($fin ? 'Finalizado' . ($n['finalizado_por'] ? ' por ' . $n['finalizado_por'] : '') . ($n['finalizado_em'] ? ' em ' . date('d/m/Y', strtotime((string) $n['finalizado_em'])) : '') . ' — clique pra voltar a Pendente' : ($n['tipo'] === 'defeito' ? 'Clique pra finalizar: a quantidade volta pro estoque do MRP' : ($n['tipo'] === 'parado' ? 'Clique pra finalizar: volta a sugerir compra no Planejamento' : 'Clique pra finalizar a nota'))); ?>"><?php echo $fin ? '✅ Finalizado' : '🟡 Pendente'; ?></button>
-                                </form>
-                                <?php else: ?><span class="text-muted small" title="Falta a coluna finalizado em componente_nota">—</span><?php endif; ?>
+                        <tr><td colspan="16" class="empty-state">Nenhum componente com nota ativa<?php echo $tipoFiltro !== 'todos' || $busca !== '' || $fornFiltro !== '' ? ' nesse filtro' : ' — inclua em "Nova nota" acima'; ?>.</td></tr>
+                    <?php else: foreach ($linhas as $l): ?>
+                        <tr id="c-<?php echo hx($l['codigo']); ?>">
+                            <td><?php foreach ($l['tipos'] as $t): ?><span class="badge bg-<?php echo hx($rotTipo[$t][1]); ?> me-1" title="<?php echo hx($rotTipo[$t][2]); ?>"><?php echo hx($rotTipo[$t][0]); ?></span><?php endforeach; ?><?php if (empty($l['tipos'])): ?><span class="text-muted small">—</span><?php endif; ?></td>
+                            <td><strong><?php echo hx($l['codigo']); ?></strong><?php if ($l['antigos']): ?> <small class="text-muted">(+<?php echo hx(implode(', ', $l['antigos'])); ?>)</small><?php endif; ?><?php if ($l['parado']): ?> <span class="badge bg-light text-dark border">⏸</span><?php endif; ?></td>
+                            <td class="desc" title="<?php echo hx($l['descricao']); ?>"><?php echo hx($l['descricao']); ?></td>
+                            <td class="forn" title="<?php echo hx($l['fornecedores']); ?>"><?php echo hx($l['fornecedores'] ?: '—'); ?></td>
+                            <td class="proj" title="<?php echo hx($l['projetos']); ?>"><?php echo hx($l['projetos'] ?: '—'); ?></td>
+                            <td class="text-end"><?php echo nx($l['estoque']); ?><?php if ($l['defeito'] > 0): ?><small class="d-block text-danger">−<?php echo nx($l['defeito']); ?> defeito</small><?php endif; ?></td>
+                            <td class="text-end"><?php echo $l['programado'] > 0 ? nx($l['programado']) : '—'; ?></td>
+                            <td class="text-end"><?php echo nx($l['dem6']); ?></td>
+                            <td class="text-end"><?php echo $l['cobertura'] !== null ? nx($l['cobertura'], 1) . ' m' : '<span class="text-muted">sem demanda</span>'; ?></td>
+                            <td class="text-end"><strong><?php echo $l['qtd_parada'] > 0 ? nx($l['qtd_parada']) : '—'; ?></strong></td>
+                            <td class="text-end"><?php echo $l['preco'] !== null ? hx($l['moeda']) . ' ' . nx($l['preco'], 4) : '<span class="text-muted" title="Sem Net Price na BOM">—</span>'; ?></td>
+                            <td class="text-end"><strong><?php echo $l['valor_parado'] !== null && $l['qtd_parada'] > 0 ? hx($l['moeda']) . ' ' . nx($l['valor_parado'], 2) : '—'; ?></strong></td>
+                            <td class="text-center"><?php echo $l['fim'] ? hx(date('d/m/Y', strtotime($l['fim']))) : '—'; ?></td>
+                            <td class="col-nota-tipo"><?php foreach ($l['tipos_nota'] as $tn): ?><div class="small"><?php echo hx($rotNotaTipo[$tn] ?? $tn); ?></div><?php endforeach; ?></td>
+                            <td class="col-nota">
+                                <?php foreach ($l['notas'] as $n): ?>
+                                    <div class="small text-truncate nota-ativa" title="<?php echo hx(($n['criado_por'] ?: '') . ' · ' . date('d/m/Y', strtotime((string) $n['criado_em'])) . ': ' . $n['texto']); ?>">
+                                        <span class="badge <?php echo $n['tipo'] === 'defeito' ? 'bg-danger' : ($n['tipo'] === 'parado' ? 'bg-warning text-dark' : 'bg-secondary'); ?>"><?php echo $n['tipo'] === 'defeito' ? '⚠ ' . nx($n['quantidade']) : ($n['tipo'] === 'parado' ? '⏸' : '📝'); ?></span>
+                                        <?php echo hx($n['texto']); ?>
+                                        <?php if ($tabelaNotaOk): ?>
+                                        <form method="POST" class="d-inline m-0" onsubmit="return confirm('Encerrar esta nota? <?php echo $n['tipo'] === 'defeito' ? 'A quantidade volta pro estoque do MRP.' : ($n['tipo'] === 'parado' ? 'O componente volta a ter sugestão de compra.' : ''); ?>');">
+                                            <input type="hidden" name="acao" value="encerrar_nota_controle">
+                                            <input type="hidden" name="codigo" value="<?php echo hx($l['codigo']); ?>">
+                                            <input type="hidden" name="id" value="<?php echo (int) $n['id']; ?>">
+                                            <input type="hidden" name="voltar" value="<?php echo hx(http_build_query($qsBase)); ?>">
+                                            <button type="submit" class="btn btn-link btn-sm p-0 text-danger text-decoration-none" title="Encerrar nota">✕</button>
+                                        </form>
+                                        <?php endif; ?>
+                                    </div>
+                                <?php endforeach; ?>
                             </td>
-                            <?php if ($iN === 0): $rs = $nN > 1 ? ' rowspan="' . $nN . '"' : ''; ?>
-                            <td<?php echo $rs; ?>><strong><?php echo hx($l['codigo']); ?></strong><?php if ($l['antigos']): ?> <small class="text-muted">(+<?php echo hx(implode(', ', $l['antigos'])); ?>)</small><?php endif; ?></td>
-                            <td<?php echo $rs; ?> class="desc" title="<?php echo hx($l['descricao']); ?>"><?php echo hx($l['descricao']); ?></td>
-                            <td<?php echo $rs; ?> class="forn" title="<?php echo hx($l['fornecedores']); ?>"><?php echo hx($l['fornecedores'] ?: '—'); ?></td>
-                            <td<?php echo $rs; ?> class="proj" title="<?php echo hx($l['projetos']); ?>"><?php echo hx($l['projetos'] ?: '—'); ?></td>
-                            <td<?php echo $rs; ?> class="text-end"><?php echo nx($l['estoque']); ?><?php if ($l['defeito'] > 0): ?><small class="d-block text-danger">−<?php echo nx($l['defeito']); ?> defeito</small><?php endif; ?></td>
-                            <td<?php echo $rs; ?> class="text-end"><?php echo $l['programado'] > 0 ? nx($l['programado']) : '—'; ?></td>
-                            <?php endif; ?>
-                            <td class="col-nota-tipo<?php echo $fin ? ' text-muted' : ''; ?>"><span class="small"><?php echo hx($rotNotaTipo[$n['tipo']] ?? $n['tipo']); ?><?php echo $n['tipo'] === 'defeito' ? ' ' . nx($n['quantidade']) : ''; ?></span></td>
-                            <td class="col-nota<?php echo $fin ? ' text-muted' : ''; ?>">
-                                <span class="small" title="<?php echo hx(($n['criado_por'] ?: '') . ' · ' . date('d/m/Y', strtotime((string) $n['criado_em']))); ?>"><?php echo hx($n['texto']); ?></span>
-                                <form method="POST" class="d-inline m-0" onsubmit="return confirm('Tirar esta nota da lista?<?php echo !$fin && $n['tipo'] === 'defeito' ? ' A quantidade volta pro estoque do MRP.' : (!$fin && $n['tipo'] === 'parado' ? ' O componente volta a ter sugestão de compra.' : ''); ?>');">
-                                    <input type="hidden" name="acao" value="encerrar_nota_controle">
-                                    <input type="hidden" name="codigo" value="<?php echo hx($l['codigo']); ?>">
-                                    <input type="hidden" name="id" value="<?php echo (int) $n['id']; ?>">
-                                    <input type="hidden" name="voltar" value="<?php echo hx(http_build_query($qsBase)); ?>">
-                                    <button type="submit" class="btn btn-link btn-sm p-0 ms-1 text-danger text-decoration-none" title="Tirar da lista">✕</button>
-                                </form>
-                            </td>
-                            <?php if ($iN === 0): ?>
-                            <td<?php echo $rs; ?>><a class="btn btn-outline-primary btn-sm" href="detalhe_componente.php?codigo=<?php echo urlencode($l['codigo']); ?>">Detalhe</a></td>
-                            <?php endif; ?>
+                            <td><a class="btn btn-outline-primary btn-sm" href="detalhe_componente.php?codigo=<?php echo urlencode($l['codigo']); ?>">Detalhe</a></td>
                         </tr>
-                    <?php endforeach; endforeach; endif; ?>
+                    <?php endforeach; endif; ?>
                     </tbody>
                 </table>
             </div>
@@ -807,7 +781,7 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
             ref.addEventListener('change', at); at();
         });
         // Projetos e volumes: digitou SAP PN (material) ou OEM PN (modelo da BOM) → puxa da BOM
-        // SAP PN, OEM PN, Projeto e Descrição. Só preenche campo vazio ou que ele mesmo preencheu.
+        // SAP PN, OEM PN, Projeto e Tipo. Só preenche campo vazio ou que ele mesmo preencheu.
         (() => {
             const f = document.getElementById('form-volume');
             if (!f) return;
@@ -836,13 +810,6 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
                 inp.addEventListener('change', () => buscar(campo));
             });
         })();
-        // SOP/EOP: mm/aaaa — coloca a barra sozinho
-        document.querySelectorAll('[data-mes-ano]').forEach((inp) => {
-            inp.addEventListener('input', () => {
-                const n = inp.value.replace(/\D/g, '').slice(0, 6);
-                inp.value = n.length > 2 ? n.slice(0, 2) + '/' + n.slice(2) : n;
-            });
-        });
         window.INLINE_EDIT_ENDPOINT = 'excesso.php';
         window.INLINE_EDIT_ACAO = 'ajax_editar_volume';
         // Depois de salvar, recarrega pra refazer Anos/Annual/Monthly/Weekly/Daily
