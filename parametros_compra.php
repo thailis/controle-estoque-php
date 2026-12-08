@@ -257,6 +257,44 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_ed
     $campo = (string) ($_POST['campo'] ?? '');
     $valor = trim((string) ($_POST['valor'] ?? ''));
 
+    // Trocar o código do componente (corrigir parâmetro lançado no código errado).
+    // Só código da BOM, gravado como está na BOM. Se o novo já tiver parâmetro, não troca.
+    if ($campo === 'componente') {
+        if ($codigo === '' || $valor === '') {
+            echo json_encode(['ok' => false, 'erro' => 'Informe o componente.']);
+            exit;
+        }
+        $stmtBom = mysqli_prepare($conn, "SELECT TRIM(codigo_componente) AS c FROM bomnova WHERE UPPER(TRIM(codigo_componente)) = UPPER(?)
+            ORDER BY CASE WHEN mrp IS NULL OR UPPER(TRIM(mrp)) <> 'N' THEN 0 ELSE 1 END LIMIT 1");
+        mysqli_stmt_bind_param($stmtBom, 's', $valor);
+        mysqli_stmt_execute($stmtBom);
+        $codBom = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtBom))['c'] ?? null;
+        mysqli_stmt_close($stmtBom);
+        if ($codBom === null) {
+            echo json_encode(['ok' => false, 'erro' => 'Componente ' . $valor . ' não está na BOM.']);
+            exit;
+        }
+        if ($codBom === $codigo) {
+            echo json_encode(['ok' => true, 'exibido' => $codBom]);
+            exit;
+        }
+        $stmtDup = mysqli_prepare($conn, "SELECT 1 FROM parametros_compra WHERE TRIM(codigo_componente) = ? LIMIT 1");
+        mysqli_stmt_bind_param($stmtDup, 's', $codBom);
+        mysqli_stmt_execute($stmtDup);
+        $jaTem = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtDup));
+        mysqli_stmt_close($stmtDup);
+        if ($jaTem) {
+            echo json_encode(['ok' => false, 'erro' => 'O componente ' . $codBom . ' já tem parâmetro cadastrado. Exclua uma das linhas antes.']);
+            exit;
+        }
+        $stmt = mysqli_prepare($conn, "UPDATE parametros_compra SET codigo_componente = ? WHERE codigo_componente = ?");
+        mysqli_stmt_bind_param($stmt, 'ss', $codBom, $codigo);
+        mysqli_stmt_execute($stmt);
+        mysqli_stmt_close($stmt);
+        echo json_encode(['ok' => true, 'exibido' => $codBom]);
+        exit;
+    }
+
     $colunasPorCampo = [
         'moq' => 'moq',
         'frozen' => 'frozen_zone_dias',
@@ -862,7 +900,7 @@ if (!empty($rows)) {
                                     $linkVoltar = '?pagina=' . $pagina . '&busca=' . urlencode($busca) . '&fornecedor=' . urlencode($fornecedorFiltro);
                                 ?>
                                 <tr id="linha-<?php echo h($codigoLinha); ?>">
-                                    <td><strong><?php echo h($codigoLinha); ?></strong></td>
+                                    <td class="celula-editavel" data-id="<?php echo h($codigoLinha); ?>" data-campo="componente" data-valor-bruto="<?php echo h($codigoLinha); ?>" title="Duplo clique para trocar o componente (fornecedor, projeto e unit pack vêm da BOM)"><strong><?php echo h($codigoLinha); ?></strong></td>
                                     <td title="<?php echo h($row['fornecedores'] ?? ''); ?>"><span class="text-truncate-cell"><?php echo h($row['fornecedores'] ?? '—'); ?></span></td>
                                     <td title="<?php echo h($row['projetos'] ?? ''); ?>"><span class="text-truncate-cell"><?php echo h($row['projetos'] ?? '—'); ?></span></td>
 
@@ -924,6 +962,12 @@ if (!empty($rows)) {
     <script>
         window.INLINE_EDIT_ENDPOINT = 'parametros_compra.php';
         window.INLINE_EDIT_ACAO = 'ajax_editar_campo';
+        // Trocou o componente: recarrega na linha nova (fornecedor/projeto/unit pack vêm da BOM pelo código)
+        document.addEventListener('inline-edit:salvo', (ev) => {
+            if (!ev.detail || ev.detail.campo !== 'componente') return;
+            const novo = ev.detail.exibido;
+            setTimeout(() => { location.hash = 'linha-' + encodeURIComponent(novo); location.reload(); }, 300);
+        });
     </script>
     <script src="assets/inline-edit.js"></script>
     <script>
