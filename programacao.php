@@ -2162,7 +2162,9 @@ $hojePeriodo = new DateTimeImmutable('today');
            navegador distribuía sozinho e algumas colunas ficavam largas demais
            (PO, Descrição) e outras espremidas. Texto maior que a coluna vira "…"
            e aparece inteiro passando o mouse. */
-        .tabela-programacao { table-layout: fixed; width: 100%; min-width: 2135px; }
+        .tabela-programacao { table-layout: fixed; width: 100%; min-width: 2030px; }
+        /* Menos padding lateral nesta tabela: datas e números cabem inteiros, sem "…" */
+        .tabela-programacao.table.table-sm > :not(caption) > * > * { padding: 9px 8px; }
         .tabela-programacao > tbody > tr > td { overflow: hidden; text-overflow: ellipsis; }
         .tabela-programacao .text-truncate-cell { max-width: 100%; }
 
@@ -2434,26 +2436,25 @@ $hojePeriodo = new DateTimeImmutable('today');
             <div class="card-body table-responsive">
                 <table class="table table-hover table-sm tabela-programacao">
                     <colgroup>
-                        <col style="width: 95px"> <!-- Situação -->
-                        <col style="width: 90px"> <!-- Período -->
-                        <col style="width: 125px"> <!-- PO -->
+                        <col style="width: 110px"> <!-- Situação -->
+                        <col style="width: 95px"> <!-- Período -->
+                        <col style="width: 130px"> <!-- PO -->
                         <col style="width: 115px"> <!-- Processo -->
-                        <col style="width: 70px"> <!-- Planta -->
+                        <col style="width: 65px"> <!-- Planta -->
                         <col style="width: 105px"> <!-- Componente -->
-                        <col style="width: 115px"> <!-- PN -->
-                        <col style="width: 210px"> <!-- Descrição -->
+                        <col style="width: 170px"> <!-- Descrição -->
                         <col style="width: 140px"> <!-- Fornecedor -->
                         <col style="width: 95px"> <!-- Preço -->
-                        <col style="width: 70px"> <!-- Moeda -->
-                        <col style="width: 100px"> <!-- Data -->
-                        <col style="width: 105px"> <!-- Quantidade -->
+                        <col style="width: 65px"> <!-- Moeda -->
+                        <col style="width: 105px"> <!-- Data -->
+                        <col style="width: 110px"> <!-- Quantidade -->
                         <col style="width: 115px"> <!-- Total Pedido -->
-                        <col style="width: 100px"> <!-- Comprador -->
-                        <col style="width: 100px"> <!-- Data Recebida -->
+                        <col style="width: 105px"> <!-- Comprador -->
+                        <col style="width: 105px"> <!-- Data Recebida -->
                         <col style="width: 110px"> <!-- Quantidade Recebida -->
-                        <col style="width: 100px"> <!-- Saldo -->
-                        <col style="width: 110px"> <!-- Status -->
-                        <col style="width: 65px"> <!-- Excluir -->
+                        <col style="width: 115px"> <!-- Saldo -->
+                        <col style="width: 115px"> <!-- Status -->
+                        <col style="width: 60px"> <!-- Excluir -->
                     </colgroup>
                     <thead>
                         <tr>
@@ -2463,7 +2464,6 @@ $hojePeriodo = new DateTimeImmutable('today');
                             <th title="Processo do site de Importação (ex.: Y26A3P0011)">Processo</th>
                             <th title="Onde o material vai ser recebido">Planta</th>
                             <th>Componente</th>
-                            <th>PN</th>
                             <th>Descrição</th>
                             <th class="text-start">Fornecedor</th>
                             <th class="text-end">Preço</th>
@@ -2481,7 +2481,7 @@ $hojePeriodo = new DateTimeImmutable('today');
                     </thead>
                     <tbody>
                         <?php if (empty($rows)): ?>
-                            <tr><td colspan="20" class="text-center text-muted">Nenhum registro encontrado.</td></tr>
+                            <tr><td colspan="19" class="text-center text-muted">Nenhum registro encontrado.</td></tr>
                         <?php else: ?>
                             <?php foreach ($rows as $row): ?>
                                 <?php
@@ -2565,7 +2565,6 @@ $hojePeriodo = new DateTimeImmutable('today');
                                         title="Duplo clique para trocar o componente (PN, descrição e fornecedor vêm da BOM)"
                                         <?php endif; ?>
                                     ><strong><?php echo h($row['codigo_componente'] ?? ''); ?></strong></td>
-                                    <td class="text-muted" title="PN cadastrado na BOM para este componente"><?php echo h($row['pn'] ?? ''); ?></td>
                                     <td title="<?php echo h($row['descricao'] ?? ''); ?>"><span class="text-truncate-cell"><?php echo h($row['descricao'] ?? ''); ?></span></td>
                                     <td title="<?php echo h($row['fornecedores'] ?? ''); ?>"><span class="text-truncate-cell"><?php echo h($row['fornecedores'] ?? ''); ?></span></td>
 
@@ -2725,11 +2724,11 @@ $hojePeriodo = new DateTimeImmutable('today');
                     const celulaPo = linha.children[2];
                     const celulaProcesso = linha.children[3];
                     // Ordem atual das colunas: 0 Situação, 1 Período, 2 PO, 3 Processo, 4 Planta, 5 Componente,
-                    // 6 PN, 7 Descrição, 8 Fornecedor, 9 Preço, 10 Moeda, 11 Data, 12 Quantidade,
-                    // 13 Total Pedido, 14 Comprador, 15 Data Recebida, 16 Quantidade Recebida,
-                    // 17 Saldo, 18 Status, 19 Excluir.
-                    const celulaData = linha.children[11];
-                    const celulaQtd = linha.children[12];
+                    // 6 Descrição, 7 Fornecedor, 8 Preço, 9 Moeda, 10 Data, 11 Quantidade,
+                    // 12 Total Pedido, 13 Comprador, 14 Data Recebida, 15 Quantidade Recebida,
+                    // 16 Saldo, 17 Status, 18 Excluir.
+                    const celulaData = linha.children[10];
+                    const celulaQtd = linha.children[11];
                     const celulaComp = linha.children[5];
                     if (celulaComp) {
                         if (json.atendido) {
@@ -2878,7 +2877,7 @@ $hojePeriodo = new DateTimeImmutable('today');
 
             document.querySelectorAll('tbody tr[id^="linha-"]').forEach(function (linha) {
                 const celulaPreco = linha.querySelector('td[data-campo="preco"]');
-                const celulaQtd = linha.querySelector('td[data-campo="quantidade"]') || linha.children[12];
+                const celulaQtd = linha.querySelector('td[data-campo="quantidade"]') || linha.children[11];
                 const celulaQtdRecebida = linha.querySelector('td[data-campo="quantidade_recebida"]');
                 const celulaTotal = linha.querySelector('td.js-total-pedido');
                 const celulaSaldo = linha.querySelector('td.js-saldo');
