@@ -238,11 +238,12 @@ if ($tabelaNotaOk && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ??
 
 // ---------- Projetos / volumes: buscar na BOM pelo SAP PN (material) ou OEM PN (modelo) ----------
 // Prefere a linha do próprio material (componente = material), que é a do conjunto.
-if (($_GET['ajax'] ?? '') === 'bom_material') {
-    header('Content-Type: application/json; charset=UTF-8');
-    $sapB = trim((string) ($_GET['sap_pn'] ?? ''));
-    $oemB = trim((string) ($_GET['oem_pn'] ?? ''));
-    if ($sapB === '' && $oemB === '') { echo json_encode(['ok' => false]); exit; }
+// Linha da BOM pelo SAP PN (material) ou OEM PN (modelo): sap_pn, oem_pn, projeto, descricao (= Tipo). null se não achar.
+function dadosBomVolume(mysqli $conn, string $sapB, string $oemB): ?array
+{
+    $sapB = trim($sapB);
+    $oemB = trim($oemB);
+    if ($sapB === '' && $oemB === '') { return null; }
     $sqlB = "SELECT TRIM(material) AS sap_pn, TRIM(COALESCE(modelo, '')) AS oem_pn, TRIM(COALESCE(projeto, '')) AS projeto, COALESCE(descricao, '') AS descricao
         FROM bomnova WHERE " . ($sapB !== '' ? "TRIM(material) = ?" : "UPPER(TRIM(modelo)) = UPPER(?)") . "
         ORDER BY CASE WHEN TRIM(codigo_componente) = TRIM(material) THEN 0 ELSE 1 END, CASE WHEN mrp IS NULL OR UPPER(TRIM(mrp)) <> 'N' THEN 0 ELSE 1 END
@@ -253,11 +254,16 @@ if (($_GET['ajax'] ?? '') === 'bom_material') {
     mysqli_stmt_execute($stmtB);
     $lB = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtB));
     mysqli_stmt_close($stmtB);
-    if (!$lB) { echo json_encode(['ok' => false]); exit; }
+    if (!$lB) { return null; }
     // Campo Tipo: o Tipo da BOM (igual ao EDI); sem Tipo na BOM, a 1ª linha da descrição
     $tipoB = tiposBomPorMaterial($conn, [$lB['sap_pn']])[$lB['sap_pn']] ?? '';
     $lB['descricao'] = $tipoB !== '' ? $tipoB : trim(preg_split('/\R/', (string) $lB['descricao'])[0] ?? '');
-    echo json_encode(['ok' => true] + $lB);
+    return $lB;
+}
+if (($_GET['ajax'] ?? '') === 'bom_material') {
+    header('Content-Type: application/json; charset=UTF-8');
+    $lB = dadosBomVolume($conn, (string) ($_GET['sap_pn'] ?? ''), (string) ($_GET['oem_pn'] ?? ''));
+    echo json_encode($lB ? ['ok' => true] + $lB : ['ok' => false]);
     exit;
 }
 
@@ -386,6 +392,26 @@ if ($tabelaVolOk && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? 
     }
     mysqli_stmt_execute($stmt);
     $exibido = $v === null ? '—' : ($campo === 'lifecycle_volume' ? nx($v) : (in_array($campo, ['sop', 'eop'], true) ? mesAnoBr($v) : (string) $v));
+    // Mudou SAP PN ou OEM PN → atualiza sozinho os outros campos que vêm da BOM
+    // (SAP PN/OEM PN, Projeto; Tipo fica vazio = passa a mostrar o Tipo da BOM)
+    if (in_array($campo, ['sap_pn', 'oem_pn'], true) && $v !== null) {
+        $bomV = dadosBomVolume($conn, $campo === 'sap_pn' ? (string) $v : '', $campo === 'oem_pn' ? (string) $v : '');
+        if ($bomV) {
+            $novoSap = $campo === 'sap_pn' ? (string) $v : (string) $bomV['sap_pn'];
+            // OEM PN mudou e o material achado já está em outra linha → não troca o SAP PN
+            $stmt = mysqli_prepare($conn, "SELECT id FROM projeto_volume WHERE TRIM(sap_pn) = ? AND id <> ? LIMIT 1");
+            mysqli_stmt_bind_param($stmt, 'si', $novoSap, $idV);
+            mysqli_stmt_execute($stmt);
+            $dupSap = mysqli_fetch_assoc(mysqli_stmt_get_result($stmt));
+            mysqli_stmt_close($stmt);
+            if ($dupSap) { $novoSap = null; }
+            $novoOem = $campo === 'oem_pn' ? (string) $v : ($bomV['oem_pn'] !== '' ? $bomV['oem_pn'] : null);
+            $novoProj = $bomV['projeto'] !== '' ? $bomV['projeto'] : null;
+            $stmt = mysqli_prepare($conn, "UPDATE projeto_volume SET sap_pn = COALESCE(?, sap_pn), oem_pn = COALESCE(?, oem_pn), projeto = COALESCE(?, projeto), descricao = NULL WHERE id = ?");
+            mysqli_stmt_bind_param($stmt, 'sssi', $novoSap, $novoOem, $novoProj, $idV);
+            mysqli_stmt_execute($stmt);
+        }
+    }
     echo json_encode(['ok' => true, 'exibido' => $exibido]);
     exit;
 }
@@ -554,6 +580,27 @@ foreach ($linhas as $l) {
     $totais[$l['moeda']]['sobra'] = ($totais[$l['moeda']]['sobra'] ?? 0) + (float) ($l['valor_sobra'] ?? 0);
 }
 
+// Exportar CSV de Projetos e volumes (com os calculados)
+if (($_GET['exportar'] ?? '') === 'volumes' && $erro === null && $tabelaVolOk) {
+    header('Content-Type: text/csv; charset=UTF-8');
+    header('Content-Disposition: attachment; filename="projetos-volumes-' . date('Y-m-d') . '.csv"');
+    echo "\xEF\xBB\xBF";
+    $o = fopen('php://output', 'w');
+    fputcsv($o, ['OEM', 'Projeto', 'Modelo', 'Item', 'OEM PN', 'SAP PN', 'Tipo', 'SOP', 'EOP', 'Anos de projeto', 'Lifecycle Volume', 'Annual Volume', 'Monthly Volume', 'Weekly Volume', 'Daily Volume', 'PM', 'Engenheiro'], ';', '"', '');
+    foreach ($volumes as $v) {
+        $calc = volumesCalculados($v);
+        $tipoG = trim((string) ($v['descricao'] ?? ''));
+        fputcsv($o, [$v['oem'], $v['projeto'], $v['modelo'], $v['item'], $v['oem_pn'], $v['sap_pn'],
+            $tipoG !== '' ? $tipoG : ($tipoBomVol[trim((string) $v['sap_pn'])] ?? ''),
+            mesAnoBr($v['sop_mes'] ?? null), mesAnoBr($v['eop_mes'] ?? null),
+            $calc['anos'] !== null ? nx($calc['anos'], 1) : '', $v['lifecycle_volume'] !== null ? nx($v['lifecycle_volume']) : '',
+            $calc['anual'] !== null ? nx($calc['anual']) : '', $calc['mensal'] !== null ? nx($calc['mensal']) : '',
+            $calc['semanal'] !== null ? nx($calc['semanal']) : '', $calc['diario'] !== null ? nx($calc['diario']) : '',
+            $v['pm'], $v['engenheiro']], ';', '"', '');
+    }
+    fclose($o);
+    exit;
+}
 if (($_GET['exportar'] ?? '') === 'csv' && $erro === null) {
     header('Content-Type: text/csv; charset=UTF-8');
     header('Content-Disposition: attachment; filename="controle-estoque-parado-' . date('Y-m-d') . '.csv"');
@@ -804,7 +851,14 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
             <?php if (!$tabelaVolOk): ?>
                 <div class="alert alert-warning mx-3">A tabela <code>projeto_volume</code> (com as colunas <code>sop_mes</code> e <code>eop_mes</code>) ainda não está no banco — rode o SQL.</div>
             <?php else: ?>
-            <form method="POST" class="row g-2 align-items-end px-3 pb-3" id="form-volume">
+            <!-- Igual à tela Estoque: botão abre o cadastro; abaixo, a busca livre -->
+            <div class="card p-2 mx-3 mb-2 barra-vol">
+                <div class="d-flex flex-wrap align-items-center gap-2">
+                    <button type="button" class="btn btn-sm btn-outline-secondary" id="btn-entrada-vol">➕ Entrada manual</button>
+                </div>
+                <div id="painel-entrada-vol" class="px-2 pb-2"<?php echo ($_GET['vol'] ?? '') === 'erro' ? '' : ' hidden'; ?>>
+                    <div class="small fw-bold mt-2 mb-2">➕ Entrada manual (novo projeto)</div>
+            <form method="POST" class="row g-2 align-items-end" id="form-volume">
                 <input type="hidden" name="acao" value="salvar_volume">
                 <?php foreach (VOL_CAMPOS as $campo => [$rotulo, $tam]): ?>
                 <div class="<?php echo in_array($campo, ['sop', 'eop'], true) ? 'col-3 col-md-1' : ($campo === 'descricao' ? 'col-12 col-md-3' : 'col-6 col-md-2'); ?>">
@@ -819,8 +873,22 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
                     <button class="btn btn-primary btn-sm" type="submit">Incluir</button>
                 </div>
             </form>
+                </div>
+            </div>
+            <div class="card p-2 mx-3 mb-3">
+                <div class="row g-2 align-items-center">
+                    <div class="col-auto flex-grow-1">
+                        <input type="search" id="busca-vol" class="form-control" placeholder="Buscar em qualquer coluna — OEM, projeto, modelo, SAP PN, tipo, PM, engenheiro…" autocomplete="off">
+                    </div>
+                    <div class="col-auto d-flex align-items-center gap-2">
+                        <small class="text-muted" id="busca-vol-info"></small>
+                        <button type="button" class="btn btn-outline-secondary" id="limpar-busca-vol">Limpar</button>
+                        <a href="?exportar=volumes" class="btn btn-outline-primary">Exportar CSV</a>
+                    </div>
+                </div>
+            </div>
             <div class="table-responsive">
-                <table class="table table-sm tabela-exc tabela-vol mb-0">
+                <table class="table table-sm tabela-exc tabela-vol mb-0" id="tabela-vol">
                     <thead><tr>
                         <th>OEM</th><th>Projeto</th><th>Modelo</th><th>Item</th><th>OEM PN</th><th>SAP PN</th><th title="Tipo da BOM pelo SAP PN (igual ao EDI)">Tipo</th>
                         <th class="text-center">SOP</th><th class="text-center" title="Fim = último dia do mês do EOP">EOP</th><th class="text-center" title="(EOP − SOP em meses) ÷ 12">Anos de projeto</th>
@@ -932,6 +1000,42 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
                 inp.value = n.length > 2 ? n.slice(0, 2) + '/' + n.slice(2) : n;
             });
         });
+        // Busca livre em Projetos e volumes: qualquer coluna, sem diferença de maiúscula/minúscula nem acento.
+        // Filtra na hora, sem recarregar; o texto fica guardado na URL (#) pra sobreviver ao recarregar depois de editar.
+        (() => {
+            const inp = document.getElementById('busca-vol');
+            const tab = document.getElementById('tabela-vol');
+            if (!inp || !tab) return;
+            const info = document.getElementById('busca-vol-info');
+            const norm = (t) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+            const linhas = Array.from(tab.querySelectorAll('tbody tr')).filter((tr) => tr.id && tr.id.startsWith('vol-'));
+            const filtrar = () => {
+                const termos = norm(inp.value.trim()).split(/\s+/).filter(Boolean);
+                let n = 0;
+                linhas.forEach((tr) => {
+                    const txt = norm(tr.textContent);
+                    const ok = termos.every((t) => txt.includes(t));
+                    tr.style.display = ok ? '' : 'none';
+                    if (ok) n++;
+                });
+                info.textContent = termos.length ? n + ' de ' + linhas.length : '';
+                history.replaceState(null, '', termos.length ? '#busca=' + encodeURIComponent(inp.value.trim()) : location.pathname + location.search);
+            };
+            const m = location.hash.match(/^#busca=(.*)$/);
+            if (m) { inp.value = decodeURIComponent(m[1]); }
+            inp.addEventListener('input', filtrar);
+            document.getElementById('limpar-busca-vol')?.addEventListener('click', () => { inp.value = ''; filtrar(); inp.focus(); });
+            filtrar();
+        })();
+        // Botão "Entrada manual" abre/fecha o cadastro de projeto
+        (() => {
+            const b = document.getElementById('btn-entrada-vol');
+            const p = document.getElementById('painel-entrada-vol');
+            if (!b || !p) return;
+            const at = () => b.classList.toggle('active', !p.hidden);
+            b.addEventListener('click', () => { p.hidden = !p.hidden; at(); });
+            at();
+        })();
         window.INLINE_EDIT_ENDPOINT = 'excesso.php';
         window.INLINE_EDIT_ACAO = 'ajax_editar_volume';
         // Depois de salvar, recarrega pra refazer Anos/Annual/Monthly/Weekly/Daily
