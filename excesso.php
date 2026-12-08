@@ -544,77 +544,6 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
         <?php if (($_GET['vol'] ?? '') === 'erro'): ?><div class="alert alert-danger py-2"><?php echo hx($_GET['msg'] ?? 'Confira os campos.'); ?></div><?php endif; ?>
         <?php if (($_GET['vol'] ?? '') === 'excluido'): ?><div class="alert alert-secondary py-2">Linha excluída.</div><?php endif; ?>
 
-        <section class="table-card mb-4">
-            <div class="table-toolbar">
-                <div>
-                    <span class="eyebrow text-primary">Projetos</span>
-                    <h2>Projetos e volumes</h2>
-                    <p>SAP PN = material da BOM/EDI. SOP e EOP em mm/aaaa. Fim do projeto = último dia do mês do EOP: depois disso a demanda do EDI desse material não conta, e componente usado só em materiais encerrados não recebe compra depois do fim. Anos, Annual, Monthly, Weekly e Daily são calculados. Duplo clique na célula para editar.</p>
-                </div>
-            </div>
-            <?php if (!$tabelaVolOk): ?>
-                <div class="alert alert-warning mx-3">A tabela <code>projeto_volume</code> (com as colunas <code>sop_mes</code> e <code>eop_mes</code>) ainda não está no banco — rode o SQL.</div>
-            <?php else: ?>
-            <form method="POST" class="row g-2 align-items-end px-3 pb-3" id="form-volume">
-                <input type="hidden" name="acao" value="salvar_volume">
-                <?php foreach (VOL_CAMPOS as $campo => [$rotulo, $tam]): ?>
-                <div class="<?php echo in_array($campo, ['sop', 'eop'], true) ? 'col-3 col-md-1' : ($campo === 'descricao' ? 'col-12 col-md-3' : 'col-6 col-md-2'); ?>">
-                    <label class="form-label small mb-1"><?php echo hx($rotulo); ?></label>
-                    <input type="text" name="<?php echo hx($campo); ?>" class="form-control form-control-sm"<?php echo $campo === 'sap_pn' ? ' list="lista-materiais" required autocomplete="off"' : ($campo === 'oem_pn' ? ' list="lista-modelos" autocomplete="off"' : ''); ?><?php echo in_array($campo, ['sop', 'eop'], true) ? ' inputmode="numeric" maxlength="7" placeholder="mm/aaaa" pattern="\d{1,2}/\d{4}" title="mm/aaaa" autocomplete="off" data-mes-ano="1"' : ''; ?><?php echo $campo === 'lifecycle_volume' ? ' inputmode="decimal"' : ''; ?>>
-                </div>
-                <?php endforeach; ?>
-                <datalist id="lista-materiais"><?php foreach (array_keys($materiaisBom) as $m): ?><option value="<?php echo hx($m); ?>"><?php endforeach; ?></datalist>
-                <datalist id="lista-modelos"><?php foreach (array_keys($modelosBom) as $m): ?><option value="<?php echo hx($m); ?>"><?php endforeach; ?></datalist>
-                <div class="col-12 small text-muted js-bom-msg"></div>
-                <div class="col-12 col-md-auto d-grid">
-                    <button class="btn btn-primary btn-sm" type="submit">Incluir</button>
-                </div>
-            </form>
-            <div class="table-responsive">
-                <table class="table table-sm tabela-exc tabela-vol mb-0">
-                    <thead><tr>
-                        <th>OEM</th><th>Projeto</th><th>Modelo</th><th>Item</th><th>OEM PN</th><th>SAP PN</th><th>Descrição do Item</th>
-                        <th class="text-center">SOP</th><th class="text-center" title="Fim = último dia do mês do EOP">EOP</th><th class="text-center" title="(EOP − SOP em meses) ÷ 12">Anos de projeto</th>
-                        <th class="text-end">Lifecycle Volume</th><th class="text-end" title="Lifecycle ÷ Anos">Annual Volume</th><th class="text-end" title="Annual ÷ 12">Monthly Volume</th>
-                        <th class="text-end" title="Annual ÷ 48">Weekly Volume</th><th class="text-end" title="Monthly ÷ 24">Daily Volume</th><th>PM</th><th>Engenheiro</th><th></th>
-                    </tr></thead>
-                    <tbody>
-                    <?php if (empty($volumes)): ?>
-                        <tr><td colspan="18" class="text-muted">Nenhum projeto cadastrado.</td></tr>
-                    <?php else: foreach ($volumes as $v): $calc = volumesCalculados($v); $idV = (int) $v['id'];
-                        $cel = function (string $campo, string $classe = '') use ($v, $idV): string {
-                            $bruto = (string) ($v[$campo] ?? '');
-                            if ($campo === 'lifecycle_volume' && $v[$campo] !== null) { $bruto = nx($v[$campo]); }
-                            if ($campo === 'sop' || $campo === 'eop') { $bruto = mesAnoBr($v[$campo . '_mes'] ?? null); }
-                            $exib = $bruto === '' ? '—' : $bruto;
-                            return '<td class="celula-editavel ' . $classe . '" data-id="' . $idV . '" data-campo="' . hx($campo) . '" data-valor-bruto="' . hx($bruto) . '" title="Duplo clique para editar">' . hx($exib) . '</td>';
-                        }; ?>
-                        <tr id="vol-<?php echo hx($v['sap_pn']); ?>">
-                            <?php echo $cel('oem') . $cel('projeto') . $cel('modelo') . $cel('item') . $cel('oem_pn'); ?>
-                            <td class="celula-editavel" data-id="<?php echo $idV; ?>" data-campo="sap_pn" data-valor-bruto="<?php echo hx($v['sap_pn']); ?>" title="Duplo clique para editar"><strong><?php echo hx($v['sap_pn']); ?></strong><?php if (!isset($materiaisBom[trim((string) $v['sap_pn'])])): ?> <span class="badge bg-warning-subtle text-dark border" title="Nenhuma linha da BOM com esse material — confira o código">não está na BOM</span><?php endif; ?></td>
-                            <?php echo $cel('descricao', 'desc') . $cel('sop', 'text-center') . $cel('eop', 'text-center'); ?>
-                            <td class="text-center"><?php echo $calc['anos'] !== null ? (abs($calc['anos'] - round($calc['anos'])) < 0.001 ? (int) round($calc['anos']) : nx($calc['anos'], 1)) : '—'; ?></td>
-                            <?php echo $cel('lifecycle_volume', 'text-end'); ?>
-                            <td class="text-end"><?php echo $calc['anual'] !== null ? nx($calc['anual']) : '—'; ?></td>
-                            <td class="text-end"><?php echo $calc['mensal'] !== null ? nx($calc['mensal']) : '—'; ?></td>
-                            <td class="text-end"><?php echo $calc['semanal'] !== null ? nx($calc['semanal']) : '—'; ?></td>
-                            <td class="text-end"><?php echo $calc['diario'] !== null ? nx($calc['diario']) : '—'; ?></td>
-                            <?php echo $cel('pm') . $cel('engenheiro'); ?>
-                            <td>
-                                <form method="POST" class="m-0" onsubmit="return confirm('Excluir o SAP PN <?php echo hx($v['sap_pn']); ?>? A demanda depois do EOP volta a contar.');">
-                                    <input type="hidden" name="acao" value="excluir_volume">
-                                    <input type="hidden" name="id" value="<?php echo $idV; ?>">
-                                    <button class="btn btn-outline-danger btn-sm" type="submit">✕</button>
-                                </form>
-                            </td>
-                        </tr>
-                    <?php endforeach; endif; ?>
-                    </tbody>
-                </table>
-            </div>
-            <?php endif; ?>
-        </section>
-
         <?php if ($tabelaNotaOk): ?>
         <section class="table-card mb-4">
             <div class="table-toolbar">
@@ -778,6 +707,77 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
             </div>
         </section>
         <?php endif; ?>
+
+        <section class="table-card mt-4">
+            <div class="table-toolbar">
+                <div>
+                    <span class="eyebrow text-primary">Projetos</span>
+                    <h2>Projetos e volumes</h2>
+                    <p>SAP PN = material da BOM/EDI. SOP e EOP em mm/aaaa. Fim do projeto = último dia do mês do EOP: depois disso a demanda do EDI desse material não conta, e componente usado só em materiais encerrados não recebe compra depois do fim. Anos, Annual, Monthly, Weekly e Daily são calculados. Duplo clique na célula para editar.</p>
+                </div>
+            </div>
+            <?php if (!$tabelaVolOk): ?>
+                <div class="alert alert-warning mx-3">A tabela <code>projeto_volume</code> (com as colunas <code>sop_mes</code> e <code>eop_mes</code>) ainda não está no banco — rode o SQL.</div>
+            <?php else: ?>
+            <form method="POST" class="row g-2 align-items-end px-3 pb-3" id="form-volume">
+                <input type="hidden" name="acao" value="salvar_volume">
+                <?php foreach (VOL_CAMPOS as $campo => [$rotulo, $tam]): ?>
+                <div class="<?php echo in_array($campo, ['sop', 'eop'], true) ? 'col-3 col-md-1' : ($campo === 'descricao' ? 'col-12 col-md-3' : 'col-6 col-md-2'); ?>">
+                    <label class="form-label small mb-1"><?php echo hx($rotulo); ?></label>
+                    <input type="text" name="<?php echo hx($campo); ?>" class="form-control form-control-sm"<?php echo $campo === 'sap_pn' ? ' list="lista-materiais" required autocomplete="off"' : ($campo === 'oem_pn' ? ' list="lista-modelos" autocomplete="off"' : ''); ?><?php echo in_array($campo, ['sop', 'eop'], true) ? ' inputmode="numeric" maxlength="7" placeholder="mm/aaaa" pattern="\d{1,2}/\d{4}" title="mm/aaaa" autocomplete="off" data-mes-ano="1"' : ''; ?><?php echo $campo === 'lifecycle_volume' ? ' inputmode="decimal"' : ''; ?>>
+                </div>
+                <?php endforeach; ?>
+                <datalist id="lista-materiais"><?php foreach (array_keys($materiaisBom) as $m): ?><option value="<?php echo hx($m); ?>"><?php endforeach; ?></datalist>
+                <datalist id="lista-modelos"><?php foreach (array_keys($modelosBom) as $m): ?><option value="<?php echo hx($m); ?>"><?php endforeach; ?></datalist>
+                <div class="col-12 small text-muted js-bom-msg"></div>
+                <div class="col-12 col-md-auto d-grid">
+                    <button class="btn btn-primary btn-sm" type="submit">Incluir</button>
+                </div>
+            </form>
+            <div class="table-responsive">
+                <table class="table table-sm tabela-exc tabela-vol mb-0">
+                    <thead><tr>
+                        <th>OEM</th><th>Projeto</th><th>Modelo</th><th>Item</th><th>OEM PN</th><th>SAP PN</th><th>Descrição do Item</th>
+                        <th class="text-center">SOP</th><th class="text-center" title="Fim = último dia do mês do EOP">EOP</th><th class="text-center" title="(EOP − SOP em meses) ÷ 12">Anos de projeto</th>
+                        <th class="text-end">Lifecycle Volume</th><th class="text-end" title="Lifecycle ÷ Anos">Annual Volume</th><th class="text-end" title="Annual ÷ 12">Monthly Volume</th>
+                        <th class="text-end" title="Annual ÷ 48">Weekly Volume</th><th class="text-end" title="Monthly ÷ 24">Daily Volume</th><th>PM</th><th>Engenheiro</th><th></th>
+                    </tr></thead>
+                    <tbody>
+                    <?php if (empty($volumes)): ?>
+                        <tr><td colspan="18" class="text-muted">Nenhum projeto cadastrado.</td></tr>
+                    <?php else: foreach ($volumes as $v): $calc = volumesCalculados($v); $idV = (int) $v['id'];
+                        $cel = function (string $campo, string $classe = '') use ($v, $idV): string {
+                            $bruto = (string) ($v[$campo] ?? '');
+                            if ($campo === 'lifecycle_volume' && $v[$campo] !== null) { $bruto = nx($v[$campo]); }
+                            if ($campo === 'sop' || $campo === 'eop') { $bruto = mesAnoBr($v[$campo . '_mes'] ?? null); }
+                            $exib = $bruto === '' ? '—' : $bruto;
+                            return '<td class="celula-editavel ' . $classe . '" data-id="' . $idV . '" data-campo="' . hx($campo) . '" data-valor-bruto="' . hx($bruto) . '" title="Duplo clique para editar">' . hx($exib) . '</td>';
+                        }; ?>
+                        <tr id="vol-<?php echo hx($v['sap_pn']); ?>">
+                            <?php echo $cel('oem') . $cel('projeto') . $cel('modelo') . $cel('item') . $cel('oem_pn'); ?>
+                            <td class="celula-editavel" data-id="<?php echo $idV; ?>" data-campo="sap_pn" data-valor-bruto="<?php echo hx($v['sap_pn']); ?>" title="Duplo clique para editar"><strong><?php echo hx($v['sap_pn']); ?></strong><?php if (!isset($materiaisBom[trim((string) $v['sap_pn'])])): ?> <span class="badge bg-warning-subtle text-dark border" title="Nenhuma linha da BOM com esse material — confira o código">não está na BOM</span><?php endif; ?></td>
+                            <?php echo $cel('descricao', 'desc') . $cel('sop', 'text-center') . $cel('eop', 'text-center'); ?>
+                            <td class="text-center"><?php echo $calc['anos'] !== null ? (abs($calc['anos'] - round($calc['anos'])) < 0.001 ? (int) round($calc['anos']) : nx($calc['anos'], 1)) : '—'; ?></td>
+                            <?php echo $cel('lifecycle_volume', 'text-end'); ?>
+                            <td class="text-end"><?php echo $calc['anual'] !== null ? nx($calc['anual']) : '—'; ?></td>
+                            <td class="text-end"><?php echo $calc['mensal'] !== null ? nx($calc['mensal']) : '—'; ?></td>
+                            <td class="text-end"><?php echo $calc['semanal'] !== null ? nx($calc['semanal']) : '—'; ?></td>
+                            <td class="text-end"><?php echo $calc['diario'] !== null ? nx($calc['diario']) : '—'; ?></td>
+                            <?php echo $cel('pm') . $cel('engenheiro'); ?>
+                            <td>
+                                <form method="POST" class="m-0" onsubmit="return confirm('Excluir o SAP PN <?php echo hx($v['sap_pn']); ?>? A demanda depois do EOP volta a contar.');">
+                                    <input type="hidden" name="acao" value="excluir_volume">
+                                    <input type="hidden" name="id" value="<?php echo $idV; ?>">
+                                    <button class="btn btn-outline-danger btn-sm" type="submit">✕</button>
+                                </form>
+                            </td>
+                        </tr>
+                    <?php endforeach; endif; ?>
+                    </tbody>
+                </table>
+            </div>
+            <?php endif; ?>
+        </section>
     </main>
     <script>
         // Defeito pede a quantidade
