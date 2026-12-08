@@ -7,7 +7,10 @@
 //    carregarFimProjetoComponentes em mrp_calculo.php): demanda do EDI do material depois do
 //    fim é ignorada e componente só de materiais encerrados não tem compra depois do fim.
 //    Coluna Tipo: vem da BOM pelo SAP PN (mesma regra do EDI — Tipo da linha do próprio
-//    material; senão o que mais aparece). Sem Tipo na BOM, vale o digitado (coluna descricao).
+//    material; senão o que mais aparece). O digitado/editado (coluna descricao) tem prioridade;
+//    vazio → Tipo da BOM.
+// Duplo clique edita: todos os campos digitados de Projetos, o texto das notas, a quantidade
+// do defeito e o nº do processo/PO. Os calculados (Anos, volumes, Estoque, A chegar) não.
 // 2) LISTA: SÓ os componentes com nota ativa (lançada no quadro "Nova nota" — tem que ser
 //    item da BOM). Pra cada um mostra estoque, cobertura e a situação:
 //    - OBSOLETO: nenhuma demanda pendente no EDI (já descontado o que é depois do fim);
@@ -42,6 +45,12 @@ const VOL_CAMPOS = [
     'pm' => ['PM', 100], 'engenheiro' => ['Engenheiro', 100],
 ];
 
+// Quantidade: sem casas se for inteira; senão até 2 casas (ex.: 12,5)
+function nxq($v): string
+{
+    $f = (float) $v;
+    return abs($f - round($f)) < 0.0001 ? nx($f) : rtrim(rtrim(nx($f, 2), '0'), ',');
+}
 function numeroBr(string $v): ?float
 {
     $v = trim($v);
@@ -292,6 +301,42 @@ if ($tabelaVolOk && $_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POST['ac
         $sopAno, $eopAno, $vals['sop'], $vals['eop'], $vals['lifecycle_volume'], $vals['pm'], $vals['engenheiro'], $agoraSp, $autor);
     mysqli_stmt_execute($stmt);
     header('Location: excesso.php?vol=ok#vol-' . rawurlencode((string) $vals['sap_pn']));
+    exit;
+}
+
+// ---------- Notas: editar com duplo clique (texto, quantidade do defeito, nº do processo/PO) ----------
+// Usa a mesma ação do inline-edit da página; o campo diz o que é.
+if ($tabelaNotaOk && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_editar_volume'
+    && in_array($_POST['campo'] ?? '', ['nota_texto', 'nota_qtd', 'livre_numero'], true)) {
+    header('Content-Type: application/json; charset=UTF-8');
+    if (!ehComprador()) {
+        echo json_encode(['ok' => false, 'erro' => 'Você está como Visualizador e não pode editar.']);
+        exit;
+    }
+    $idN = (int) ($_POST['id'] ?? 0);
+    $campoN = (string) $_POST['campo'];
+    $valorN = trim(preg_replace('/\s+/', ' ', (string) ($_POST['valor'] ?? '')));
+    if ($campoN === 'nota_texto') {
+        if ($valorN === '') { echo json_encode(['ok' => false, 'erro' => 'A nota não pode ficar vazia.']); exit; }
+        $valorN = mb_substr($valorN, 0, 2000);
+        $stmt = mysqli_prepare($conn, "UPDATE componente_nota SET texto = ? WHERE id = ? AND ativo = 1");
+        mysqli_stmt_bind_param($stmt, 'si', $valorN, $idN);
+        $exib = $valorN;
+    } elseif ($campoN === 'nota_qtd') {
+        $q = numeroBr($valorN);
+        if ($q === null || $q <= 0) { echo json_encode(['ok' => false, 'erro' => 'Quantidade inválida.']); exit; }
+        $stmt = mysqli_prepare($conn, "UPDATE componente_nota SET quantidade = ? WHERE id = ? AND ativo = 1 AND tipo = 'defeito'");
+        mysqli_stmt_bind_param($stmt, 'di', $q, $idN);
+        $exib = nxq($q);
+    } else {
+        if (!$colRefNotaOk || $valorN === '') { echo json_encode(['ok' => false, 'erro' => 'Informe o número.']); exit; }
+        $valorN = mb_substr($valorN, 0, 40);
+        $stmt = mysqli_prepare($conn, "UPDATE componente_nota SET codigo_componente = ? WHERE id = ? AND ativo = 1 AND referencia IN ('processo', 'po')");
+        mysqli_stmt_bind_param($stmt, 'si', $valorN, $idN);
+        $exib = $valorN;
+    }
+    mysqli_stmt_execute($stmt);
+    echo json_encode(['ok' => true, 'exibido' => $exib]);
     exit;
 }
 
@@ -688,9 +733,9 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
                             <td<?php echo $rs; ?> class="text-end"><?php echo nx($l['estoque']); ?><?php if ($l['defeito'] > 0): ?><small class="d-block text-danger">−<?php echo nx($l['defeito']); ?> defeito</small><?php endif; ?></td>
                             <td<?php echo $rs; ?> class="text-end"><?php echo $l['programado'] > 0 ? nx($l['programado']) : '—'; ?></td>
                             <?php endif; ?>
-                            <td class="col-nota-tipo<?php echo $fin ? ' text-muted' : ''; ?>"><span class="small"><?php echo hx($rotNotaTipo[$n['tipo']] ?? $n['tipo']); ?><?php echo $n['tipo'] === 'defeito' ? ' ' . nx($n['quantidade']) : ''; ?></span></td>
+                            <td class="col-nota-tipo<?php echo $fin ? ' text-muted' : ''; ?>"><span class="small"><?php echo hx($rotNotaTipo[$n['tipo']] ?? $n['tipo']); ?></span><?php if ($n['tipo'] === 'defeito'): ?> <span class="small celula-editavel" data-id="<?php echo (int) $n['id']; ?>" data-campo="nota_qtd" data-valor-bruto="<?php echo hx(nxq($n['quantidade'])); ?>" title="Duplo clique para editar a quantidade"><?php echo hx(nxq($n['quantidade'])); ?></span><?php endif; ?></td>
                             <td class="col-nota<?php echo $fin ? ' text-muted' : ''; ?>">
-                                <span class="small" title="<?php echo hx(($n['criado_por'] ?: '') . ' · ' . date('d/m/Y', strtotime((string) $n['criado_em']))); ?>"><?php echo hx($n['texto']); ?></span>
+                                <span class="small celula-editavel" data-id="<?php echo (int) $n['id']; ?>" data-campo="nota_texto" data-valor-bruto="<?php echo hx($n['texto']); ?>" title="<?php echo hx(($n['criado_por'] ?: '') . ' · ' . date('d/m/Y', strtotime((string) $n['criado_em'])) . ' — duplo clique para editar'); ?>"><?php echo hx($n['texto']); ?></span>
                                 <form method="POST" class="d-inline m-0" onsubmit="return confirm('Tirar esta nota da lista?<?php echo !$fin && $n['tipo'] === 'defeito' ? ' A quantidade volta pro estoque do MRP.' : (!$fin && $n['tipo'] === 'parado' ? ' O componente volta a ter sugestão de compra.' : ''); ?>');">
                                     <input type="hidden" name="acao" value="encerrar_nota_controle">
                                     <input type="hidden" name="codigo" value="<?php echo hx($l['codigo']); ?>">
@@ -727,8 +772,8 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
                     <?php else: foreach ($notasLivres as $n): ?>
                         <tr>
                             <td><span class="badge bg-secondary"><?php echo hx(NOTA_REFS[$n['referencia']] ?? $n['referencia']); ?></span></td>
-                            <td><strong><?php echo hx($n['ref_codigo']); ?></strong></td>
-                            <td class="col-nota"><?php echo hx($n['texto']); ?></td>
+                            <td class="celula-editavel" data-id="<?php echo (int) $n['id']; ?>" data-campo="livre_numero" data-valor-bruto="<?php echo hx($n['ref_codigo']); ?>" title="Duplo clique para editar"><strong><?php echo hx($n['ref_codigo']); ?></strong></td>
+                            <td class="col-nota celula-editavel" data-id="<?php echo (int) $n['id']; ?>" data-campo="nota_texto" data-valor-bruto="<?php echo hx($n['texto']); ?>" title="Duplo clique para editar"><?php echo hx($n['texto']); ?></td>
                             <td><?php echo hx($n['criado_por'] ?: '—'); ?></td>
                             <td><?php echo hx(date('d/m/Y', strtotime((string) $n['criado_em']))); ?></td>
                             <td>
@@ -797,11 +842,9 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
                         <tr id="vol-<?php echo hx($v['sap_pn']); ?>">
                             <?php echo $cel('oem') . $cel('projeto') . $cel('modelo') . $cel('item') . $cel('oem_pn'); ?>
                             <td class="celula-editavel" data-id="<?php echo $idV; ?>" data-campo="sap_pn" data-valor-bruto="<?php echo hx($v['sap_pn']); ?>" title="Duplo clique para editar"><strong><?php echo hx($v['sap_pn']); ?></strong><?php if (!isset($materiaisBom[trim((string) $v['sap_pn'])])): ?> <span class="badge bg-warning-subtle text-dark border" title="Nenhuma linha da BOM com esse material — confira o código">não está na BOM</span><?php endif; ?></td>
-                            <?php if ($tipoBomLinha !== ''): ?>
-                                <td class="desc" title="<?php echo hx($tipoBomLinha); ?> (da BOM — pra mudar, altere o Tipo na BOM)"><?php echo hx($tipoBomLinha); ?></td>
-                            <?php else: ?>
-                                <?php echo $cel('descricao', 'desc'); ?>
-                            <?php endif; ?>
+                            <?php // Tipo: o digitado/editado vale; vazio → Tipo da BOM. Duplo clique edita; apagar volta pro da BOM.
+                            $tipoGravado = trim((string) ($v['descricao'] ?? '')); $tipoExib = $tipoGravado !== '' ? $tipoGravado : $tipoBomLinha; ?>
+                            <td class="celula-editavel desc" data-id="<?php echo $idV; ?>" data-campo="descricao" data-valor-bruto="<?php echo hx($tipoGravado); ?>" title="<?php echo hx($tipoExib . ($tipoGravado === '' && $tipoBomLinha !== '' ? ' (da BOM)' : '') . ' — duplo clique para editar; deixe vazio pra usar o Tipo da BOM'); ?>"><?php echo hx($tipoExib !== '' ? $tipoExib : '—'); ?></td>
                             <?php echo $cel('sop', 'text-center') . $cel('eop', 'text-center'); ?>
                             <td class="text-center"><?php echo $calc['anos'] !== null ? (abs($calc['anos'] - round($calc['anos'])) < 0.001 ? (int) round($calc['anos']) : nx($calc['anos'], 1)) : '—'; ?></td>
                             <?php echo $cel('lifecycle_volume', 'text-end'); ?>
