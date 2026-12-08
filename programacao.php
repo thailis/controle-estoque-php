@@ -1435,7 +1435,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_ed
     $campo = (string) ($_POST['campo'] ?? '');
     $valor = trim((string) ($_POST['valor'] ?? ''));
 
-    $camposAceitos = ['data', 'quantidade', 'po', 'processo', 'preco', 'moeda', 'data_recebida', 'quantidade_recebida', 'planta'];
+    $camposAceitos = ['data', 'quantidade', 'po', 'processo', 'preco', 'moeda', 'data_recebida', 'quantidade_recebida', 'planta', 'codigo_componente'];
     if ($id <= 0 || !in_array($campo, $camposAceitos, true)) {
         echo json_encode(['ok' => false, 'erro' => 'Requisição inválida.']);
         exit;
@@ -1454,9 +1454,34 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_ed
     // Preço, Data Recebida e Quantidade Recebida não afetam o estoque (não têm a
     // mesma trava de "atendido" que Processo/Data/Quantidade têm), então podem ser
     // editados a qualquer momento, mesmo com o item já atendido.
-    $camposComTravaAtendido = ['po', 'processo', 'data', 'quantidade'];
+    $camposComTravaAtendido = ['po', 'processo', 'data', 'quantidade', 'codigo_componente'];
     if (in_array($campo, $camposComTravaAtendido, true) && (int) $item['atendido'] === 1) {
         echo json_encode(['ok' => false, 'erro' => 'Reabra o item antes de editar.']);
+        exit;
+    }
+
+    if ($campo === 'codigo_componente') {
+        // Só código da BOM; grava exatamente como está na BOM. PN, Descrição, Fornecedor,
+        // Período e Comprador vêm da BOM pelo código (a tela recarrega e já mostra os novos).
+        if ($valor === '') {
+            echo json_encode(['ok' => false, 'erro' => 'Informe o componente.']);
+            exit;
+        }
+        $stmtBom = mysqli_prepare($conn, "SELECT TRIM(codigo_componente) AS c FROM bomnova WHERE UPPER(TRIM(codigo_componente)) = UPPER(?)
+            ORDER BY CASE WHEN mrp IS NULL OR UPPER(TRIM(mrp)) <> 'N' THEN 0 ELSE 1 END LIMIT 1");
+        mysqli_stmt_bind_param($stmtBom, 's', $valor);
+        mysqli_stmt_execute($stmtBom);
+        $codBom = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtBom))['c'] ?? null;
+        mysqli_stmt_close($stmtBom);
+        if ($codBom === null) {
+            echo json_encode(['ok' => false, 'erro' => 'Componente ' . $valor . ' não está na BOM.']);
+            exit;
+        }
+        $stmt = mysqli_prepare($conn, "UPDATE programacao SET codigo_componente = ? WHERE id = ?");
+        mysqli_stmt_bind_param($stmt, 'si', $codBom, $id);
+        mysqli_stmt_execute($stmt);
+        mysqli_stmt_close($stmt);
+        echo json_encode(['ok' => true, 'exibido' => $codBom, 'recarregar' => true]);
         exit;
     }
 
@@ -2533,7 +2558,13 @@ $hojePeriodo = new DateTimeImmutable('today');
                                         data-valor-bruto="<?php echo h($row['planta'] ?? ''); ?>"
                                         title="Duplo clique para editar"
                                     ><?php echo h($row['planta'] ?? ''); ?></td>
-                                    <td><strong><?php echo h($row['codigo_componente'] ?? ''); ?></strong></td>
+                                    <td class="<?php echo $podeEditarLinha ? 'celula-editavel' : ''; ?>"
+                                        <?php if ($podeEditarLinha): ?>
+                                        data-id="<?php echo $idLinha; ?>" data-campo="codigo_componente"
+                                        data-valor-bruto="<?php echo h($row['codigo_componente'] ?? ''); ?>"
+                                        title="Duplo clique para trocar o componente (PN, descrição e fornecedor vêm da BOM)"
+                                        <?php endif; ?>
+                                    ><strong><?php echo h($row['codigo_componente'] ?? ''); ?></strong></td>
                                     <td class="text-muted" title="PN cadastrado na BOM para este componente"><?php echo h($row['pn'] ?? ''); ?></td>
                                     <td title="<?php echo h($row['descricao'] ?? ''); ?>"><span class="text-truncate-cell"><?php echo h($row['descricao'] ?? ''); ?></span></td>
                                     <td title="<?php echo h($row['fornecedores'] ?? ''); ?>"><span class="text-truncate-cell"><?php echo h($row['fornecedores'] ?? ''); ?></span></td>
@@ -2699,6 +2730,19 @@ $hojePeriodo = new DateTimeImmutable('today');
                     // 17 Saldo, 18 Status, 19 Excluir.
                     const celulaData = linha.children[11];
                     const celulaQtd = linha.children[12];
+                    const celulaComp = linha.children[5];
+                    if (celulaComp) {
+                        if (json.atendido) {
+                            celulaComp.className = '';
+                            ['data-id', 'data-campo', 'data-valor-bruto', 'title'].forEach((a) => celulaComp.removeAttribute(a));
+                        } else {
+                            celulaComp.className = 'celula-editavel';
+                            celulaComp.setAttribute('data-id', idLinha);
+                            celulaComp.setAttribute('data-campo', 'codigo_componente');
+                            celulaComp.setAttribute('data-valor-bruto', celulaComp.textContent.trim());
+                            celulaComp.setAttribute('title', 'Duplo clique para trocar o componente (PN, descrição e fornecedor vêm da BOM)');
+                        }
+                    }
                     if (celulaPo && celulaProcesso && celulaData && celulaQtd) {
                         if (json.atendido) {
                             celulaPo.className = '';
@@ -2873,6 +2917,16 @@ $hojePeriodo = new DateTimeImmutable('today');
         const DIAS_JANELA_CHECAR = <?php echo (int) MRP_DIAS_JANELA_CHECAR; ?>;
         const fmtData = d => String(d.getDate()).padStart(2, '0') + '/' + String(d.getMonth() + 1).padStart(2, '0') + '/' + d.getFullYear();
         const somaDias = (d, n) => { const r = new Date(d); r.setDate(r.getDate() + n); return r; };
+        // Trocou o componente: recarrega pra puxar PN/Descrição/Fornecedor/Período/Comprador da BOM (mantém a rolagem)
+        document.addEventListener('inline-edit:salvo', function (evento) {
+            if (!evento.detail || evento.detail.campo !== 'codigo_componente') return;
+            sessionStorage.setItem('prog_scroll', String(window.scrollY));
+            setTimeout(() => window.location.reload(), 300);
+        });
+        (() => {
+            const y = sessionStorage.getItem('prog_scroll');
+            if (y !== null) { sessionStorage.removeItem('prog_scroll'); window.addEventListener('load', () => window.scrollTo(0, parseInt(y, 10) || 0)); }
+        })();
         document.addEventListener('inline-edit:salvo', function (evento) {
             if (!evento.detail || evento.detail.campo !== 'data') return;
             const linha = evento.target.closest('tr');
