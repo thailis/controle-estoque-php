@@ -1277,7 +1277,8 @@ switch ($_GET['sim'] ?? '') {
                                         <?php if ($r['nota'] !== ''): ?>
                                             <span class="badge bg-light text-dark border d-table mt-1" title="<?php echo h($r['nota']); ?>">📝 <?php echo $r['defeito'] > 0 ? 'defeito −' . numeroBr($r['defeito'], 0) : 'nota'; ?></span>
                                         <?php endif; ?>
-                                        <?php if (!empty($r['fim_projeto'])): ?>
+                                        <?php // Badge 🏁 só se o fim do projeto cai nos próximos 6 meses (hoje + 6 meses); o cálculo continua usando o fim sempre
+                                        if (!empty($r['fim_projeto']) && $r['fim_projeto'] <= $hoje->modify('+6 months')->format('Y-m-d')): ?>
                                             <span class="badge bg-light text-dark border d-table mt-1" title="Todos os projetos deste componente terminam em <?php echo h(date('d/m/Y', strtotime($r['fim_projeto']))); ?>: não compra para depois disso">🏁 fim <?php echo h(date('d/m/y', strtotime($r['fim_projeto']))); ?></span>
                                         <?php endif; ?>
                                     </td>
