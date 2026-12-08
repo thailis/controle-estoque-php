@@ -6,6 +6,8 @@
 //    são calculados. Fim = último dia do mês do EOP (SOP/EOP em mm/aaaa) e vale no MRP inteiro (condicaoFimProjetoSql /
 //    carregarFimProjetoComponentes em mrp_calculo.php): demanda do EDI do material depois do
 //    fim é ignorada e componente só de materiais encerrados não tem compra depois do fim.
+//    Coluna Tipo: vem da BOM pelo SAP PN (mesma regra do EDI — Tipo da linha do próprio
+//    material; senão o que mais aparece). Sem Tipo na BOM, vale o digitado (coluna descricao).
 // 2) LISTA: SÓ os componentes com nota ativa (lançada no quadro "Nova nota" — tem que ser
 //    item da BOM). Pra cada um mostra estoque, cobertura e a situação:
 //    - OBSOLETO: nenhuma demanda pendente no EDI (já descontado o que é depois do fim);
@@ -35,7 +37,7 @@ $tabelaVolOk = tabelaTemColunaMrp($conn, 'projeto_volume', 'sap_pn') && tabelaTe
 // Campos digitados (os volumes por ano/mês/semana/dia são calculados)
 const VOL_CAMPOS = [
     'oem' => ['OEM', 60], 'projeto' => ['Projeto', 100], 'modelo' => ['Modelo', 100], 'item' => ['Item', 100],
-    'oem_pn' => ['OEM PN', 60], 'sap_pn' => ['SAP PN', 40], 'descricao' => ['Descrição do Item', 255],
+    'oem_pn' => ['OEM PN', 60], 'sap_pn' => ['SAP PN', 40], 'descricao' => ['Tipo', 255], // coluna descricao no banco = Tipo na tela
     'sop' => ['SOP', 7], 'eop' => ['EOP', 7], 'lifecycle_volume' => ['Lifecycle Volume', 20],
     'pm' => ['PM', 100], 'engenheiro' => ['Engenheiro', 100],
 ];
@@ -69,6 +71,40 @@ function volumesCalculados(array $l): array
         'semanal' => $anual !== null ? $anual / 48 : null,
         'diario' => $anual !== null ? $anual / 12 / 24 : null,
     ];
+}
+// Tipo da BOM por material (mesma regra do EDI): o Tipo da linha em que o componente é o
+// próprio material; senão o Tipo que mais aparece nas linhas daquele material.
+function tiposBomPorMaterial(mysqli $conn, array $materiais): array
+{
+    $materiais = array_values(array_unique(array_filter(array_map(fn($m) => trim((string) $m), $materiais), fn($m) => $m !== '')));
+    if (empty($materiais) || !tabelaTemColunaMrp($conn, 'bomnova', 'tipo')) {
+        return [];
+    }
+    $tanque = [];
+    $contagem = [];
+    foreach (array_chunk($materiais, 400) as $bloco) {
+        $ph = implode(',', array_fill(0, count($bloco), '?'));
+        $stmt = mysqli_prepare($conn, "SELECT TRIM(material) AS m, TRIM(codigo_componente) AS c, TRIM(COALESCE(tipo, '')) AS t
+            FROM bomnova WHERE TRIM(material) IN ($ph)");
+        mysqli_stmt_bind_param($stmt, str_repeat('s', count($bloco)), ...$bloco);
+        mysqli_stmt_execute($stmt);
+        foreach (mysqli_fetch_all(mysqli_stmt_get_result($stmt), MYSQLI_ASSOC) as $l) {
+            if ($l['t'] === '') { continue; }
+            if ($l['c'] === $l['m']) { $tanque[$l['m']] = $l['t']; }
+            $contagem[$l['m']][$l['t']] = ($contagem[$l['m']][$l['t']] ?? 0) + 1;
+        }
+        mysqli_stmt_close($stmt);
+    }
+    $tipos = [];
+    foreach ($materiais as $m) {
+        if (isset($tanque[$m])) {
+            $tipos[$m] = $tanque[$m];
+        } elseif (!empty($contagem[$m])) {
+            arsort($contagem[$m]);
+            $tipos[$m] = (string) array_key_first($contagem[$m]);
+        }
+    }
+    return $tipos;
 }
 // Valida/normaliza um campo; retorna [valor, erro]
 function valorCampoVolume(string $campo, string $valor): array
@@ -209,7 +245,9 @@ if (($_GET['ajax'] ?? '') === 'bom_material') {
     $lB = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtB));
     mysqli_stmt_close($stmtB);
     if (!$lB) { echo json_encode(['ok' => false]); exit; }
-    $lB['descricao'] = trim(preg_split('/\R/', (string) $lB['descricao'])[0] ?? ''); // só a 1ª linha (a 2ª é em chinês)
+    // Campo Tipo: o Tipo da BOM (igual ao EDI); sem Tipo na BOM, a 1ª linha da descrição
+    $tipoB = tiposBomPorMaterial($conn, [$lB['sap_pn']])[$lB['sap_pn']] ?? '';
+    $lB['descricao'] = $tipoB !== '' ? $tipoB : trim(preg_split('/\R/', (string) $lB['descricao'])[0] ?? '');
     echo json_encode(['ok' => true] + $lB);
     exit;
 }
@@ -319,6 +357,7 @@ $linhas = [];
 $notasLivres = [];
 $comp = [];
 $volumes = [];
+$tipoBomVol = [];
 $materiaisBom = [];
 $modelosBom = [];
 $fornecedoresLista = [];
@@ -327,6 +366,7 @@ try {
     if ($tabelaVolOk) {
         $res = mysqli_query($conn, "SELECT * FROM projeto_volume ORDER BY oem, projeto, modelo, sap_pn");
         while ($res && ($l = mysqli_fetch_assoc($res))) { $volumes[] = $l; }
+        $tipoBomVol = tiposBomPorMaterial($conn, array_column($volumes, 'sap_pn'));
     }
     $res = mysqli_query($conn, "SELECT DISTINCT TRIM(material) AS m FROM bomnova WHERE material IS NOT NULL AND TRIM(material) <> '' AND (mrp IS NULL OR UPPER(TRIM(mrp)) <> 'N') ORDER BY m");
     while ($res && ($l = mysqli_fetch_assoc($res))) { $materiaisBom[(string) $l['m']] = true; }
@@ -724,7 +764,7 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
                 <?php foreach (VOL_CAMPOS as $campo => [$rotulo, $tam]): ?>
                 <div class="<?php echo in_array($campo, ['sop', 'eop'], true) ? 'col-3 col-md-1' : ($campo === 'descricao' ? 'col-12 col-md-3' : 'col-6 col-md-2'); ?>">
                     <label class="form-label small mb-1"><?php echo hx($rotulo); ?></label>
-                    <input type="text" name="<?php echo hx($campo); ?>" class="form-control form-control-sm"<?php echo $campo === 'sap_pn' ? ' list="lista-materiais" required autocomplete="off"' : ($campo === 'oem_pn' ? ' list="lista-modelos" autocomplete="off"' : ''); ?><?php echo in_array($campo, ['sop', 'eop'], true) ? ' inputmode="numeric" maxlength="7" placeholder="mm/aaaa" pattern="\d{1,2}/\d{4}" title="mm/aaaa" autocomplete="off" data-mes-ano="1"' : ''; ?><?php echo $campo === 'lifecycle_volume' ? ' inputmode="decimal"' : ''; ?>>
+                    <input type="text" name="<?php echo hx($campo); ?>" class="form-control form-control-sm"<?php echo $campo === 'sap_pn' ? ' list="lista-materiais" required autocomplete="off"' : ($campo === 'oem_pn' ? ' list="lista-modelos" autocomplete="off"' : ''); ?><?php echo in_array($campo, ['sop', 'eop'], true) ? ' inputmode="numeric" maxlength="7" placeholder="mm/aaaa" pattern="\d{1,2}/\d{4}" title="mm/aaaa" autocomplete="off" data-mes-ano="1"' : ''; ?><?php echo $campo === 'lifecycle_volume' ? ' inputmode="decimal"' : ''; ?><?php echo $campo === 'descricao' ? ' placeholder="Vem da BOM pelo SAP PN"' : ''; ?>>
                 </div>
                 <?php endforeach; ?>
                 <datalist id="lista-materiais"><?php foreach (array_keys($materiaisBom) as $m): ?><option value="<?php echo hx($m); ?>"><?php endforeach; ?></datalist>
@@ -737,7 +777,7 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
             <div class="table-responsive">
                 <table class="table table-sm tabela-exc tabela-vol mb-0">
                     <thead><tr>
-                        <th>OEM</th><th>Projeto</th><th>Modelo</th><th>Item</th><th>OEM PN</th><th>SAP PN</th><th>Descrição do Item</th>
+                        <th>OEM</th><th>Projeto</th><th>Modelo</th><th>Item</th><th>OEM PN</th><th>SAP PN</th><th title="Tipo da BOM pelo SAP PN (igual ao EDI)">Tipo</th>
                         <th class="text-center">SOP</th><th class="text-center" title="Fim = último dia do mês do EOP">EOP</th><th class="text-center" title="(EOP − SOP em meses) ÷ 12">Anos de projeto</th>
                         <th class="text-end">Lifecycle Volume</th><th class="text-end" title="Lifecycle ÷ Anos">Annual Volume</th><th class="text-end" title="Annual ÷ 12">Monthly Volume</th>
                         <th class="text-end" title="Annual ÷ 48">Weekly Volume</th><th class="text-end" title="Monthly ÷ 24">Daily Volume</th><th>PM</th><th>Engenheiro</th><th></th>
@@ -752,11 +792,17 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
                             if ($campo === 'sop' || $campo === 'eop') { $bruto = mesAnoBr($v[$campo . '_mes'] ?? null); }
                             $exib = $bruto === '' ? '—' : $bruto;
                             return '<td class="celula-editavel ' . $classe . '" data-id="' . $idV . '" data-campo="' . hx($campo) . '" data-valor-bruto="' . hx($bruto) . '" title="Duplo clique para editar">' . hx($exib) . '</td>';
-                        }; ?>
+                        };
+                        $tipoBomLinha = $tipoBomVol[trim((string) $v['sap_pn'])] ?? ''; ?>
                         <tr id="vol-<?php echo hx($v['sap_pn']); ?>">
                             <?php echo $cel('oem') . $cel('projeto') . $cel('modelo') . $cel('item') . $cel('oem_pn'); ?>
                             <td class="celula-editavel" data-id="<?php echo $idV; ?>" data-campo="sap_pn" data-valor-bruto="<?php echo hx($v['sap_pn']); ?>" title="Duplo clique para editar"><strong><?php echo hx($v['sap_pn']); ?></strong><?php if (!isset($materiaisBom[trim((string) $v['sap_pn'])])): ?> <span class="badge bg-warning-subtle text-dark border" title="Nenhuma linha da BOM com esse material — confira o código">não está na BOM</span><?php endif; ?></td>
-                            <?php echo $cel('descricao', 'desc') . $cel('sop', 'text-center') . $cel('eop', 'text-center'); ?>
+                            <?php if ($tipoBomLinha !== ''): ?>
+                                <td class="desc" title="<?php echo hx($tipoBomLinha); ?> (da BOM — pra mudar, altere o Tipo na BOM)"><?php echo hx($tipoBomLinha); ?></td>
+                            <?php else: ?>
+                                <?php echo $cel('descricao', 'desc'); ?>
+                            <?php endif; ?>
+                            <?php echo $cel('sop', 'text-center') . $cel('eop', 'text-center'); ?>
                             <td class="text-center"><?php echo $calc['anos'] !== null ? (abs($calc['anos'] - round($calc['anos'])) < 0.001 ? (int) round($calc['anos']) : nx($calc['anos'], 1)) : '—'; ?></td>
                             <?php echo $cel('lifecycle_volume', 'text-end'); ?>
                             <td class="text-end"><?php echo $calc['anual'] !== null ? nx($calc['anual']) : '—'; ?></td>
