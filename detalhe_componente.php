@@ -461,6 +461,8 @@ if ($erroDetalhe === null) {
         .evolucao-table thead th:first-child { z-index: 4; }
         .col-evento { background: #eaf8ee; }
         .col-hoje { background: #fff7c4 !important; }
+        /* Depois do fim do projeto (EOP no Controle): período fora do cálculo, em cinza */
+        .evolucao-table .col-pos-fim { background: #e9ecef !important; color: #9aa5b1 !important; font-weight: 400 !important; }
         .linha-saldo td { font-weight: 750; }
         .saldo-negativo { color: #c53535; }
         .valor-vazio { color: #b7c1cb; }
@@ -704,6 +706,9 @@ if ($erroDetalhe === null) {
                     <span class="eyebrow text-primary">Projeção</span>
                     <h2>Saldo dia a dia</h2>
                     <p class="legenda-frozen">De <?php echo h($hoje->format('d/m/Y')); ?> até <?php echo h($dataLimite->format('d/m/Y')); ?> • coluna amarela-clara = hoje
+                        <?php if ($fimProjetoDet !== null && $fimProjetoDet < $dataLimite->format('Y-m-d')): ?>
+                            • <span style="background:#e9ecef"></span>cinza = depois do fim do projeto (<?php echo h(date('d/m/Y', strtotime($fimProjetoDet))); ?>), fora do cálculo
+                        <?php endif; ?>
                         <?php if ($limiteFrozen !== null): ?>
                             • Entrada programada:
                             <span style="background:#ffe600"></span>firmada (já começou a produzir: chegadas até <?php echo h($limiteFrozen->format('d/m/Y')); ?>)
@@ -712,13 +717,17 @@ if ($erroDetalhe === null) {
                     </p>
                 </div>
             </div>
+            <?php
+                // Fim do projeto do componente (todos os projetos encerram): colunas depois dele em cinza
+                $posFimDet = fn(DateTimeImmutable $d): bool => $fimProjetoDet !== null && $d->format('Y-m-d') > $fimProjetoDet;
+            ?>
             <div class="scroll-wrapper">
                 <table class="evolucao-table mb-0">
                     <thead>
                         <tr>
                             <th></th>
                             <?php foreach ($dias as $dia): ?>
-                                <th class="linha-marcador <?php echo $dia['data']->format('Y-m-d') === $hoje->format('Y-m-d') ? 'col-hoje' : ''; ?>">
+                                <th class="linha-marcador <?php echo $dia['data']->format('Y-m-d') === $hoje->format('Y-m-d') ? 'col-hoje' : ''; ?><?php echo $posFimDet($dia['data']) ? ' col-pos-fim' : ''; ?>">
                                     <?php if ($dia['saida'] > 0): ?><span class="dot-edi" title="Tem demanda EDI nesta data"></span><?php endif; ?>
                                 </th>
                             <?php endforeach; ?>
@@ -730,6 +739,7 @@ if ($erroDetalhe === null) {
                                     $classesCab = [];
                                     if ($dia['saida'] > 0) { $classesCab[] = 'col-evento'; }
                                     if ($dia['data']->format('Y-m-d') === $hoje->format('Y-m-d')) { $classesCab[] = 'col-hoje'; }
+                                    if ($posFimDet($dia['data'])) { $classesCab[] = 'col-pos-fim'; }
                                 ?>
                                 <th class="<?php echo h(implode(' ', $classesCab)); ?>">
                                     <?php echo $dia['data']->format('W'); ?>
@@ -743,6 +753,7 @@ if ($erroDetalhe === null) {
                                     $classesCab = [];
                                     if ($dia['saida'] > 0) { $classesCab[] = 'col-evento'; }
                                     if ($dia['data']->format('Y-m-d') === $hoje->format('Y-m-d')) { $classesCab[] = 'col-hoje'; }
+                                    if ($posFimDet($dia['data'])) { $classesCab[] = 'col-pos-fim'; }
                                 ?>
                                 <th class="<?php echo h(implode(' ', $classesCab)); ?>">
                                     <?php echo $dia['data']->format('d/m/Y'); ?>
@@ -759,6 +770,7 @@ if ($erroDetalhe === null) {
                                     $tituloEntrada = '';
                                     if ($dia['saida'] > 0) { $classesCel[] = 'col-evento'; }
                                     if ($dia['data']->format('Y-m-d') === $hoje->format('Y-m-d')) { $classesCel[] = 'col-hoje'; }
+                                    if ($posFimDet($dia['data'])) { $classesCel[] = 'col-pos-fim'; }
                                     if ($dia['entrada'] != 0 && $limiteFrozen !== null) {
                                         $fzEntrada = classificarFrozenZone($dia['data'], $hoje, $leadFz, $transitFz, $congelamentoDias);
                                         $classesCel[] = $fzEntrada['situacao'] === 'firmado' ? 'entrada-congelada' : 'entrada-alteravel';
@@ -779,6 +791,7 @@ if ($erroDetalhe === null) {
                                     $classesCel = [];
                                     if ($dia['saida'] > 0) { $classesCel[] = 'col-evento'; }
                                     if ($dia['data']->format('Y-m-d') === $hoje->format('Y-m-d')) { $classesCel[] = 'col-hoje'; }
+                                    if ($posFimDet($dia['data'])) { $classesCel[] = 'col-pos-fim'; }
                                 ?>
                                 <td class="<?php echo h(implode(' ', $classesCel)); ?>">
                                     <?php echo $dia['saida'] > 0 ? numeroBr($dia['saida'], 0) : '<span class="valor-vazio">—</span>'; ?>
@@ -799,6 +812,7 @@ if ($erroDetalhe === null) {
                                     if ($dia['saldo'] < 0) {
                                         $classes[] = 'saldo-negativo';
                                     }
+                                    if ($posFimDet($dia['data'])) { $classes[] = 'col-pos-fim'; }
                                 ?>
                                 <td class="<?php echo h(implode(' ', $classes)); ?>"><?php echo numeroBr($dia['saldo'], 0); ?></td>
                             <?php endforeach; ?>
@@ -824,6 +838,7 @@ if ($erroDetalhe === null) {
                                     if ($chaveDia === $hoje->format('Y-m-d')) {
                                         $classes[] = 'col-hoje';
                                     }
+                                    if ($posFimDet($dia['data'])) { $classes[] = 'col-pos-fim'; }
                                     if (isset($datasDisponibilidade[$chaveDia])) {
                                         $classes[] = 'col-compra-sugerida';
                                     }
@@ -865,6 +880,7 @@ if ($erroDetalhe === null) {
                                     $classes = [];
                                     if ($dia['saida'] > 0) { $classes[] = 'col-evento'; }
                                     if ($chaveDia === $hoje->format('Y-m-d')) { $classes[] = 'col-hoje'; }
+                                    if ($posFimDet($dia['data'])) { $classes[] = 'col-pos-fim'; }
                                     if ($diasCob !== null && $minDiasCobertura > 0 && $diasCob < $minDiasCobertura) { $classes[] = 'dias-abaixo-min'; }
                                 ?>
                                 <td class="<?php echo h(implode(' ', $classes)); ?>"><?php echo $diasCob === null ? '<span class="valor-vazio">—</span>' : number_format($diasCob, 0, ',', '.'); ?></td>

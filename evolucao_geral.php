@@ -237,6 +237,8 @@ try {
     $resBase = mysqli_stmt_get_result($stmtBase);
     // Notas do componente: DEFEITO sai do estoque (mesma regra do Planejamento)
     $notasEvo = carregarNotasComponentes($conn);
+    // Fim do projeto por componente (todos os projetos encerram) — colunas depois dele em cinza
+    $fimProjetoEvo = carregarFimProjetoComponentes($conn);
     while ($linha = mysqli_fetch_assoc($resBase)) {
         $defeitoEvo = (float) ($notasEvo[trim((string) $linha['codigo_componente'])]['defeito'] ?? 0);
         if ($defeitoEvo > 0) {
@@ -818,6 +820,8 @@ try {
         }
         .col-evento { background: #eaf8ee; }
         .col-hoje { background: #fff7c4 !important; }
+        /* Depois do fim do projeto do componente (EOP no Controle): fora do cálculo, em cinza */
+        .evolucao-table td.col-pos-fim { background: #e9ecef !important; color: #9aa5b1 !important; font-weight: 400 !important; box-shadow: none !important; }
         .saldo-negativo { background: #ffd6e0; color: #c53535; font-weight: 750; }
         .saldo-alerta { background: #fff0f5; color: #8c7355; font-weight: 750; }
         .dot-edi {
@@ -912,7 +916,7 @@ try {
         <section class="table-card">
             <div class="barra-projecao">
                 <div class="info">
-                    <strong>Saldo dia a dia</strong> • <?php echo numeroBr($totalComponentes); ?> componente(s) • de <?php echo h($hoje->format('d/m/Y')); ?> até <?php echo h($dataLimite->format('d/m/Y')); ?> • coluna amarela = hoje
+                    <strong>Saldo dia a dia</strong> • <?php echo numeroBr($totalComponentes); ?> componente(s) • de <?php echo h($hoje->format('d/m/Y')); ?> até <?php echo h($dataLimite->format('d/m/Y')); ?> • coluna amarela = hoje • cinza = depois do fim do projeto
                 </div>
                 <?php if (!empty($totalSimuladas)): ?>
                     <a id="btn-alternar-sim" class="btn btn-sm text-nowrap <?php echo $mostrarSimulacao ? 'btn-success' : 'btn-outline-secondary'; ?>"
@@ -1046,6 +1050,10 @@ try {
                                             $qtdSimDia = $simuladaPorComponente[$componente['codigo_componente']][$chave] ?? 0.0;
                                             if ($qtdSimDia != 0.0) {
                                                 $classes[] = 'cel-simulada';
+                                            }
+                                            $fimComp = $fimProjetoEvo[trim((string) $componente['codigo_componente'])] ?? null;
+                                            if ($fimComp !== null && $chave > $fimComp) {
+                                                $classes = ['col-pos-fim'];
                                             }
                                         ?>
                                         <td class="<?php echo h(implode(' ', $classes)); ?>"<?php if ($qtdSimDia != 0.0): ?> title="Entrada simulada: <?php echo numeroBr($qtdSimDia); ?> (Planejamento de Compras — não está na Programação)"<?php endif; ?>><?php echo numeroBr($saldo); ?></td>
