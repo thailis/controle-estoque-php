@@ -17,11 +17,84 @@
 //                      tudo" / "Excluir e substituir") em nenhuma importação
 //   'visualizador'  -> só enxerga, não pode alterar nada nem ver a tela de usuários
 //
+// O perfil (papel), o nome e o status (ativo) são RELIDOS do banco a cada página:
+// mudar o perfil em Usuários vale no próximo clique, sem sair e entrar de novo; usuário
+// desativado ou excluído é deslogado na hora.
+//
 // Também aplica em todas as telas o idioma escolhido no login (Português / English / 中文).
 
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
+
+// ---------- Perfil sempre atualizado (relido do banco a cada página) ----------
+// Telas do MRP: usa a conexão $conn da própria página (banco do MRP).
+// Telas da Importação: a $conn delas é do banco da Importação, então abre uma conexão
+// rápida com o banco do MRP (variáveis DB_*, as mesmas do conexao.php do MRP).
+// Se o banco não responder, segue com o perfil que já estava na sessão (não derruba a tela).
+function atualizarPerfilDaSessao(): void
+{
+    if (PHP_SAPI === 'cli' || empty($_SESSION['usuario_id'])) {
+        return;
+    }
+    $script = str_replace('\\', '/', (string) ($_SERVER['SCRIPT_FILENAME'] ?? ''));
+    $ehImportacao = str_contains($script, '/importacao/');
+    $connPerfil = null;
+    $fecharConexao = false;
+    try {
+        if (!$ehImportacao && isset($GLOBALS['conn']) && $GLOBALS['conn'] instanceof mysqli) {
+            $connPerfil = $GLOBALS['conn'];
+        } else {
+            $host = getenv('DB_HOST') ?: '';
+            $user = getenv('DB_USER') ?: '';
+            if ($host === '' || $user === '') {
+                return;
+            }
+            $c = mysqli_init();
+            mysqli_options($c, MYSQLI_OPT_CONNECT_TIMEOUT, 5);
+            mysqli_ssl_set($c, null, null, getenv('DB_SSL_CA') ?: '/etc/ssl/certs/ca-certificates.crt', null, null);
+            if (!@mysqli_real_connect($c, $host, $user, getenv('DB_PASSWORD') ?: '', getenv('DB_NAME') ?: 'controle_mrp', (int) (getenv('DB_PORT') ?: 4000), null, MYSQLI_CLIENT_SSL)) {
+                return;
+            }
+            mysqli_set_charset($c, 'utf8mb4');
+            $connPerfil = $c;
+            $fecharConexao = true;
+        }
+
+        $idUsuario = (int) $_SESSION['usuario_id'];
+        $stmt = mysqli_prepare($connPerfil, "SELECT nome, papel, ativo FROM usuarios WHERE id = ?");
+        mysqli_stmt_bind_param($stmt, 'i', $idUsuario);
+        mysqli_stmt_execute($stmt);
+        $usuarioBanco = mysqli_fetch_assoc(mysqli_stmt_get_result($stmt));
+        mysqli_stmt_close($stmt);
+    } catch (Throwable $e) {
+        error_log('atualizarPerfilDaSessao: ' . $e->getMessage());
+        return; // banco fora: mantém o perfil da sessão
+    } finally {
+        if ($fecharConexao && $connPerfil instanceof mysqli) {
+            @mysqli_close($connPerfil);
+        }
+    }
+
+    // Excluído ou desativado: sai na hora
+    if (!$usuarioBanco || (int) $usuarioBanco['ativo'] !== 1) {
+        $_SESSION = [];
+        session_destroy();
+        $mensagem = 'Seu acesso foi desativado. Fale com um Administrador.';
+        if (str_starts_with((string) ($_POST['acao'] ?? ''), 'ajax') || isset($_GET['ajax'])) {
+            http_response_code(401);
+            header('Content-Type: application/json; charset=UTF-8');
+            echo json_encode(['ok' => false, 'erro' => $mensagem]);
+        } else {
+            header('Location: /login.php');
+        }
+        exit;
+    }
+
+    $_SESSION['papel'] = (string) $usuarioBanco['papel'];
+    $_SESSION['usuario_nome'] = (string) $usuarioBanco['nome'];
+}
+atualizarPerfilDaSessao();
 
 // ---------- Tradução das telas (Português / English / 中文) ----------
 // O idioma é escolhido na tela de LOGIN (login.php) e fica guardado no navegador;
@@ -214,4 +287,3 @@ function rotuloPapel(string $papel): string
         default => 'Visualizador',
     };
 }
-
