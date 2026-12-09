@@ -938,11 +938,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                     //  - sem_duplicar:  pula linha cuja chave já existe (no banco ou antes no arquivo)
                     //  - atualizar:     se a chave já existe, atualiza os dados; senão insere
                     //  - substituir:    apaga tudo e importa só o arquivo
-                    // Modo ÚNICO: "Adicionar sem duplicar". Linha cuja chave
-                    // Processo + PO + Data (solicitação) + Componente já existe no
-                    // banco NÃO entra (seja aberta, finalizada ou cancelada) — só
-                    // entram as novas. Repetições dentro do próprio arquivo são
-                    // permitidas (ex.: várias linhas "N/A" no mesmo processo).
+                    // Modo ÚNICO: "Adicionar sem duplicar". Chave = Processo + Componente +
+                    // Data (solicitação). Se a chave já existe no banco NÃO duplica:
+                    // processo em aberto → atualiza os demais campos (PO, quantidade,
+                    // preço, moeda, descrição…; coluna vazia no CSV não apaga; a data
+                    // gravada fica); finalizado/cancelado → ignora.
+                    // Mesmo Processo + Componente + Data repetido NO ARQUIVO → vira 1 linha
+                    // com a quantidade (e o total) somados — igual na próxima importação.
+                    // Componente vazio ou "N/A" não agrupa: chave antiga (Processo + PO +
+                    // Data + Componente) e repetições no arquivo continuam entrando.
                     //  - sem_duplicar: regra acima
                     //  - substituir:   APAGA todas as linhas que NÃO estão finalizadas
                     //                  (abertas e canceladas) e importa o arquivo. Linhas
@@ -956,8 +960,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                         $apagadasSubst = mysqli_affected_rows($conn);
                     }
 
-                    $chaveProcesso = fn($proc, $po, $data, $comp) => mb_strtolower(
-                        trim((string) $proc) . '|' . trim((string) $po) . '|' . trim((string) $data) . '|' . trim((string) $comp), 'UTF-8');
+                    $compAgrupavel = fn($comp) => trim((string) $comp) !== '' && !in_array(mb_strtoupper(trim((string) $comp), 'UTF-8'), ['N/A', 'NA', 'N.A.', '-', '--'], true);
+                    $chaveProcesso = fn($proc, $po, $data, $comp) => mb_strtolower($compAgrupavel($comp)
+                        ? trim((string) $proc) . '|' . trim((string) $comp) . '|' . trim((string) $data)
+                        : trim((string) $proc) . '|' . trim((string) $po) . '|' . trim((string) $data) . '|' . trim((string) $comp) . '|na', 'UTF-8');
                     $existentes = []; // chave => [id, status]
                     $qtdPorChave = []; // chave => quantas linhas no banco têm essa chave
                     $resExist = mysqli_query($conn, "SELECT id, processo, po, solicitacao, codigo_componente, status FROM processos");
@@ -966,12 +972,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                         $existentes[$chaveExist] = [(int) $le['id'], strtolower(trim((string) $le['status']))];
                         $qtdPorChave[$chaveExist] = ($qtdPorChave[$chaveExist] ?? 0) + 1;
                     }
-                    // Linha que já existe e está EM ABERTO: atualiza só Quantidade, Preço
-                    // (e Total) e Moeda. Finalizada/cancelada: não mexe. Coluna vazia
-                    // no CSV não apaga o valor gravado.
+                    // Linha que já existe e está EM ABERTO: atualiza os demais campos (a
+                    // data de solicitação gravada fica). Finalizada/cancelada: não mexe.
+                    // Coluna vazia no CSV não apaga o valor gravado.
                     $stmtAtualizaQtdCsv = mysqli_prepare($conn, "
                         UPDATE processos
-                        SET quantidade = COALESCE(?, quantidade),
+                        SET categoria = COALESCE(?, categoria), planta = COALESCE(?, planta), po = COALESCE(?, po),
+                            modal = COALESCE(?, modal), projeto = COALESCE(?, projeto), material = COALESCE(?, material),
+                            descricao = COALESCE(?, descricao), hscode = COALESCE(?, hscode), ncm = COALESCE(?, ncm),
+                            fornecedor = COALESCE(?, fornecedor), tipo = COALESCE(?, tipo), ffw = COALESCE(?, ffw), obs = COALESCE(?, obs),
+                            controla_estoque = IF(? = '1', ?, controla_estoque),
+                            quantidade = COALESCE(?, quantidade),
                             preco = COALESCE(?, preco),
                             moeda = COALESCE(?, moeda),
                             total = COALESCE(?, COALESCE(?, quantidade) * COALESCE(?, preco), total)
@@ -979,6 +990,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                     ");
                     $ignorados = 0;
                     $atualizados = 0;
+                    $somadas = 0;          // linhas do arquivo somadas em outra (mesmo Processo + Componente + Data)
+                    $linhasArquivo = [];   // chave => linha (já somada)
                     $temColunaEstoque = $indices['controla_estoque'] !== null;
                     $stmtAtualizaCsv = null;
                     $lote = [];
@@ -1051,20 +1064,54 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                         }
 
                         $chaveLinha = $chaveProcesso($processo, $get('po'), $solicitacao ?? '', $get('codigo_componente'));
-                        if (($modo === 'sem_duplicar' || $modo === 'substituir') && isset($existentes[$chaveLinha])) {
+                        $reg = [
+                            'chave' => $chaveLinha, 'processo' => $processo, 'solicitacao' => $solicitacao,
+                            'categoria' => $get('categoria') ?: null, 'planta' => $get('planta') ?: null, 'po' => $get('po') ?: null,
+                            'modal' => $get('modal') ?: null, 'projeto' => $get('projeto') ?: null, 'material' => $get('material') ?: null,
+                            'codigo_componente' => $get('codigo_componente') ?: null, 'descricao' => $get('descricao') ?: null,
+                            'quantidade' => $quantidade, 'hscode' => $get('hscode') ?: null, 'ncm' => $get('ncm') ?: null,
+                            'fornecedor' => $get('fornecedor') ?: null, 'preco' => $preco, 'total' => $total,
+                            'total_csv' => parseNumeroBrProcessos($get('total')), 'moeda' => $get('moeda') ?: null,
+                            'tipo' => $get('tipo') ?: null, 'ffw' => $get('ffw') ?: null, 'obs' => $get('obs') ?: null,
+                            'controla_estoque' => $controlaEstoque,
+                        ];
+                        if ($compAgrupavel($get('codigo_componente')) && isset($linhasArquivo[$chaveLinha])) {
+                            // Mesmo Processo + Componente + Data no arquivo → soma na 1ª linha
+                            $ant = &$linhasArquivo[$chaveLinha];
+                            if ($reg['quantidade'] !== null) { $ant['quantidade'] = ($ant['quantidade'] ?? 0) + $reg['quantidade']; }
+                            $ant['total'] = ($ant['total'] !== null && $reg['total'] !== null) ? $ant['total'] + $reg['total']
+                                : (($ant['quantidade'] !== null && ($ant['preco'] ?? $reg['preco']) !== null) ? $ant['quantidade'] * ($ant['preco'] ?? $reg['preco']) : ($ant['total'] ?? $reg['total']));
+                            $ant['total_csv'] = ($ant['total_csv'] !== null && $reg['total_csv'] !== null) ? $ant['total_csv'] + $reg['total_csv'] : null;
+                            foreach ($reg as $kReg => $vReg) {
+                                if (!in_array($kReg, ['quantidade', 'total', 'total_csv'], true) && ($ant[$kReg] === null || $ant[$kReg] === '') && $vReg !== null) { $ant[$kReg] = $vReg; }
+                            }
+                            unset($ant);
+                            $somadas++;
+                            continue;
+                        }
+                        // N/A (não agrupa) pode repetir no arquivo: índice próprio
+                        $linhasArquivo[isset($linhasArquivo[$chaveLinha]) ? $chaveLinha . '#' . count($linhasArquivo) : $chaveLinha] = $reg;
+                    }
+
+                    // Grava: chave já no banco → atualiza (aberto e única) ou ignora; senão insere
+                    foreach ($linhasArquivo as $reg) {
+                        $chaveLinha = $reg['chave'];
+                        if (isset($existentes[$chaveLinha])) {
                             [$idExistente, $statusExistente] = $existentes[$chaveLinha];
                             $statusExistente = $statusExistente === '' ? 'aberto' : $statusExistente;
                             // Só atualiza se estiver em aberto e a chave for única no banco
-                            // (ex.: várias linhas "N/A" iguais no mesmo processo → não dá
-                            // pra saber qual atualizar, então ignora).
+                            // (ex.: várias linhas iguais antigas → não dá pra saber qual, ignora).
                             if ($statusExistente === 'aberto' && ($qtdPorChave[$chaveLinha] ?? 0) === 1) {
-                                $moedaCsv = $get('moeda') !== '' ? $get('moeda') : null;
-                                $totalCsv = parseNumeroBrProcessos($get('total'));
-                                $qtdTxt = $quantidade !== null ? (string) $quantidade : null;
-                                $precoTxt = $preco !== null ? (string) $preco : null;
-                                $totalTxt = $totalCsv !== null ? (string) $totalCsv : null;
-                                $idTxt = (string) $idExistente;
-                                mysqli_stmt_bind_param($stmtAtualizaQtdCsv, 'sssssss', $qtdTxt, $precoTxt, $moedaCsv, $totalTxt, $qtdTxt, $precoTxt, $idTxt);
+                                $num = fn($v) => $v !== null ? (string) $v : null;
+                                $valoresAt = [
+                                    $reg['categoria'], $reg['planta'], $reg['po'], $reg['modal'], $reg['projeto'], $reg['material'],
+                                    $reg['descricao'], $reg['hscode'], $reg['ncm'], $reg['fornecedor'], $reg['tipo'], $reg['ffw'], $reg['obs'],
+                                    $temColunaEstoque ? '1' : '0', $reg['controla_estoque'],
+                                    $num($reg['quantidade']), $num($reg['preco']), $reg['moeda'],
+                                    $num($reg['total_csv']), $num($reg['quantidade']), $num($reg['preco']),
+                                    (string) $idExistente,
+                                ];
+                                mysqli_stmt_bind_param($stmtAtualizaQtdCsv, str_repeat('s', count($valoresAt)), ...$valoresAt);
                                 if (mysqli_stmt_execute($stmtAtualizaQtdCsv) && mysqli_stmt_affected_rows($stmtAtualizaQtdCsv) > 0) {
                                     $atualizados++;
                                 } else {
@@ -1075,59 +1122,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                             }
                             continue;
                         }
-                        if ($modo === 'atualizar' && isset($existentes[$chaveLinha])) {
-                            [$idExistente, $statusExistente] = $existentes[$chaveLinha];
-                            if ($statusExistente === 'finalizado') {
-                                $ignorados++; // processo finalizado não é mais alterado
-                                continue;
-                            }
-                            if ($stmtAtualizaCsv === null) {
-                                $stmtAtualizaCsv = mysqli_prepare($conn, "
-                                    UPDATE processos SET solicitacao = ?, categoria = ?, planta = ?, po = ?, modal = ?, projeto = ?,
-                                        descricao = ?, quantidade = ?, hscode = COALESCE(?, hscode), ncm = ?, fornecedor = ?, preco = ?, total = ?,
-                                        moeda = ?, tipo = COALESCE(?, tipo), ffw = COALESCE(?, ffw), obs = ?, controla_estoque = IF(? = '1', ?, controla_estoque)
-                                    WHERE id = ?
-                                ");
-                            }
-                            $valoresUpd = [
-                                $solicitacao, $get('categoria') ?: null, $get('planta') ?: null, $get('po') ?: null, $get('modal') ?: null,
-                                $get('projeto') ?: null, $get('descricao') ?: null, $quantidade, $get('hscode') ?: null, $get('ncm') ?: null,
-                                $get('fornecedor') ?: null, $preco, $total, $get('moeda') ?: null, $get('tipo') ?: null, $get('ffw') ?: null,
-                                $get('obs') ?: null, $temColunaEstoque ? '1' : '0', $controlaEstoque, (string) $idExistente,
-                            ];
-                            mysqli_stmt_bind_param($stmtAtualizaCsv, str_repeat('s', count($valoresUpd)), ...$valoresUpd);
-                            if (mysqli_stmt_execute($stmtAtualizaCsv)) {
-                                $atualizados++;
-                            } else {
-                                $erros++;
-                                $mensagens[] = '❌ Erro ao atualizar ' . $processo . ': ' . mysqli_stmt_error($stmtAtualizaCsv);
-                            }
-                            continue;
-                        }
 
                         $lote[] = [
-                            $processo,
+                            $reg['processo'],
                             'aberto', // status nunca vem do CSV — só o confirmar_entrega.php fecha ele
-                            $solicitacao,
-                            $get('categoria') ?: null,
-                            $get('planta') ?: null,
-                            $get('po') ?: null,
-                            $get('modal') ?: null,
-                            $get('projeto') ?: null,
-                            $get('material') ?: null,
-                            $get('codigo_componente') ?: null,
-                            $get('descricao') ?: null,
-                            $quantidade,
-                            $get('hscode') ?: null,
-                            $get('ncm') ?: null,
-                            $get('fornecedor') ?: null,
-                            $preco,
-                            $total,
-                            $get('moeda') ?: null,
-                            $get('tipo') ?: null,
-                            $get('ffw') ?: null,
-                            $get('obs') ?: null,
-                            $controlaEstoque,
+                            $reg['solicitacao'], $reg['categoria'], $reg['planta'], $reg['po'], $reg['modal'], $reg['projeto'],
+                            $reg['material'], $reg['codigo_componente'], $reg['descricao'], $reg['quantidade'], $reg['hscode'],
+                            $reg['ncm'], $reg['fornecedor'], $reg['preco'], $reg['total'], $reg['moeda'], $reg['tipo'],
+                            $reg['ffw'], $reg['obs'], $reg['controla_estoque'],
                         ];
 
                         if (count($lote) >= 200) {
@@ -1153,6 +1155,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                     $mensagens[] = "✅ Importação concluída: $importados linha(s) nova(s)"
                         . ($atualizados > 0 ? ", $atualizados atualizada(s)" : '')
                         . ($ignorados > 0 ? ", $ignorados ignorada(s) (já existiam sem mudança, ou processo finalizado/cancelado)" : '')
+                        . ($somadas > 0 ? ", $somadas linha(s) do arquivo somada(s) em outra (mesmo Processo + Componente + Data)" : '')
                         . '.';
                     if ($erros > 0) {
                         $mensagens[] = "⚠️ $erros linha(s) com erro.";
@@ -1810,8 +1813,9 @@ if (!empty($codigosPagina)) {
                             <label class="list-group-item d-flex gap-2">
                                 <input class="form-check-input flex-shrink-0" type="radio" name="modo_importacao" value="sem_duplicar" checked>
                                 <span><strong>Adicionar sem duplicar</strong> — só entram as linhas novas. Se já existir no banco uma linha com o mesmo
-                                <strong>Processo + PO + Data (solicitação) + Componente</strong>, ela não é duplicada: se o processo estiver <strong>em aberto</strong>,
-                                atualiza só <strong>Quantidade, Preço e Moeda</strong> (coluna vazia não apaga); se estiver finalizado ou cancelado, é ignorada.</span>
+                                <strong>Processo + Componente + Data (solicitação)</strong>, ela não é duplicada: se o processo estiver <strong>em aberto</strong>,
+                                atualiza os <strong>demais campos</strong> (PO, Quantidade, Preço, Moeda, Descrição…; a data gravada fica; coluna vazia não apaga); se estiver finalizado ou cancelado, é ignorada.
+                                O mesmo componente repetido no arquivo (mesmo Processo + Data) vira <strong>1 linha com a quantidade somada</strong>. Componente vazio ou N/A não é somado.</span>
                             </label>
                             <label class="list-group-item d-flex gap-2">
                                 <input class="form-check-input flex-shrink-0" type="radio" name="modo_importacao" value="substituir">
