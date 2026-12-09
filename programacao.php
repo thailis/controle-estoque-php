@@ -583,6 +583,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_al
 
     $jaAtendido = (int) $itemProg['atendido'] === 1;
 
+    // Pedido finalizado (Atendido) não reabre: fica como está.
+    if ($jaAtendido) {
+        echo json_encode(['ok' => false, 'erro' => '🔒 Esta linha já está Atendida (finalizada) e não pode ser reaberta.']);
+        exit;
+    }
+
     // Sem planta preenchida não marca Atendido (a quantidade não vai para o estoque).
     if (!$jaAtendido && trim((string) ($itemProg['planta'] ?? '')) === '') {
         echo json_encode(['ok' => false, 'erro' => '⚠️ Preencha a Planta desta linha antes de marcar como Atendido — sem planta a quantidade não vai para o estoque.']);
@@ -650,7 +656,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_al
         'texto' => $novoAtendido ? 'Atendido' : 'Pendente',
         'classe' => $novoAtendido ? 'is-atendido' : 'is-pendente',
         'title' => $novoAtendido
-            ? 'Atendido — clique para reabrir (remove a entrada do estoque)'
+            ? 'Atendido — finalizado, não pode ser reaberto'
             : 'Pendente — clique para marcar como atendido (soma no estoque da planta)',
         'dataFormatada' => $itemProg['data'] ? (new DateTimeImmutable($itemProg['data']))->format('d/m/Y') : '',
         'quantidadeFormatada' => number_format((float) $itemProg['quantidade'], 2, ',', ''),
@@ -709,6 +715,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'alterna
         $itemProg = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtBuscaItem));
         mysqli_stmt_close($stmtBuscaItem);
 
+        // Pedido finalizado (Atendido) não reabre: fica como está.
+        if ($itemProg && (int) $itemProg['atendido'] === 1) {
+            header('Location: programacao.php?flash=erro_reabrir#linha-' . $idAlternar);
+            exit;
+        }
         if ($itemProg && (int) $itemProg['atendido'] !== 1 && trim((string) ($itemProg['planta'] ?? '')) === '') {
             header('Location: programacao.php?flash=erro_sem_planta#linha-' . $idAlternar);
             exit;
@@ -886,7 +897,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'situaca
 
     // "Assumir quantidade → Atendido": copia Quantidade → Quantidade Recebida e Data →
     // Data Recebida das linhas PENDENTES e marca Atendido (entra no estoque com essa quantidade).
-    if ($chaveLote !== '' && in_array($situacaoLote, ['atendido', 'pendente', 'assumir_atendido'], true)) {
+    // Reabrir em lote foi desligado: linha Atendida (finalizada) fica como está.
+    if ($situacaoLote === 'pendente') {
+        $flashLote = 'erro_reabrir_lote';
+    }
+    if ($chaveLote !== '' && in_array($situacaoLote, ['atendido', 'assumir_atendido'], true)) {
         $assumirQuantidade = $situacaoLote === 'assumir_atendido';
         $marcarAtendido = $situacaoLote === 'atendido' || $assumirQuantidade;
         // Assumir: só as linhas da DATA informada (o mesmo pedido tem várias datas — as futuras não podem ser baixadas)
@@ -1394,8 +1409,35 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'inserir
     $plantaManual = trim($_POST['planta_manual'] ?? '');
     $plantaManual = $plantaManual !== '' ? $plantaManual : null;
 
+    // Não deixa reaproveitar um número de PO/Processo já FINALIZADO (todas as
+    // linhas com esse número estão Atendidas). O número digitado é procurado
+    // tanto na coluna PO quanto na coluna Processo. Se ainda houver linha
+    // pendente com esse número, o pedido está em aberto e a inclusão é liberada
+    // (ex.: nova parcela do mesmo pedido).
+    $numeroRepetido = '';
+    foreach ([$poManual, $processoManual] as $numeroDigitado) {
+        if ($numeroDigitado === null || $numeroRepetido !== '') {
+            continue;
+        }
+        $stmtRepetido = mysqli_prepare($conn, "
+            SELECT COUNT(*) AS total, SUM(CASE WHEN COALESCE(atendido, 0) = 1 THEN 0 ELSE 1 END) AS pendentes
+            FROM programacao
+            WHERE UPPER(TRIM(COALESCE(po, ''))) = UPPER(?)
+               OR UPPER(TRIM(COALESCE(processo, ''))) = UPPER(?)
+        ");
+        mysqli_stmt_bind_param($stmtRepetido, 'ss', $numeroDigitado, $numeroDigitado);
+        mysqli_stmt_execute($stmtRepetido);
+        $resRepetido = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtRepetido));
+        mysqli_stmt_close($stmtRepetido);
+        if ((int) ($resRepetido['total'] ?? 0) > 0 && (int) ($resRepetido['pendentes'] ?? 0) === 0) {
+            $numeroRepetido = $numeroDigitado;
+        }
+    }
+
     $flash = 'erro_dados';
-    if ($componenteManual !== '' && $dataManual !== null && $quantidadeManual !== null) {
+    if ($numeroRepetido !== '') {
+        $flash = 'erro_numero_existente';
+    } elseif ($componenteManual !== '' && $dataManual !== null && $quantidadeManual !== null) {
         $stmtInsManual = mysqli_prepare($conn, "INSERT INTO programacao (codigo_componente, po, processo, data, quantidade, preco, moeda, planta) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
         mysqli_stmt_bind_param($stmtInsManual, "ssssddss", $componenteManual, $poManual, $processoManual, $dataManual, $quantidadeManual, $precoManual, $moedaManual, $plantaManual);
         mysqli_stmt_execute($stmtInsManual);
@@ -1415,6 +1457,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'inserir
         'mes'        => $_POST['mes_atual'] ?? '',
         'sync'       => $_POST['sync_atual'] ?? '',
         'flash'      => $flash,
+        'num_rep'    => $numeroRepetido,
     ]));
     exit;
 }
@@ -1752,7 +1795,10 @@ $flashMap = [
     'inserido'      => ['success', '✅ Programação adicionada com sucesso.'],
     'editado'       => ['success', '✅ Registro atualizado.'],
     'erro_dados'    => ['danger', '❌ Componente, data ou quantidade inválidos.'],
-    'erro_atendido' => ['warning', '⚠️ Esse item já está atendido — reabra antes de editar.'],
+    'erro_reabrir_lote' => ['warning', '🔒 Reabrir (voltar para Pendente) não é permitido — linhas Atendidas ficam como estão.'],
+    'erro_reabrir'  => ['warning', '🔒 Linha Atendida (finalizada) não pode ser reaberta — fica como está.'],
+    'erro_numero_existente' => ['danger', '❌ Pedido com número já existente: <strong>' . htmlspecialchars((string) ($_GET['num_rep'] ?? ''), ENT_QUOTES, 'UTF-8') . '</strong> já foi usado como PO/Processo e está finalizado (todas as linhas Atendidas). Use outro número — nada foi incluído.'],
+    'erro_atendido' => ['warning', '🔒 Esse item já está Atendido (finalizado) e não pode ser editado.'],
     'lote_atendido' => ['success', '✅ ' . (int) ($_GET['lote_qtd'] ?? 0) . ' linha(s) marcada(s) como Atendido (somadas no estoque pela Quantidade Recebida).'],
     'lote_assumido' => ['success', '✅ ' . (int) ($_GET['lote_qtd'] ?? 0) . ' linha(s) de ' . htmlspecialchars((string) ($_GET['lote_data'] ?? ''), ENT_QUOTES, 'UTF-8') . ' com a quantidade e a data assumidas (Quantidade Recebida = Quantidade, Data Recebida = Data) e marcada(s) como Atendido.'],
     'lote_pendente' => ['success', '✅ ' . (int) ($_GET['lote_qtd'] ?? 0) . ' linha(s) reaberta(s) como Pendente (entradas de estoque removidas).'],
@@ -2271,7 +2317,6 @@ $hojePeriodo = new DateTimeImmutable('today');
                     <select name="situacao_lote" class="form-select form-select-sm" onchange="document.getElementById('campo_data_lote').style.display = (this.value === 'data' || this.value === 'assumir_atendido') ? '' : 'none'; document.getElementById('rotulo_data_lote').textContent = this.value === 'assumir_atendido' ? 'Data do pedido a baixar' : 'Nova data';">
                         <option value="atendido">Situação → Atendido</option>
                         <option value="assumir_atendido">Assumir quantidade → Atendido</option>
-                        <option value="pendente">Situação → Pendente (reabrir)</option>
                         <option value="data">Data (pendentes)</option>
                         <option value="liberado">Status → ✅ Liberado</option>
                         <option value="bloqueado">Status → ⛔ Bloqueado</option>
@@ -2504,7 +2549,8 @@ $hojePeriodo = new DateTimeImmutable('today');
                                             <input type="hidden" name="sync_atual" value="<?php echo h($syncFiltro); ?>">
                                             <button type="submit"
                                                     class="situacao-toggle <?php echo $estaAtendido ? 'is-atendido' : 'is-pendente'; ?>"
-                                                    title="<?php echo $estaAtendido ? 'Atendido — clique para reabrir (remove a entrada do estoque)' : 'Pendente — clique para marcar como atendido (soma no estoque da planta)'; ?>">
+                                                    <?php echo $estaAtendido ? 'disabled style="cursor: not-allowed;"' : ''; ?>
+                                                    title="<?php echo $estaAtendido ? 'Atendido — finalizado, não pode ser reaberto' : 'Pendente — clique para marcar como atendido (soma no estoque da planta)'; ?>">
                                                 <span class="dot"></span>
                                                 <span class="visually-hidden"><?php echo $estaAtendido ? 'Atendido' : 'Pendente'; ?></span>
                                             </button>
