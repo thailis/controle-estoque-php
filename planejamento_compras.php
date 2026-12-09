@@ -360,6 +360,7 @@ $mudancas = ['data_ref' => null, 'itens' => [], 'sem_tabela' => false];
 $resultados = [];
 $paradosPlanej = [];     // nota "Parado" ativa: sem sugestão
 $encerradosPlanej = [];  // todos os projetos do componente já terminaram
+$atencaoPlanej = [];     // falta (saldo negativo) antes da 1ª compra possível chegar — compra normal não resolve
 $fotoAtual = [];         // sugestões de hoje (pra "O que mudou")
 $fornecedores = [];
 $projetos = [];
@@ -726,6 +727,23 @@ try {
                 $fotoAtual[$codigo . '|' . $chaveLinha][] = [$pFoto['data_necessidade']->format('Y-m-d'), (float) $pFoto['quantidade']];
             }
 
+            // ⚠️ Atenção — fora do lead time: demanda que fica descoberta (saldo negativo) antes da
+            // 1ª compra possível chegar (hoje + Lead Time + Transit Time). Entra mesmo sem parcela sugerida.
+            $faltaForaLt = (float) ($resultadoCalculo['atraso_baixado'] ?? 0);
+            if ($faltaForaLt > 0.0001) {
+                $leadAt = (int) $comp['frozen_zone_dias'] + (int) $comp['transit_time_dias'];
+                $atencaoPlanej[] = [
+                    'codigo' => $codigo,
+                    'planta' => $multiPlanta ? $chaveLinha : implode(', ', $plantasPorComponente[$codigo] ?? []),
+                    'descricao' => $comp['descricao'],
+                    'fornecedores' => $comp['fornecedores'] ?? '',
+                    'falta' => $faltaForaLt,
+                    'chegada' => $hoje->modify('+' . $leadAt . ' days'),
+                    'lead' => $leadAt,
+                    'estoque' => (float) $comp['estoque_atual'],
+                ];
+            }
+
             if (empty($parcelas)) {
                 continue;
             }
@@ -891,7 +909,8 @@ try {
             $rCbm['packs'] = !empty($rCbm['param_imp']['unit_pack']) ? ceil(round($rCbm['quantidade'] / $rCbm['param_imp']['unit_pack'], 6)) : null;
         }
         unset($rCbm);
-        $embarques = agruparEmbarquesPlanejamento($resultados);
+        // Painel de Embarques (CBM por fornecedor/chegada) removido por enquanto — o CBM continua em cada sugestão.
+        usort($atencaoPlanej, fn($a, $b) => $b['falta'] <=> $a['falta']);
 
         // "O que mudou desde o último dia": compara as sugestões de hoje com a última foto
         $mudancas = compararFotoPlanejamento($conn, $fotoAtual, $hoje, array_map('strval', array_keys($componentes)), $programacaoBruta, $busca === '' && $fornecedor === '' && $projeto === '');
@@ -1166,25 +1185,24 @@ switch ($_GET['sim'] ?? '') {
             </div>
         <?php endif; ?>
 
-        <?php if (!empty($embarques)): ?>
+        <?php if (!empty($atencaoPlanej)): ?>
         <details class="table-card mb-4 p-3">
-            <summary class="fw-bold" style="cursor:pointer">🚢 Embarques de importação — <?php echo count($embarques); ?> chegada(s) por fornecedor, com cubagem (CBM)</summary>
-            <p class="small text-muted mt-2 mb-2">Itens com Parâmetros de Importação, agrupados por fornecedor e data de chegada. CBM = (qtd ÷ unit pack) × L×W×H ÷ 1.000.000. Ocupação sobre a capacidade útil aproximada: 20' = 28 m³ · 40' = 58 m³ · 40'HC = 68 m³. Chegadas próximas do mesmo fornecedor com ocupação baixa podem ser juntadas num embarque.</p>
+            <summary class="fw-bold" style="cursor:pointer">⚠️ Atenção — fora do lead time</summary>
+            <p class="small text-muted mt-2 mb-2"><?php echo count($atencaoPlanej); ?> componente(s) que ficam com saldo negativo antes da primeira compra possível chegar (hoje + Lead Time + Transit Time). Compra normal não resolve: antecipar programação, frete aéreo ou outra fonte. A sugestão de compra na tabela abaixo cobre só a demanda depois da chegada.</p>
             <div class="table-responsive">
                 <table class="table table-sm align-middle mb-0">
-                    <thead><tr><th>Fornecedor</th><th class="text-center">Chegada</th><th class="text-end">CBM</th><th class="text-end">Packs</th><th class="text-end">Peso (kg)</th><?php foreach (CONTAINERS_M3 as $nomeC => $capC): ?><th class="text-center"><?php echo h($nomeC); ?></th><?php endforeach; ?><th>Itens</th></tr></thead>
+                    <thead><tr><th>Componente</th><th class="text-center">Planta</th><th>Descrição</th><th>Fornecedor</th><th class="text-end">Estoque</th><th class="text-end" title="Demanda sem cobertura antes da 1ª chegada possível">Falta</th><th class="text-center">1ª chegada possível</th><th class="text-center">Lead Time total</th></tr></thead>
                     <tbody>
-                    <?php $fornAnt = null; foreach ($embarques as $e): ?>
-                        <tr<?php echo $fornAnt !== null && $fornAnt !== $e['fornecedor'] ? ' style="border-top:2px solid #cfd8e3"' : ''; ?>>
-                            <td><?php echo $fornAnt !== $e['fornecedor'] ? '<strong>' . h($e['fornecedor']) . '</strong>' : ''; $fornAnt = $e['fornecedor']; ?></td>
-                            <td class="text-center"><?php echo h($e['data']->format('d/m/Y')); ?></td>
-                            <td class="text-end"><strong><?php echo numeroBr($e['cbm'], 2); ?></strong></td>
-                            <td class="text-end"><?php echo numeroBr($e['packs'], 0); ?></td>
-                            <td class="text-end"><?php echo $e['kg'] > 0 ? numeroBr($e['kg'], 0) : '—'; ?></td>
-                            <?php foreach (CONTAINERS_M3 as $nomeC => $capC): $pctC = $e['cbm'] / $capC * 100; ?>
-                                <td class="text-center <?php echo $pctC > 100 ? 'text-danger fw-bold' : ''; ?>" title="<?php echo h(numeroBr($e['cbm'], 2) . ' de ' . numeroBr($capC, 0) . ' m³'); ?>"><?php echo numeroBr($pctC, 0); ?>%<?php if ($pctC > 100): ?> <small>(<?php echo (int) ceil($e['cbm'] / $capC); ?>×)</small><?php endif; ?></td>
-                            <?php endforeach; ?>
-                            <td class="small"><?php echo h(implode(' · ', $e['itens'])); ?><?php if (!empty($e['sem_medida'])): ?> <span class="badge bg-warning-subtle text-dark border" title="Sem medidas ou unit pack nos Parâmetros de Importação — CBM incompleto">⚠ sem medidas: <?php echo h(implode(', ', array_keys($e['sem_medida']))); ?></span><?php endif; ?></td>
+                    <?php foreach ($atencaoPlanej as $a): ?>
+                        <tr>
+                            <td><a href="detalhe_componente.php?codigo=<?php echo urlencode($a['codigo']); ?>"><strong><?php echo h($a['codigo']); ?></strong></a></td>
+                            <td class="text-center"><?php echo h($a['planta'] !== '' ? $a['planta'] : '—'); ?></td>
+                            <td><?php echo h($a['descricao']); ?></td>
+                            <td><?php echo h($a['fornecedores'] !== '' ? $a['fornecedores'] : '—'); ?></td>
+                            <td class="text-end"><?php echo numeroBr($a['estoque'], 0); ?></td>
+                            <td class="text-end text-danger fw-bold">−<?php echo numeroBr($a['falta'], 0); ?></td>
+                            <td class="text-center"><?php echo h($a['chegada']->format('d/m/Y')); ?></td>
+                            <td class="text-center"><?php echo (int) $a['lead']; ?> dias</td>
                         </tr>
                     <?php endforeach; ?>
                     </tbody>
@@ -1293,7 +1311,6 @@ switch ($_GET['sim'] ?? '') {
                                             <span class="qtd-sugerida-num"><?php echo numeroBr($r['quantidade'], 0); ?></span>
                                             <?php if ($r['setup'] > 0): ?><span class="badge bg-light text-secondary border qtd-sugerida-badge">+<?php echo numeroBr($r['setup'], 0); ?>%</span><?php endif; ?>
                                             <?php if ($r['acima_maximo'] !== ''): ?><small class="d-block text-warning" style="font-size:.68rem" title="<?php echo $r['acima_maximo'] === 'lote' ? 'Passou do Estoque Máximo só pelo lote do fornecedor (MOQ / unit pack)' : 'Passou do Estoque Máximo pra não faltar / manter o Estoque Mínimo até a próxima compra'; ?>">↑ máx (<?php echo $r['acima_maximo'] === 'lote' ? 'lote' : 'abastec.'; ?>)</small><?php endif; ?>
-                                            <?php if ($r['atraso_nao_reposto'] > 0): ?><small class="d-block text-danger" style="font-size:.68rem">atraso −<?php echo numeroBr($r['atraso_nao_reposto'], 0); ?> fora</small><?php endif; ?>
                                             <?php if ($r['cbm'] !== null): ?><small class="d-block text-muted" style="font-size:.68rem" title="<?php echo h(numeroBr($r['packs'], 0) . ' pack(s) × ' . numeroBr($r['param_imp']['cbm_pack'], 4) . ' m³'); ?>"><?php echo numeroBr($r['cbm'], 2); ?> m³</small><?php endif; ?>
                                         </span>
                                     </td>
