@@ -48,6 +48,69 @@ function urlComPlanejamento(array $alteracoes = []): string
     return '?' . http_build_query($parametros);
 }
 
+// ---------- ⚠️ Atenção — fora do lead time: Aceitar / Ignorar / Desfazer ----------
+// Tabela atencao_decisao guarda quem clicou e quando (log). A decisão mais recente de cada
+// componente+planta vale. Aceitar = cria a linha na Programação (data = "Chegar até",
+// quantidade = só a falta, Comprador = login) e abre a Programação nela pra pôr a PO.
+// Ignorar = só marca; vale até a situação mudar (falta maior ou ruptura mais cedo).
+$temTabelaAtencao = tabelaTemColunaMrp($conn, 'atencao_decisao', 'acao');
+if ($temTabelaAtencao && $_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POST['acao'] ?? '', ['atencao_aceitar', 'atencao_ignorar', 'atencao_desfazer'], true)) {
+    exigirComprador();
+    $queryVoltaAt = (string) ($_POST['query_atual'] ?? '');
+    $codAt = trim((string) ($_POST['codigo'] ?? ''));
+    $plantaAt = trim((string) ($_POST['planta'] ?? ''));
+    $dataAtObj = DateTimeImmutable::createFromFormat('!Y-m-d', (string) ($_POST['data_ruptura'] ?? ''));
+    $faltaAt = (float) ($_POST['falta'] ?? 0);
+    $loginAt = function_exists('nomeUsuarioLogado') ? trim(nomeUsuarioLogado()) : '';
+    if ($loginAt === '') { $loginAt = trim((string) ($_SESSION['usuario_nome'] ?? '')); }
+    $loginAt = mb_substr($loginAt, 0, 100);
+    $agoraAt = (new DateTimeImmutable('now', new DateTimeZone('America/Sao_Paulo')))->format('Y-m-d H:i:s');
+    $flashAt = 'erro';
+    $idProgAt = null;
+    if ($codAt !== '' && $dataAtObj && ($_POST['acao'] === 'atencao_desfazer' || $faltaAt > 0)) {
+        $dataAt = $dataAtObj->format('Y-m-d');
+        if ($_POST['acao'] === 'atencao_aceitar') {
+            if ($plantaAt === '' || str_contains($plantaAt, ',')) {
+                $flashAt = 'sem_planta';
+            } else {
+                $stmtA = mysqli_prepare($conn, "INSERT INTO programacao (codigo_componente, data, quantidade, moeda, planta) VALUES (?, ?, ?, 'BRL', ?)");
+                mysqli_stmt_bind_param($stmtA, 'ssds', $codAt, $dataAt, $faltaAt, $plantaAt);
+                mysqli_stmt_execute($stmtA);
+                $idProgAt = (int) mysqli_stmt_insert_id($stmtA);
+                mysqli_stmt_close($stmtA);
+                if ($idProgAt > 0 && tabelaTemColunaMrp($conn, 'programacao', 'origem')) {
+                    mysqli_query($conn, "UPDATE programacao SET origem = 'planejamento' WHERE id = " . $idProgAt);
+                }
+                if ($idProgAt > 0 && $loginAt !== '' && tabelaTemColunaMrp($conn, 'programacao', 'criado_por')) {
+                    $stmtCp = mysqli_prepare($conn, "UPDATE programacao SET criado_por = ? WHERE id = ?");
+                    mysqli_stmt_bind_param($stmtCp, 'si', $loginAt, $idProgAt);
+                    mysqli_stmt_execute($stmtCp);
+                    mysqli_stmt_close($stmtCp);
+                }
+                $flashAt = 'aceito';
+            }
+        } else {
+            $flashAt = $_POST['acao'] === 'atencao_ignorar' ? 'ignorado' : 'desfeito';
+        }
+        if ($flashAt !== 'sem_planta') {
+            $acaoGravar = ['atencao_aceitar' => 'aceitar', 'atencao_ignorar' => 'ignorar', 'atencao_desfazer' => 'desfazer'][$_POST['acao']];
+            $stmtD = mysqli_prepare($conn, "INSERT INTO atencao_decisao (codigo_componente, planta, data_ruptura, falta, acao, usuario, criado_em, programacao_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+            mysqli_stmt_bind_param($stmtD, 'sssdsssi', $codAt, $plantaAt, $dataAt, $faltaAt, $acaoGravar, $loginAt, $agoraAt, $idProgAt);
+            mysqli_stmt_execute($stmtD);
+            mysqli_stmt_close($stmtD);
+        }
+    }
+    if ($flashAt === 'aceito' && $idProgAt > 0) {
+        header('Location: programacao.php?' . http_build_query(['filtro' => '', 'ids' => (string) $idProgAt, 'flash' => 'planej_ok', 'pl_n' => 1, 'pl_dup' => 0, 'pl_sp' => 0]));
+        exit;
+    }
+    $qAt = [];
+    parse_str($queryVoltaAt, $qAt);
+    unset($qAt['at']);
+    header('Location: planejamento_compras.php?' . http_build_query(array_merge($qAt, ['at' => $flashAt])) . '#atencao');
+    exit;
+}
+
 // ---------- Simular / Confirmar / Limpar simulação ----------
 // Simular: grava as sugestões marcadas em "programacao_simulada" (por usuário). Elas
 //   aparecem em VERDE só na Evolução geral — não entram na Programação nem no cálculo.
@@ -732,7 +795,20 @@ try {
             $faltaForaLt = (float) ($resultadoCalculo['atraso_baixado'] ?? 0);
             if ($faltaForaLt > 0.0001) {
                 $leadAt = (int) $comp['frozen_zone_dias'] + (int) $comp['transit_time_dias'];
+                // "Chegar até (sem ruptura)": 1º dia com saldo negativo = estoque + programação − demanda,
+                // sem Lead Time nem outro parâmetro. Atrasados (data < hoje) contam hoje.
+                $hojeChaveAt = $hoje->format('Y-m-d');
+                $saldoAt = (float) $comp['estoque_atual'];
+                foreach ($programacaoLinha as $dAt => $qAt) { if ($dAt < $hojeChaveAt) { $saldoAt += (float) $qAt; } }
+                foreach ($demandaLinha as $dAt => $qAt) { if ($dAt < $hojeChaveAt) { $saldoAt -= (float) $qAt; } }
+                $rupturaAt = $hoje;
+                for ($dia = $hoje, $kAt = 0; $kAt <= 400; $kAt++, $dia = $dia->modify('+1 day')) {
+                    $chAt = $dia->format('Y-m-d');
+                    $saldoAt += (float) ($programacaoLinha[$chAt] ?? 0) - (float) ($demandaLinha[$chAt] ?? 0);
+                    if ($saldoAt < -0.0001) { $rupturaAt = $dia; break; }
+                }
                 $atencaoPlanej[] = [
+                    'ruptura' => $rupturaAt,
                     'codigo' => $codigo,
                     'planta' => $multiPlanta ? $chaveLinha : implode(', ', $plantasPorComponente[$codigo] ?? []),
                     'descricao' => $comp['descricao'],
@@ -910,7 +986,26 @@ try {
         }
         unset($rCbm);
         // Painel de Embarques (CBM por fornecedor/chegada) removido por enquanto — o CBM continua em cada sugestão.
-        usort($atencaoPlanej, fn($a, $b) => $b['falta'] <=> $a['falta']);
+        // Decisões (Aceitar/Ignorar) — a mais recente de cada componente+planta
+        if ($temTabelaAtencao && !empty($atencaoPlanej)) {
+            $decisoesAt = [];
+            $resD = mysqli_query($conn, "SELECT TRIM(codigo_componente) AS c, TRIM(COALESCE(planta, '')) AS p, data_ruptura, falta, acao, usuario, criado_em
+                FROM atencao_decisao ORDER BY criado_em, id");
+            while ($resD && ($l = mysqli_fetch_assoc($resD))) { $decisoesAt[$l['c'] . '|' . $l['p']] = $l; }
+            foreach ($atencaoPlanej as &$aAt) {
+                $dAt = $decisoesAt[$aAt['codigo'] . '|' . $aAt['planta']] ?? null;
+                $aAt['decisao'] = null;
+                $aAt['decisao_antiga'] = null;
+                if ($dAt && $dAt['acao'] !== 'desfazer') {
+                    // Vale enquanto a situação não piorar: falta não aumentou e ruptura não ficou mais cedo
+                    $mesma = $aAt['falta'] <= (float) $dAt['falta'] + 0.5 && $aAt['ruptura']->format('Y-m-d') >= substr((string) $dAt['data_ruptura'], 0, 10);
+                    if ($mesma) { $aAt['decisao'] = $dAt; } else { $aAt['decisao_antiga'] = $dAt; }
+                }
+            }
+            unset($aAt);
+        }
+        // Pendentes primeiro (maior falta no topo); ignorados/aceitos no fim
+        usort($atencaoPlanej, fn($a, $b) => [!empty($a['decisao']), $b['falta']] <=> [!empty($b['decisao']), $a['falta']]);
 
         // "O que mudou desde o último dia": compara as sugestões de hoje com a última foto
         $mudancas = compararFotoPlanejamento($conn, $fotoAtual, $hoje, array_map('strval', array_keys($componentes)), $programacaoBruta, $busca === '' && $fornecedor === '' && $projeto === '');
@@ -1185,24 +1280,54 @@ switch ($_GET['sim'] ?? '') {
             </div>
         <?php endif; ?>
 
-        <?php if (!empty($atencaoPlanej)): ?>
-        <details class="table-card mb-4 p-3">
+        <?php if (!empty($atencaoPlanej)):
+            $pendAt = count(array_filter($atencaoPlanej, fn($a) => empty($a['decisao']))); ?>
+        <details class="table-card mb-4 p-3" id="atencao"<?php echo isset($_GET['at']) ? ' open' : ''; ?>>
             <summary class="fw-bold" style="cursor:pointer">⚠️ Atenção — fora do lead time</summary>
-            <p class="small text-muted mt-2 mb-2"><?php echo count($atencaoPlanej); ?> componente(s) que ficam com saldo negativo antes da primeira compra possível chegar (hoje + Lead Time + Transit Time). Compra normal não resolve: antecipar programação, frete aéreo ou outra fonte. A sugestão de compra na tabela abaixo cobre só a demanda depois da chegada.</p>
+            <?php $msgAt = ['ignorado' => ['secondary', 'Marcado como ignorado.'], 'desfeito' => ['secondary', 'Decisão desfeita — voltou a pendente.'], 'sem_planta' => ['warning', 'Componente em mais de uma planta sem planta definida: lance pela Programação.'], 'erro' => ['danger', 'Não foi possível registrar.']][$_GET['at'] ?? ''] ?? null;
+            if ($msgAt): ?><div class="alert alert-<?php echo $msgAt[0]; ?> py-1 px-2 mt-2 mb-0 small"><?php echo h($msgAt[1]); ?></div><?php endif; ?>
+            <?php if (!$temTabelaAtencao): ?><div class="alert alert-warning py-1 px-2 mt-2 mb-0 small">Falta criar a tabela <code>atencao_decisao</code> no banco para usar Aceitar / Ignorar.</div><?php endif; ?>
+            <p class="small text-muted mt-2 mb-2"><?php echo count($atencaoPlanej); ?> componente(s) com saldo negativo antes da primeira compra possível chegar (hoje + Lead Time + Transit Time)<?php echo $pendAt < count($atencaoPlanej) ? ' — ' . $pendAt . ' pendente(s)' : ''; ?>. <strong>Chegar até</strong> = 1º dia com saldo negativo (estoque + programação − demanda). <strong>Aceitar</strong> cria a linha na Programação (só a falta, nessa data) e abre a Programação pra pôr a PO. <strong>Ignorar</strong> vale até a situação mudar (falta maior ou ruptura mais cedo).</p>
             <div class="table-responsive">
                 <table class="table table-sm align-middle mb-0">
-                    <thead><tr><th>Componente</th><th class="text-center">Planta</th><th>Descrição</th><th>Fornecedor</th><th class="text-end">Estoque</th><th class="text-end" title="Demanda sem cobertura antes da 1ª chegada possível">Falta</th><th class="text-center">1ª chegada possível</th><th class="text-center">Lead Time total</th></tr></thead>
+                    <thead><tr><th>Componente</th><th class="text-center">Planta</th><th>Descrição</th><th>Fornecedor</th><th class="text-end">Estoque</th><th class="text-end" title="Demanda sem cobertura antes da 1ª chegada possível">Falta</th><th class="text-center" title="1º dia em que o saldo fica negativo — data-limite pra chegar sem ruptura">Chegar até (sem ruptura)</th><th class="text-center">Ação</th></tr></thead>
                     <tbody>
-                    <?php foreach ($atencaoPlanej as $a): ?>
-                        <tr>
+                    <?php foreach ($atencaoPlanej as $a): $decAt = $a['decisao'] ?? null; ?>
+                        <tr class="<?php echo $decAt ? 'text-muted' : ''; ?>">
                             <td><a href="detalhe_componente.php?codigo=<?php echo urlencode($a['codigo']); ?>"><strong><?php echo h($a['codigo']); ?></strong></a></td>
                             <td class="text-center"><?php echo h($a['planta'] !== '' ? $a['planta'] : '—'); ?></td>
                             <td><?php echo h($a['descricao']); ?></td>
                             <td><?php echo h($a['fornecedores'] !== '' ? $a['fornecedores'] : '—'); ?></td>
                             <td class="text-end"><?php echo numeroBr($a['estoque'], 0); ?></td>
-                            <td class="text-end text-danger fw-bold">−<?php echo numeroBr($a['falta'], 0); ?></td>
-                            <td class="text-center"><?php echo h($a['chegada']->format('d/m/Y')); ?></td>
-                            <td class="text-center"><?php echo (int) $a['lead']; ?> dias</td>
+                            <td class="text-end fw-bold <?php echo $decAt ? '' : 'text-danger'; ?>">−<?php echo numeroBr($a['falta'], 0); ?></td>
+                            <td class="text-center"><?php echo h($a['ruptura']->format('d/m/Y')); ?></td>
+                            <td class="text-center text-nowrap">
+                                <?php if ($decAt): ?>
+                                    <span class="small"><?php echo $decAt['acao'] === 'ignorar' ? '🚫 Ignorado' : '✅ Aceito'; ?> por <strong><?php echo h($decAt['usuario'] ?: '—'); ?></strong> em <?php echo h(date('d/m/Y H:i', strtotime((string) $decAt['criado_em']))); ?></span>
+                                    <form method="POST" class="d-inline m-0 ms-1">
+                                        <input type="hidden" name="acao" value="atencao_desfazer">
+                                        <input type="hidden" name="query_atual" value="<?php echo h($queryAtualSim); ?>">
+                                        <input type="hidden" name="codigo" value="<?php echo h($a['codigo']); ?>">
+                                        <input type="hidden" name="planta" value="<?php echo h($a['planta']); ?>">
+                                        <input type="hidden" name="data_ruptura" value="<?php echo h($a['ruptura']->format('Y-m-d')); ?>">
+                                        <input type="hidden" name="falta" value="<?php echo h((string) $a['falta']); ?>">
+                                        <button type="submit" class="btn btn-link btn-sm p-0" title="Volta a pendente (a linha da Programação, se aceita, continua lá)">Desfazer</button>
+                                    </form>
+                                <?php elseif ($temTabelaAtencao): ?>
+                                    <?php if (!empty($a['decisao_antiga'])): ?><small class="d-block text-warning" title="<?php echo h(($a['decisao_antiga']['acao'] === 'ignorar' ? 'Ignorado' : 'Aceito') . ' por ' . $a['decisao_antiga']['usuario'] . ' em ' . date('d/m/Y', strtotime((string) $a['decisao_antiga']['criado_em'])) . ' com falta ' . numeroBr($a['decisao_antiga']['falta'], 0)); ?>">situação mudou</small><?php endif; ?>
+                                    <?php foreach (['atencao_aceitar' => ['✅ Aceitar', 'btn-outline-success', 'Criar na Programação ' . numeroBr($a['falta'], 0) . ' para ' . $a['ruptura']->format('d/m/Y') . '?'], 'atencao_ignorar' => ['🚫 Ignorar', 'btn-outline-secondary', '']] as $acAt => [$rotAt, $clsAt, $confAt]): ?>
+                                    <form method="POST" class="d-inline m-0"<?php echo $confAt !== '' ? ' onsubmit="return confirm(' . h(json_encode($confAt)) . ');"' : ''; ?>>
+                                        <input type="hidden" name="acao" value="<?php echo $acAt; ?>">
+                                        <input type="hidden" name="query_atual" value="<?php echo h($queryAtualSim); ?>">
+                                        <input type="hidden" name="codigo" value="<?php echo h($a['codigo']); ?>">
+                                        <input type="hidden" name="planta" value="<?php echo h($a['planta']); ?>">
+                                        <input type="hidden" name="data_ruptura" value="<?php echo h($a['ruptura']->format('Y-m-d')); ?>">
+                                        <input type="hidden" name="falta" value="<?php echo h((string) round($a['falta'], 4)); ?>">
+                                        <button type="submit" class="btn btn-sm <?php echo $clsAt; ?> py-0 px-2"><?php echo $rotAt; ?></button>
+                                    </form>
+                                    <?php endforeach; ?>
+                                <?php endif; ?>
+                            </td>
                         </tr>
                     <?php endforeach; ?>
                     </tbody>
