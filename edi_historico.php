@@ -311,6 +311,9 @@ if (($_GET['exportar'] ?? '') === 'evolucao' && $disponivel) {
         $infoEv[$l['material']] = ['projeto' => $l['projeto'], 'modelo' => $l['modelo']];
     }
 
+    // EDI atual (ao vivo, com os ajustes manuais) — vale na coluna da última planilha
+    [$vivoEv] = agregadoVersao($conn, [0, 'agora']);
+
     $serie = [];   // material => dataIso => mes => q
     $datas = [];
     foreach ($snap as $material => $porVersao) {
@@ -334,10 +337,26 @@ if (($_GET['exportar'] ?? '') === 'evolucao' && $disponivel) {
             $serie[$material][$isoIni] = $porVersao[$primeira]['antes'];
             $datas[$isoIni] = true;
         }
-        foreach ($porVersao as $vid => $momentos) {
+        // Valor de cada data = o ÚLTIMO lançamento daquele período: a planilha importada
+        // MAIS os ajustes manuais feitos depois dela, até a próxima planilha desse modelo
+        // (= foto "antes" da próxima importação). Na última planilha, vale o EDI atual
+        // (com os ajustes de agora). Planilha nova depois do ajuste → a planilha vale.
+        $vidsMat = array_keys($porVersao);
+        foreach ($vidsMat as $posVid => $vid) {
+            $momentos = $porVersao[$vid];
             if (!isset($momentos['depois']) || !isset($versoes[$vid])) { continue; }
+            $valorData = null;
+            for ($j = $posVid + 1, $q = count($vidsMat); $j < $q; $j++) {
+                if (isset($porVersao[$vidsMat[$j]]['antes'])) {
+                    $valorData = $porVersao[$vidsMat[$j]]['antes'];
+                    break;
+                }
+            }
+            if ($valorData === null) {
+                $valorData = $vivoEv[$material] ?? [];
+            }
             $iso = horaBr($versoes[$vid]['criado_em'], 'Y-m-d');
-            $serie[$material][$iso] = $momentos['depois']; // mais de uma no mesmo dia: vale a última
+            $serie[$material][$iso] = $valorData; // mais de uma no mesmo dia: vale a última
             $datas[$iso] = true;
         }
     }
@@ -637,7 +656,7 @@ $valorQtd = function ($v) {
             </div>
             <div class="col-12 col-md-2 d-flex gap-1 flex-wrap">
                 <button class="btn btn-primary btn-sm">Comparar</button>
-                <a class="btn btn-outline-primary btn-sm" href="<?php echo hh($link(['exportar' => 'evolucao'])); ?>" title="Uma coluna por inclusão (planilha importada), por Modelo × Mês">⬇️ Exportar evolução</a>
+                <a class="btn btn-outline-primary btn-sm" href="<?php echo hh($link(['exportar' => 'evolucao'])); ?>" title="Uma coluna por planilha importada, por Modelo × Mês. Cada coluna já inclui os ajustes manuais feitos depois daquela planilha (o último lançamento vale); a da última planilha é o EDI atual">⬇️ Exportar evolução</a>
                 <button type="button" class="btn btn-outline-secondary btn-sm" onclick="window.print()">🖨️ PDF</button>
             </div>
         </form>
