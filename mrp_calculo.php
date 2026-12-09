@@ -954,7 +954,43 @@ function calcularParcelasCompraPlanejamento(
     // CORREÇÃO: "+1 month" do PHP estoura o mês nos dias 29/30/31 (31/01 + 1 mês = 03/03,
     // pulando fevereiro). Agora a revisão N = hoje + N meses, no mesmo dia, limitado ao
     // último dia do mês (31/01 → 28/02 → 31/03 → 30/04...).
-    $revisaoN = function (int $nRev) use ($hoje, $maxCurto, $maxDias): DateTimeImmutable {
+    // FORNECEDOR COM JANELA DE ENTREGA: a revisão acompanha as janelas, não o mês. Cada
+    // revisão cai em "janela − Lead Time" (último dia pra pedir e chegar naquela janela),
+    // então cada janela recebe a sua compra. Antes, com revisão mensal e janela a cada
+    // 5 semanas, uma revisão não alcançava a janela seguinte e a compra anterior era
+    // inflada pra cobrir as duas (ex.: 12010877 — compra de abril cobrindo maio).
+    $revisoesJanela = [];
+    $passoJanelaDias = 30;
+    if (!empty($janelasChegada)) {
+        $revisoesJanela[$hoje->format('Y-m-d')] = $hoje;
+        $datasJanelaFuturas = [];
+        foreach ($janelasChegada as $j) {
+            $dj = new DateTimeImmutable($j);
+            if ($dj < $hoje) {
+                continue;
+            }
+            $datasJanelaFuturas[] = $dj;
+            $dPedido = $dj->modify("-{$leadDias} days");
+            if ($dPedido > $hoje && $dPedido <= $horizonteFim) {
+                $revisoesJanela[$dPedido->format('Y-m-d')] = $dPedido;
+            }
+        }
+        ksort($revisoesJanela);
+        $revisoesJanela = array_values($revisoesJanela);
+        $qJ = count($datasJanelaFuturas);
+        if ($qJ >= 2) {
+            $passoJanelaDias = max(7, (int) round(($datasJanelaFuturas[$qJ - 1]->getTimestamp() - $datasJanelaFuturas[0]->getTimestamp()) / 86400 / ($qJ - 1)));
+        }
+    }
+    $revisaoN = function (int $nRev) use ($hoje, $maxCurto, $maxDias, $revisoesJanela, $passoJanelaDias): DateTimeImmutable {
+        if (!empty($revisoesJanela)) {
+            if (isset($revisoesJanela[$nRev])) {
+                return $revisoesJanela[$nRev];
+            }
+            // Depois da última: segue no ritmo das janelas (só serve de "próxima revisão")
+            $ultima = $revisoesJanela[count($revisoesJanela) - 1];
+            return $ultima->modify('+' . ($passoJanelaDias * ($nRev - count($revisoesJanela) + 1)) . ' days');
+        }
         if ($maxCurto) {
             return $hoje->modify('+' . ($nRev * max(7, $maxDias)) . ' days');
         }
