@@ -668,6 +668,13 @@ if (!function_exists('carregarFimProjetoComponentes')) {
     }
 }
 
+// Data de horizonte que É o fim do projeto. É uma data normal (DateTimeImmutable), só
+// "marcada": calcularParcelasCompraPlanejamento() reconhece a marca e, nesse caso,
+// sugere só a quantidade exata que falta até o fim (sem MOQ / lote, sem sobra).
+if (!class_exists('MrpDataFimProjeto')) {
+    class MrpDataFimProjeto extends DateTimeImmutable {}
+}
+
 // Horizonte de cálculo limitado ao fim do projeto (componente só de projetos encerrados)
 if (!function_exists('horizonteComFimProjeto')) {
     function horizonteComFimProjeto(DateTimeImmutable $horizonte, ?string $fim): DateTimeImmutable
@@ -675,7 +682,7 @@ if (!function_exists('horizonteComFimProjeto')) {
         if (!$fim) {
             return $horizonte;
         }
-        $f = new DateTimeImmutable($fim);
+        $f = new MrpDataFimProjeto($fim);
         return $f < $horizonte ? $f : $horizonte;
     }
 }
@@ -824,6 +831,9 @@ function calcularParcelasCompraPlanejamento(
     float $minimoCompra = 0.0 // > 0 = pedido mínimo separado do múltiplo (MOQ com unit pack da importação)
 ): array {
     sort($janelasChegada);
+    // Horizonte cortado no fim do projeto (ver horizonteComFimProjeto): compra só o que
+    // falta pra chegar ao fim, sem sobra.
+    $ateFimProjeto = $horizonteFim instanceof MrpDataFimProjeto;
     $dias = [];
     $cursor = $hoje;
     while ($cursor <= $horizonteFim) {
@@ -1292,6 +1302,30 @@ function calcularParcelasCompraPlanejamento(
             }
         }
 
+        // FIM DE PROJETO: a compra não pode deixar sobra depois do fim. A quantidade fica
+        // limitada ao que falta pro saldo não ficar negativo da chegada até o fim do projeto
+        // (+ setup), MESMO FORA DO MOQ / unit pack. Estoque Mínimo, segurança, regra dos 30
+        // dias e lote não aumentam a compra além disso. Se não falta nada até o fim, não compra.
+        $ajustadaFimProjeto = false;
+        if ($ateFimProjeto) {
+            $faltaAteFim = 0.0;
+            for ($k = $iDisponibilidade; $k < $n; $k++) {
+                if (-$saldoLocal[$k] > $faltaAteFim) {
+                    $faltaAteFim = -$saldoLocal[$k];
+                }
+            }
+            $exataAteFim = ceil(round(($setupPercentual > 0 ? $faltaAteFim * (1 + $setupPercentual / 100) : $faltaAteFim), 6));
+            if ($exataAteFim <= 0) {
+                continue;
+            }
+            if ($quantidadeFinal > $exataAteFim + 0.0001) {
+                $quantidadeFinal = $exataAteFim;
+                $quantidadeComSetup = $exataAteFim;
+                $quantidadeBase = min($quantidadeBase, $faltaAteFim);
+                $ajustadaFimProjeto = true;
+            }
+        }
+
         // Acima do Estoque Máximo? Motivo pra tela: 'abastecimento' = a necessidade (falta,
         // Estoque Mínimo ou regra dos 30 dias) já passa do Máximo; 'lote' = só o
         // arredondamento do MOQ / unit pack passou. Prioridade: não faltar > Mínimo >
@@ -1315,6 +1349,7 @@ function calcularParcelasCompraPlanejamento(
             $parcelas[$ultimaParcela]['quantidade'] += $quantidadeFinal;
             $parcelas[$ultimaParcela]['quantidade_base'] += $quantidadeBase;
             $parcelas[$ultimaParcela]['ajustada_30_dias'] = $parcelas[$ultimaParcela]['ajustada_30_dias'] || $ajustada30Dias;
+            $parcelas[$ultimaParcela]['ajustada_fim_projeto'] = !empty($parcelas[$ultimaParcela]['ajustada_fim_projeto']) || $ajustadaFimProjeto;
             if ($acimaMaximo !== '' && ($parcelas[$ultimaParcela]['acima_maximo'] ?? '') !== 'abastecimento') {
                 $parcelas[$ultimaParcela]['acima_maximo'] = $acimaMaximo;
             }
@@ -1358,6 +1393,8 @@ function calcularParcelasCompraPlanejamento(
             'setup' => $setupPercentual,
             // true = aumentada pra cobrir 30 dias (adiar pra próxima causaria falta)
             'ajustada_30_dias' => $ajustada30Dias,
+            // true = reduzida pra quantidade exata até o fim do projeto (fora do MOQ)
+            'ajustada_fim_projeto' => $ajustadaFimProjeto,
             // Quanto de demanda em atraso foi BAIXADO (não reposto) nesta parcela —
             // pra tela avisar (só com MRP_REPOR_ATRASO = false)
             'atraso_nao_reposto' => 0.0, // a 1ª parcela recebe o $atrasoInicial no fim
