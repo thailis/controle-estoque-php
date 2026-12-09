@@ -259,10 +259,40 @@ try {
     $componentesParaCalcular = $exportando ? $componentes : $componentesPagina;
 
     $codigosCalculo = array_column($componentesParaCalcular, 'codigo_componente');
+    // Substituição (coluna "Substitui" da BOM): o código NOVO mostra o TOTAL — estoque,
+    // entradas e demanda do(s) antigo(s) somados no dele. Os antigos entram no cálculo
+    // mesmo que não estejam na página. A linha do antigo continua mostrando só ele.
+    $antigosPorCodigoEvo = [];
+    foreach ($codigosCalculo as $codigoNovoEvo) {
+        $antigosEvo = codigosAntigosDe($subs, (string) $codigoNovoEvo);
+        if ($antigosEvo) {
+            $antigosPorCodigoEvo[(string) $codigoNovoEvo] = $antigosEvo;
+        }
+    }
+    $todosAntigosEvo = array_values(array_unique(array_merge(...array_values($antigosPorCodigoEvo ?: [[]]))));
+    $codigosCalculo = array_values(array_unique(array_merge(array_map('strval', $codigosCalculo), $todosAntigosEvo)));
+    // Estoque dos antigos (menos defeito, igual aos demais)
+    $estoqueAntigoEvo = [];
+    if ($todosAntigosEvo) {
+        $phAntEvo = implode(',', array_fill(0, count($todosAntigosEvo), '?'));
+        $stmtEstAnt = mysqli_prepare($conn, "SELECT TRIM(codigo_componente) AS c, SUM(COALESCE(CAST(estoque AS DECIMAL(18,4)), 0)) AS q FROM estoque WHERE TRIM(codigo_componente) IN ($phAntEvo) GROUP BY TRIM(codigo_componente)");
+        mysqli_stmt_bind_param($stmtEstAnt, str_repeat('s', count($todosAntigosEvo)), ...$todosAntigosEvo);
+        mysqli_stmt_execute($stmtEstAnt);
+        foreach (mysqli_fetch_all(mysqli_stmt_get_result($stmtEstAnt), MYSQLI_ASSOC) as $le) {
+            $estoqueAntigoEvo[(string) $le['c']] = (float) $le['q'];
+        }
+        mysqli_stmt_close($stmtEstAnt);
+        foreach ($todosAntigosEvo as $antEvo) {
+            $estoqueAntigoEvo[$antEvo] = ($estoqueAntigoEvo[$antEvo] ?? 0.0) - (float) ($notasEvo[$antEvo]['defeito'] ?? 0);
+        }
+    }
 
     $programacaoPorComponente = [];
     $demandaPorComponente = [];
     $demandaEdiBrutaPorDia = [];
+    $programacaoTotalEvo = [];
+    $simuladaTotalEvo = [];
+    $demandaTotalEvo = [];
     // Simulação do Planejamento de Compras (só do usuário logado): entra no saldo e
     // aparece em VERDE — não está na Programação.
     $simuladaPorComponente = [];
@@ -395,6 +425,22 @@ try {
         $cursor = $cursor->modify('+1 day');
     }
 
+    // Novo + antigos: programação e simulação SOMADAS; demanda = a maior em cada data
+    // (antigo e novo atendem o mesmo material na BOM — somar contaria duas vezes).
+    // Mesma regra do Dashboard/Planejamento.
+    foreach ($antigosPorCodigoEvo as $codigoNovoEvo => $antigosEvo) {
+        foreach ($antigosEvo as $antEvo) {
+            foreach ($programacaoPorComponente[$antEvo] ?? [] as $dM => $qM) {
+                $programacaoTotalEvo[$codigoNovoEvo][$dM] = ($programacaoTotalEvo[$codigoNovoEvo][$dM] ?? 0.0) + $qM;
+            }
+            foreach ($simuladaPorComponente[$antEvo] ?? [] as $dM => $qM) {
+                $simuladaTotalEvo[$codigoNovoEvo][$dM] = ($simuladaTotalEvo[$codigoNovoEvo][$dM] ?? 0.0) + $qM;
+            }
+            foreach ($demandaPorComponente[$antEvo] ?? [] as $dM => $qM) {
+                $demandaTotalEvo[$codigoNovoEvo][$dM] = max($demandaTotalEvo[$codigoNovoEvo][$dM] ?? 0.0, $qM);
+            }
+        }
+    }
     foreach ($componentesParaCalcular as &$componente) {
         $codigo = $componente['codigo_componente'];
         $progComponente = $programacaoPorComponente[$codigo] ?? [];
@@ -403,6 +449,25 @@ try {
             $progComponente[$dataSim] = ($progComponente[$dataSim] ?? 0.0) + $qtdSim;
         }
         $demandaComponente = $demandaPorComponente[$codigo] ?? [];
+        // Código novo que substitui antigo(s): soma estoque e entradas; demanda = a maior por data
+        if (isset($antigosPorCodigoEvo[(string) $codigo])) {
+            foreach ($programacaoTotalEvo[(string) $codigo] ?? [] as $dM => $qM) {
+                $progComponente[$dM] = ($progComponente[$dM] ?? 0.0) + $qM;
+            }
+            foreach ($simuladaTotalEvo[(string) $codigo] ?? [] as $dM => $qM) {
+                $progComponente[$dM] = ($progComponente[$dM] ?? 0.0) + $qM;
+            }
+            foreach ($demandaTotalEvo[(string) $codigo] ?? [] as $dM => $qM) {
+                $demandaComponente[$dM] = max($demandaComponente[$dM] ?? 0.0, $qM);
+            }
+            $estoqueAntigosLinha = 0.0;
+            foreach ($antigosPorCodigoEvo[(string) $codigo] as $antEvo) {
+                $estoqueAntigosLinha += $estoqueAntigoEvo[$antEvo] ?? 0.0;
+            }
+            $componente['estoque_proprio'] = (float) $componente['estoque_atual'];
+            $componente['estoque_antigos'] = $estoqueAntigosLinha;
+            $componente['estoque_atual'] = (float) $componente['estoque_atual'] + $estoqueAntigosLinha;
+        }
 
         // Movimentos com data anterior a hoje (atrasados) entram direto no saldo inicial,
         // em vez de serem ignorados por caírem fora do intervalo de colunas exibido.
@@ -440,13 +505,21 @@ try {
     $maxEntregas = 0;
     foreach ($componentesParaCalcular as &$componenteProg) {
         $entregas = $programacaoPorComponente[$componenteProg['codigo_componente']] ?? [];
+        // Código novo: as entregas dos antigos também aparecem (estão somadas no saldo)
+        foreach ($programacaoTotalEvo[(string) $componenteProg['codigo_componente']] ?? [] as $dM => $qM) {
+            $entregas[$dM] = ($entregas[$dM] ?? 0.0) + $qM;
+        }
         $lista = [];
         foreach ($entregas as $dataEntrega => $qtdEntrega) {
             if ((float) $qtdEntrega == 0.0) { continue; }
             $lista[] = ['data' => $dataEntrega, 'quantidade' => (float) $qtdEntrega, 'simulada' => false];
         }
         // Entregas simuladas (Planejamento) entram nos pares Trânsito/ETA, em verde
-        foreach ($simuladaPorComponente[$componenteProg['codigo_componente']] ?? [] as $dataSim => $qtdSim) {
+        $simuladasLinha = $simuladaPorComponente[$componenteProg['codigo_componente']] ?? [];
+        foreach ($simuladaTotalEvo[(string) $componenteProg['codigo_componente']] ?? [] as $dM => $qM) {
+            $simuladasLinha[$dM] = ($simuladasLinha[$dM] ?? 0.0) + $qM;
+        }
+        foreach ($simuladasLinha as $dataSim => $qtdSim) {
             if ((float) $qtdSim == 0.0) { continue; }
             $lista[] = ['data' => $dataSim, 'quantidade' => (float) $qtdSim, 'simulada' => true];
         }
@@ -1019,12 +1092,16 @@ try {
                                     <td class="cel-componente" data-componente="<?php echo h($componente['codigo_componente']); ?>" title="Clique para marcar/desmarcar"><strong class="component-code"><?php echo h($componente['codigo_componente']); ?></strong><?php
                                         $novoSub = codigoSubstitutoFinal($subs ?? ['novo_por_antigo' => []], (string) $componente['codigo_componente']);
                                         $antigosSub = $novoSub === null ? codigosAntigosDe($subs ?? ['antigos_por_novo' => []], (string) $componente['codigo_componente']) : [];
-                                    ?><?php if ($novoSub !== null): ?> <span class="badge bg-warning-subtle text-dark border" title="Substituído por <?php echo h($novoSub); ?> na BOM — não gera compra">→</span><?php elseif ($antigosSub): ?> <span class="badge bg-warning-subtle text-dark border" title="Substitui <?php echo h(implode(', ', $antigosSub)); ?> — consome o estoque dele primeiro (o saldo desta linha é só deste código)">↺</span><?php endif; ?></td>
+                                    ?><?php if ($novoSub !== null): ?> <span class="badge bg-warning-subtle text-dark border" title="Substituído por <?php echo h($novoSub); ?> na BOM — não gera compra. Esta linha mostra só este código; o total está na linha do <?php echo h($novoSub); ?>">→</span><?php elseif ($antigosSub): ?> <span class="badge bg-warning-subtle text-dark border" title="Substitui <?php echo h(implode(', ', $antigosSub)); ?> — o saldo desta linha é o TOTAL (estoque e entradas do antigo somados)">↺</span><?php endif; ?></td>
                                     <td title="<?php echo h($componente['descricao']); ?>"><?php echo h($componente['descricao']); ?></td>
                                     <td title="<?php echo h($componente['fornecedores'] ?: 'Não informado'); ?>"><?php echo h($componente['fornecedores'] ?: 'Não informado'); ?></td>
                                     <td title="<?php echo h($componente['projetos'] ?: '—'); ?>"><?php echo h($componente['projetos'] ?: '—'); ?></td>
                                     <td class="text-end"><?php echo h($componente['consumos'] ?: '—'); ?></td>
+                                    <?php if (isset($componente['estoque_antigos'])): ?>
+                                    <td title="Total = <?php echo h(implode(', ', $antigosSub)); ?> (antigo): <?php echo numeroBr($componente['estoque_antigos']); ?> + <?php echo h($componente['codigo_componente']); ?> (novo): <?php echo numeroBr($componente['estoque_proprio']); ?>"><?php echo numeroBr($componente['estoque_atual']); ?> <small style="opacity:.75">Σ</small></td>
+                                    <?php else: ?>
                                     <td><?php echo numeroBr($componente['estoque_atual']); ?></td>
+                                    <?php endif; ?>
                                     <?php for ($i = 0; $i < $maxEntregas; $i++): ?>
                                         <?php $ent = $componente['entregas'][$i] ?? null; ?>
                                         <?php $entSim = $ent && !empty($ent['simulada']); ?>

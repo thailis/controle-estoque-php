@@ -224,6 +224,9 @@ try {
         }
     }
     $estoqueAtual -= $defeitoDet;
+    // Substituição: quanto é do(s) antigo(s) e quanto é deste código (já sem defeito)
+    $estoqueAntigosDet = array_sum($estoquePorAntigo);
+    $estoqueNovoDet = $estoqueAtual - $estoqueAntigosDet;
     $paradoDet = !empty($notasDet[$codigo]['parado']);
     $fimProjetoDet = carregarFimProjetoComponentes($conn)[$codigo] ?? null;
     $encerradoDet = $fimProjetoDet !== null && $fimProjetoDet <= $hoje->format('Y-m-d');
@@ -556,7 +559,7 @@ if ($erroDetalhe === null) {
             <p class="mb-1"><strong>Fornecedor(es):</strong> <?php echo h($infoComponente['fornecedores'] ?: 'Não informado'); ?></p>
             <p class="mb-1"><strong>Projeto(s):</strong> <?php echo h($infoComponente['projetos'] ?: '—'); ?></p>
             <?php if ($plantaSel !== ''): ?><p class="mb-1 text-primary"><strong>Visão da planta <?php echo h($plantaSel); ?>:</strong> estoque, programação e EDI só desta planta<?php echo $plantaSel === ($plantasComp[0] ?? '') ? ' (inclui o que está sem planta)' : ''; ?>.</p><?php endif; ?>
-            <p class="mb-0"><strong>Estoque físico atual (hoje):</strong> <?php echo numeroBr($estoqueAtual); ?><?php if (!empty($codigosAntigos)): ?> <small class="text-muted">(inclui <?php echo h(implode(', ', $codigosAntigos)); ?>)</small><?php endif; ?><?php if ($defeitoDet > 0): ?> <small class="text-danger">(já sem <?php echo numeroBr($defeitoDet, 0); ?> em defeito — ver <a class="text-danger" href="excesso.php?busca=<?php echo urlencode($codigo); ?>">Controle</a>)</small><?php endif; ?></p>
+            <p class="mb-0"><strong>Estoque físico atual (hoje):</strong> <?php if (!empty($codigosAntigos)): ?>estoque antigo (<?php echo h(implode(', ', $codigosAntigos)); ?>) = <?php echo numeroBr($estoqueAntigosDet); ?> + estoque novo (<?php echo h($codigo); ?>) = <?php echo numeroBr($estoqueNovoDet); ?> → <strong>total = <?php echo numeroBr($estoqueAtual); ?></strong><?php else: ?><?php echo numeroBr($estoqueAtual); ?><?php endif; ?><?php if ($defeitoDet > 0): ?> <small class="text-danger">(já sem <?php echo numeroBr($defeitoDet, 0); ?> em defeito — ver <a class="text-danger" href="excesso.php?busca=<?php echo urlencode($codigo); ?>">Controle</a>)</small><?php endif; ?></p>
             <?php if ($fimProjetoDet !== null): ?><p class="mb-0 mt-1">🏁 <strong>Fim do projeto:</strong> <?php echo h(date('d/m/Y', strtotime($fimProjetoDet))); ?> — demanda depois dessa data não conta e não há compra com chegada depois dela (<a href="excesso.php">Excesso</a>).</p><?php endif; ?>
         </section>
 
@@ -608,7 +611,11 @@ if ($erroDetalhe === null) {
                 <article class="metric-card metric-neutral">
                     <span class="metric-label">Estoque atual</span>
                     <strong><?php echo numeroBr($estoqueAtual, 0); ?></strong>
+                    <?php if (!empty($codigosAntigos)): ?>
+                    <small>Antigo <?php echo numeroBr($estoqueAntigosDet, 0); ?> + novo <?php echo numeroBr($estoqueNovoDet, 0); ?> = total</small>
+                    <?php else: ?>
                     <small>Físico, hoje</small>
+                    <?php endif; ?>
                 </article>
                 <article class="metric-card metric-info">
                     <span class="metric-label">Estoque mínimo</span>
