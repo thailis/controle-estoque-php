@@ -427,6 +427,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                             $mensagens[] = "⚠️ Linha $linhaNum, coluna " . ($indiceData + 1) . ": data '$dataBruta' inválida (use DD/MM/AAAA ou AAAA-MM-DD).";
                             continue;
                         }
+                        // Data retroativa (antes de hoje) não entra — nem como linha nova,
+                        // nem atualizando a data de uma linha que já existe.
+                        $hojeImportacao = (new DateTimeImmutable('today', new DateTimeZone('America/Sao_Paulo')))->format('Y-m-d');
+                        if ($data < $hojeImportacao) {
+                            $erros++;
+                            $retroativas = ($retroativas ?? 0) + 1;
+                            $mensagens[] = "⚠️ Linha $linhaNum ($codigoComponente): data " . (new DateTimeImmutable($data))->format('d/m/Y') . " é retroativa (antes de hoje) — não foi importada.";
+                            continue;
+                        }
 
                         $quantidade = parseQuantidade($quantidadeBruta);
                         if ($quantidade === null) {
@@ -1553,6 +1562,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'inserir
     $poManual = trim($_POST['po_manual'] ?? '');
     $poManual = $poManual !== '' ? $poManual : null;
     $dataManual = parseDataProgramacao(trim($_POST['data_manual'] ?? ''));
+    // Data retroativa (antes de hoje) não entra
+    $dataManualRetroativa = $dataManual !== null
+        && $dataManual < (new DateTimeImmutable('today', new DateTimeZone('America/Sao_Paulo')))->format('Y-m-d');
     $quantidadeManual = parseQuantidade(trim($_POST['quantidade_manual'] ?? ''));
     // Preço é opcional na entrada manual — Data Recebida/Quantidade Recebida não entram
     // aqui porque, nesse momento, ainda não chegou nada; ficam pra editar depois com
@@ -1610,7 +1622,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'inserir
     }
 
     $flash = 'erro_dados';
-    if ($numeroRepetido !== '') {
+    if ($dataManualRetroativa) {
+        $flash = 'erro_data_retroativa';
+    } elseif ($numeroRepetido !== '') {
         $flash = 'erro_numero_existente';
     } elseif ($linhaJaExiste !== null) {
         $flash = 'erro_linha_existente';
@@ -1991,6 +2005,7 @@ $flashMap = [
     'erro_producao_sinc' => ['warning', '🔒 Seu acesso é Produção: a sincronização com Processos mexe em linhas de todos — só Comprador ou Administrador podem rodar.'],
     'erro_reabrir_lote' => ['warning', '🔒 Reabrir (voltar para Pendente) não é permitido — linhas Atendidas ficam como estão.'],
     'erro_reabrir'  => ['warning', '🔒 Linha Atendida (finalizada) não pode ser reaberta — fica como está.'],
+    'erro_data_retroativa' => ['danger', '❌ Data retroativa: a data da programação não pode ser anterior a hoje. Nada foi incluído.'],
     'erro_linha_existente' => ['warning', '⚠️ Já existe uma linha pendente desse componente com esse Processo/PO: <strong>' . htmlspecialchars((string) ($_GET['ja_txt'] ?? ''), ENT_QUOTES, 'UTF-8') . '</strong>. Nada foi incluído — edite a linha existente (duplo clique na quantidade ou na data). <a class="alert-link" href="programacao.php?filtro=&ids=' . (int) ($_GET['ja_id'] ?? 0) . '">Ver a linha</a>'],
     'erro_numero_existente' => ['danger', '❌ Pedido com número já existente: <strong>' . htmlspecialchars((string) ($_GET['num_rep'] ?? ''), ENT_QUOTES, 'UTF-8') . '</strong> já foi usado como PO/Processo e está finalizado (todas as linhas Atendidas). Use outro número — nada foi incluído.'],
     'erro_atendido' => ['warning', '🔒 Esse item já está Atendido (finalizado) e não pode ser editado.'],
