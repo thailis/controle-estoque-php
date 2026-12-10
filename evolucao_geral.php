@@ -319,7 +319,7 @@ try {
         // Já recebido (Confirmar entrega) e ainda não marcado Atendido: vale a quantidade
         // e a data RECEBIDAS (linha criada pela confirmação nasce com quantidade = 0).
         $stmtProg = mysqli_prepare($conn, "
-            SELECT TRIM(codigo_componente) AS codigo_componente, COALESCE(data_recebida, data) AS data, SUM(COALESCE(quantidade_recebida, quantidade)) AS quantidade
+            SELECT TRIM(codigo_componente) AS codigo_componente, COALESCE(data_recebida, data) AS data, SUM((CASE WHEN COALESCE(quantidade_recebida, 0) > 0 THEN quantidade_recebida ELSE quantidade END)) AS quantidade
             FROM programacao
             WHERE TRIM(codigo_componente) IN ($placeholders)
               AND (atendido = 0 OR atendido IS NULL)

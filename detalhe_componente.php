@@ -236,8 +236,8 @@ try {
     $exprPlantaProg = tabelaTemColunaMrp($conn, 'programacao', 'planta') ? "COALESCE(NULLIF(TRIM(planta), ''), '')" : "''";
     $stmtProg = mysqli_prepare($conn, "
         SELECT COALESCE(data_recebida, data) AS data, $exprPlantaProg AS planta,
-               SUM(CASE WHEN COALESCE(bloqueado, 0) = 0 THEN COALESCE(quantidade_recebida, quantidade) ELSE 0 END) AS quantidade,
-               SUM(COALESCE(quantidade_recebida, quantidade)) AS quantidade_todas
+               SUM(CASE WHEN COALESCE(bloqueado, 0) = 0 THEN (CASE WHEN COALESCE(quantidade_recebida, 0) > 0 THEN quantidade_recebida ELSE quantidade END) ELSE 0 END) AS quantidade,
+               SUM((CASE WHEN COALESCE(quantidade_recebida, 0) > 0 THEN quantidade_recebida ELSE quantidade END)) AS quantidade_todas
         FROM programacao
         WHERE TRIM(codigo_componente) IN ($phGrupo)
           AND (atendido = 0 OR atendido IS NULL)

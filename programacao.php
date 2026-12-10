@@ -1925,8 +1925,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_ed
     }
 
     if ($campo === 'quantidade_recebida') {
-        // Campo opcional: apagar o valor grava NULL (Saldo volta a considerar 0 recebido).
-        if ($valor === '') {
+        // Campo opcional: apagar o valor (ou digitar 0) grava NULL — "não recebido".
+        // Com 0 gravado, a Evolução/MRP tratavam como "recebido 0" e a entrega sumia.
+        if ($valor === '' || (parseQuantidade($valor) !== null && abs((float) parseQuantidade($valor)) < 0.0001)) {
             $stmt = mysqli_prepare($conn, "UPDATE programacao SET quantidade_recebida = NULL WHERE id = ?");
             mysqli_stmt_bind_param($stmt, 'i', $id);
             mysqli_stmt_execute($stmt);
