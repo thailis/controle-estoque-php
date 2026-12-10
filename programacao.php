@@ -2248,8 +2248,17 @@ if (!empty($params)) {
 $somaProgramacao = (float) (mysqli_fetch_assoc($resultSoma)['soma'] ?? 0);
 
 // Exportação CSV: traz TODOS os registros filtrados
+
+// Ordem da lista: AGRUPADA por pedido (Processo; sem processo, a PO). Os grupos seguem
+// a data da 1ª entrega de cada pedido; dentro do grupo, por data e componente. Assim
+// duas entregas de pedidos diferentes na mesma data não ficam intercaladas.
+// Linha sem processo e sem PO fica sozinha (não junta com outras em branco).
+$chavePedidoSql = "COALESCE(NULLIF(UPPER(TRIM(p.processo)), ''), NULLIF(UPPER(TRIM(p.po)), ''), CONCAT('#', p.id))";
+$colOrdemPedido = "MIN(p.data) OVER (PARTITION BY $chavePedidoSql) AS ordem_pedido_data, $chavePedidoSql AS ordem_pedido_chave";
+$ordemPedido = "ordem_pedido_data, ordem_pedido_chave, p.data, p.codigo_componente, p.id";
+
 if (($_GET['exportar'] ?? '') === 'csv') {
-    $sqlExport = "SELECT p.codigo_componente, p.po, p.processo, p.planta, p.data, p.quantidade, p.importado, p.atendido,
+    $sqlExport = "SELECT $colOrdemPedido, p.codigo_componente, p.po, p.processo, p.planta, p.data, p.quantidade, p.importado, p.atendido,
                          p.preco, p.moeda, p.data_recebida, p.quantidade_recebida, bg.pn,
                          " . (programacaoTemCriadoPor($conn) ? "p.criado_por" : "NULL AS criado_por") . "
                   FROM programacao p
@@ -2259,7 +2268,7 @@ if (($_GET['exportar'] ?? '') === 'csv') {
                       FROM bomnova
                       GROUP BY TRIM(codigo_componente)
                   ) bg ON bg.codigo_componente = TRIM(p.codigo_componente)
-                  $where ORDER BY p.data, p.codigo_componente";
+                  $where ORDER BY $ordemPedido";
     if (!empty($params)) {
         $stmtExport = mysqli_prepare($conn, $sqlExport);
         mysqli_stmt_bind_param($stmtExport, $tipos, ...$params);
@@ -2312,7 +2321,7 @@ if (($_GET['exportar'] ?? '') === 'csv') {
     exit;
 }
 
-$sql = "SELECT p.id, p.codigo_componente, p.po, p.processo, p.planta, p.data, p.quantidade, p.importado, p.atendido, COALESCE(p.bloqueado, 0) AS bloqueado,
+$sql = "SELECT $colOrdemPedido, p.id, p.codigo_componente, p.po, p.processo, p.planta, p.data, p.quantidade, p.importado, p.atendido, COALESCE(p.bloqueado, 0) AS bloqueado,
                p.preco, p.moeda, p.data_recebida, p.quantidade_recebida,
                " . (programacaoTemColunasSync($conn) ? "p.origem, p.sync_em, p.sync_acao" : "NULL AS origem, NULL AS sync_em, NULL AS sync_acao") . ",
                " . (programacaoTemCriadoPor($conn) ? "p.criado_por" : "NULL AS criado_por") . ",
@@ -2327,7 +2336,7 @@ $sql = "SELECT p.id, p.codigo_componente, p.po, p.processo, p.planta, p.data, p.
             GROUP BY TRIM(codigo_componente)
         ) bg ON bg.codigo_componente = TRIM(p.codigo_componente)
         $where
-        ORDER BY p.data, p.codigo_componente
+        ORDER BY $ordemPedido
         LIMIT ? OFFSET ?";
 
 $stmt = mysqli_prepare($conn, $sql);
