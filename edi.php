@@ -450,6 +450,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                     if ($chaveM !== '' && !isset($mapaModelosNorm[$chaveM])) { $mapaModelosNorm[$chaveM] = $infoModelo; }
                 }
                 $mapaModelos = $mapaModelosNorm + $mapaModelos;
+                // Mesmo modelo com material diferente por PLANTA (ex.: 52183855 na 2401 =
+                // material 10000791; na 2402 = 10000787): procura primeiro modelo + planta
+                // da linha. Sem linha da BOM nessa planta, cai no mapa geral (como antes).
+                $mapaModeloPlanta = [];
+                if ($cModelo !== null && tabelaTemColunaMrp($conn, 'bomnova', 'planta')) {
+                    $resMP = mysqli_query($conn, "
+                        SELECT TRIM(modelo) AS modelo, TRIM(planta) AS planta, TRIM(material) AS material, COUNT(*) AS n
+                        FROM bomnova
+                        WHERE modelo IS NOT NULL AND TRIM(modelo) <> '' AND material IS NOT NULL AND TRIM(material) <> ''
+                          AND planta IS NOT NULL AND TRIM(planta) <> ''
+                        GROUP BY TRIM(modelo), TRIM(planta), TRIM(material)
+                        ORDER BY n DESC
+                    ");
+                    while ($resMP && ($lMP = mysqli_fetch_assoc($resMP))) {
+                        $chaveMP = normalizarModeloImportacaoEdi((string) $lMP['modelo']) . '|' . normalizarPlantaMrp((string) $lMP['planta']);
+                        if (!isset($mapaModeloPlanta[$chaveMP])) {
+                            $mapaModeloPlanta[$chaveMP] = ['material' => (string) $lMP['material'], 'modelo' => (string) $lMP['modelo']];
+                        }
+                    }
+                }
                 // Se o código da coluna Modelo não for um modelo da BOM, tenta como
                 // MATERIAL (planilha que traz o código do material na coluna "modelo")
                 $mapaMateriaisBom = [];
@@ -490,7 +510,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                     $modeloBom = null;
                     if ($modeloArquivo !== '') {
                         $chaveModeloArquivo = normalizarModeloImportacaoEdi($modeloArquivo);
-                        $achado = $mapaModelos[$chaveModeloArquivo] ?? $mapaMateriaisBom[$chaveModeloArquivo] ?? null;
+                        $plantaArquivoLinha = $cPlanta !== null ? normalizarPlantaMrp($valor($l, $cPlanta)) : '';
+                        $achado = ($plantaArquivoLinha !== '' ? ($mapaModeloPlanta[$chaveModeloArquivo . '|' . $plantaArquivoLinha] ?? null) : null)
+                            ?? $mapaModelos[$chaveModeloArquivo] ?? $mapaMateriaisBom[$chaveModeloArquivo] ?? null;
                         if ($achado === null && !empty($modelosImportacao) && !isset($modelosImportacao[$chaveModeloArquivo])) {
                             $foraDoProjeto++;
                             continue;
@@ -2106,7 +2128,7 @@ aplicarNomesPorModeloEdi($conn, $rows);
                     <small class="text-muted">
                         <strong>Colunas</strong> (primeira linha = cabeçalho, qualquer ordem) — dá pra subir a planilha do cliente direto:<br>
                         <strong>Obrigatórias:</strong> <code>modelo</code> (ou <code>Item</code> / <code>material</code>), <code>quantidade</code> (ou <code>Qtde</code>), <code>data</code> (ou <code>Data Coleta</code>; se vier vazia, usa a <code>Data Entrega</code>), <code>evento</code> e <code>Planta</code> (ex.: 2401, 2402, 2403 — em todas as linhas). Se faltar alguma em qualquer linha, a importação é bloqueada inteira. Opcionais: <code>Geração</code>, <code>PN</code>.<br>
-                        Linhas do mesmo modelo no mesmo dia (horários diferentes) viram uma só, com a quantidade somada. O <strong>Material</strong> é encontrado na BOM pelo Modelo (espaços e zeros à esquerda são ignorados) — se o código não for um modelo da BOM, é aceito como código de material; Tipo, Projeto e PN também vêm da BOM. Arquivo antigo com a coluna <code>material</code> continua funcionando.<br>
+                        Linhas do mesmo modelo no mesmo dia (horários diferentes) viram uma só, com a quantidade somada. O <strong>Material</strong> é encontrado na BOM pelo Modelo <strong>+ Planta</strong> (mesmo modelo com material diferente em cada planta; espaços e zeros à esquerda são ignorados) — se o código não for um modelo da BOM, é aceito como código de material; Tipo, Projeto e PN também vêm da BOM. Arquivo antigo com a coluna <code>material</code> continua funcionando.<br>
                         A coluna é <code>data</code> (formato dd/mm/aaaa), não mais "semana" — o site calcula sozinho o número da semana ISO e o "ano" (rótulo de safra: semanas 30–53 = 2026; semanas 1–29 = 2027) a partir da data digitada. Separador: vírgula ou ponto e vírgula.
                     </small>
                 </div>
