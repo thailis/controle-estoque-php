@@ -687,6 +687,42 @@ if (!function_exists('horizonteComFimProjeto')) {
     }
 }
 
+if (!function_exists('distribuirDemandaMensalSemanal')) {
+    // EDI com previsão MENSAL (o mês inteiro lançado no dia 1, sem outra data no mês):
+    // divide em partes iguais pelas semanas do mês (dia 1, 8, 15, 22, 29). Usado no
+    // cálculo da compra de fornecedor COM janela semanal, pra compra seguir as janelas
+    // em lotes semanais em vez de um lote grande por mês. O EDI e as telas de saldo
+    // continuam mostrando a demanda como veio.
+    function distribuirDemandaMensalSemanal(array $demandaPorData): array
+    {
+        $porMes = [];
+        foreach ($demandaPorData as $d => $q) {
+            $porMes[substr((string) $d, 0, 7)][] = (string) $d;
+        }
+        $saida = [];
+        foreach ($demandaPorData as $d => $q) {
+            $d = (string) $d;
+            $q = (float) $q;
+            $mensal = substr($d, 8, 2) === '01' && count($porMes[substr($d, 0, 7)]) === 1 && $q > 0;
+            if (!$mensal) {
+                $saida[$d] = ($saida[$d] ?? 0.0) + $q;
+                continue;
+            }
+            $ini = new DateTimeImmutable($d);
+            $semanas = [];
+            for ($c = $ini; $c->format('Y-m') === $ini->format('Y-m'); $c = $c->modify('+7 days')) {
+                $semanas[] = $c->format('Y-m-d');
+            }
+            $parte = $q / count($semanas);
+            foreach ($semanas as $s) {
+                $saida[$s] = ($saida[$s] ?? 0.0) + $parte;
+            }
+        }
+        ksort($saida);
+        return $saida;
+    }
+}
+
 // Funções de cálculo do MRP compartilhadas entre telas (Planejamento de Compras e
 // Evolução do Estoque). Ficam num arquivo só pra qualquer ajuste na lógica (piso,
 // MOQ, Estoque Máximo, timing de disponibilização etc.) valer pras duas telas ao
@@ -831,6 +867,10 @@ function calcularParcelasCompraPlanejamento(
     float $minimoCompra = 0.0 // > 0 = pedido mínimo separado do múltiplo (MOQ com unit pack da importação)
 ): array {
     sort($janelasChegada);
+    // Fornecedor com janela: previsão mensal do EDI vira semanal (compra segue as janelas)
+    if (!empty($janelasChegada)) {
+        $demandaPorData = distribuirDemandaMensalSemanal($demandaPorData);
+    }
     // Horizonte cortado no fim do projeto (ver horizonteComFimProjeto): compra só o que
     // falta pra chegar ao fim, sem sobra.
     $ateFimProjeto = $horizonteFim instanceof MrpDataFimProjeto;
