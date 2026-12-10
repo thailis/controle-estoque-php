@@ -278,6 +278,27 @@ function nomeUsuarioLogado(): string
     return (string) ($_SESSION['usuario_nome'] ?? '');
 }
 
+// Produção só altera o que ELE incluiu (coluna criado_por). Registro sem criado_por
+// (antigo/sincronizado) pode ser alterado por todos. Comprador/Administrador: tudo.
+function podeAlterarRegistroDe(?string $criadoPor): bool
+{
+    if (!ehProducao()) {
+        return true;
+    }
+    $dono = trim((string) $criadoPor);
+    return $dono === '' || mb_strtoupper($dono, 'UTF-8') === mb_strtoupper(trim(nomeUsuarioLogado()), 'UTF-8');
+}
+
+// Mesma regra em SQL, pra ações em lote: '' (sem restrição) ou " AND (...)".
+function condicaoDonoSql(mysqli $conn, string $coluna = 'criado_por'): string
+{
+    if (!ehProducao() || !preg_match('/^[A-Za-z_][A-Za-z0-9_.]*$/', $coluna)) {
+        return '';
+    }
+    $login = mysqli_real_escape_string($conn, mb_strtoupper(trim(nomeUsuarioLogado()), 'UTF-8'));
+    return " AND ({$coluna} IS NULL OR TRIM({$coluna}) = '' OR UPPER(TRIM({$coluna})) = '{$login}')";
+}
+
 function rotuloPapel(string $papel): string
 {
     return match ($papel) {

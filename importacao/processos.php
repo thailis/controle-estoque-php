@@ -328,6 +328,48 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'descricao_bom') {
 }
 
 $mensagens = [];
+
+// ---------- Produção só altera as linhas que ELE incluiu (Comprador = login dele) ----------
+// Linha sem criado_por (antiga) qualquer um altera. Vale no servidor, não só na tela.
+//  - ações de uma linha (editar, estoque sim/não, excluir): checa a linha;
+//  - cancelar/reabrir o processo inteiro: só se TODAS as linhas forem dele (ou sem dono);
+//  - atualização em massa: tratada lá (pula as dos outros).
+$condDonoProc = processosTemCriadoPor($conn) ? condicaoDonoSql($conn, 'criado_por') : '';
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && $condDonoProc !== '') {
+    $acaoDono = (string) ($_POST['acao'] ?? '');
+    $bloqueiaDono = null;
+    if (in_array($acaoDono, ['ajax_toggle_controla_estoque', 'toggle_controla_estoque', 'excluir_processo', 'ajax_editar_campo'], true)) {
+        $idDono = (int) ($_POST['id'] ?? 0);
+        $stmtDono = mysqli_prepare($conn, "SELECT criado_por FROM processos WHERE id = ?");
+        mysqli_stmt_bind_param($stmtDono, 'i', $idDono);
+        mysqli_stmt_execute($stmtDono);
+        $donoP = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtDono));
+        mysqli_stmt_close($stmtDono);
+        if ($donoP && !podeAlterarRegistroDe($donoP['criado_por'] ?? null)) {
+            $bloqueiaDono = 'Linha de ' . trim((string) $donoP['criado_por']) . ' — seu acesso é Produção: você só pode alterar as linhas que você incluiu.';
+        }
+    } elseif (in_array($acaoDono, ['ajax_toggle_status_processo', 'toggle_status_processo'], true)) {
+        $procDono = trim((string) ($_POST['processo'] ?? ''));
+        $stmtDono = mysqli_prepare($conn, "SELECT COUNT(*) AS n FROM processos WHERE processo = ? AND NOT (1 = 1{$condDonoProc})");
+        mysqli_stmt_bind_param($stmtDono, 's', $procDono);
+        mysqli_stmt_execute($stmtDono);
+        $outrosDono = (int) (mysqli_fetch_assoc(mysqli_stmt_get_result($stmtDono))['n'] ?? 0);
+        mysqli_stmt_close($stmtDono);
+        if ($outrosDono > 0) {
+            $bloqueiaDono = "O processo $procDono tem $outrosDono linha(s) de outra pessoa — seu acesso é Produção: só pode cancelar/reabrir processo que for todo seu.";
+        }
+    }
+    if ($bloqueiaDono !== null) {
+        if (str_starts_with($acaoDono, 'ajax')) {
+            header('Content-Type: application/json; charset=UTF-8');
+            http_response_code(403);
+            echo json_encode(['ok' => false, 'erro' => $bloqueiaDono]);
+            exit;
+        }
+        header('Location: processos.php?bloq_dono=' . rawurlencode($bloqueiaDono));
+        exit;
+    }
+}
 $importados = 0;
 $erros = 0;
 
@@ -583,9 +625,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'massa_p
         $conta = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtConta));
         mysqli_stmt_close($stmtConta);
         $finalizadasMassa = (int) ($conta['finalizadas'] ?? 0);
+        // Produção: linhas de outra pessoa nesse Processo/PO são puladas
+        $puladosMassa = 0;
+        if ($condDonoProc !== '') {
+            $stmtPulM = mysqli_prepare($conn, "SELECT COUNT(*) AS n FROM processos WHERE $condAlvo AND $condAberto AND NOT (1 = 1{$condDonoProc})");
+            mysqli_stmt_bind_param($stmtPulM, 's', $alvoUpper);
+            mysqli_stmt_execute($stmtPulM);
+            $puladosMassa = (int) (mysqli_fetch_assoc(mysqli_stmt_get_result($stmtPulM))['n'] ?? 0);
+            mysqli_stmt_close($stmtPulM);
+        }
 
         if ((int) ($conta['total'] ?? 0) === 0) {
             $mensagens[] = "❌ Nenhuma linha encontrada para $rotuloAlvo.";
+        } elseif ($puladosMassa > 0 && $alvoTipo === 'processo' && in_array($operacaoMassa, ['processo', 'cancelar', 'reabrir'], true)) {
+            $mensagens[] = "🔒 $rotuloAlvo tem $puladosMassa linha(s) de outra pessoa — seu acesso é Produção: trocar o código, cancelar ou reabrir só vale pra processo que for todo seu.";
         } elseif ($operacaoMassa === 'processo' && $alvoTipo === 'processo' && $finalizadasMassa > 0) {
             $mensagens[] = "❌ $rotuloAlvo tem $finalizadasMassa linha(s) finalizada(s) — não dá pra trocar o código só de parte do processo.";
         } else {
@@ -599,7 +652,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'massa_p
                 'reabrir'  => "UPDATE processos SET status = 'aberto' WHERE $condAlvo AND LOWER(TRIM(COALESCE(status, ''))) = 'cancelado'",
                 'estoque_sim' => "UPDATE processos SET controla_estoque = 'sim' WHERE $condAlvo AND $condAberto AND LOWER(TRIM(COALESCE(controla_estoque, ''))) <> 'sim'",
                 'estoque_nao' => "UPDATE processos SET controla_estoque = 'nao' WHERE $condAlvo AND $condAberto AND LOWER(TRIM(COALESCE(controla_estoque, ''))) <> 'nao'",
-            ][$operacaoMassa];
+            ][$operacaoMassa] . $condDonoProc;
             mysqli_begin_transaction($conn);
             try {
                 $stmtMassa = mysqli_prepare($conn, $sqlMassa);
@@ -650,7 +703,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'massa_p
                     'processo' => "linha(s) passaram para o processo $valorMassa" . ($alvoTipo === 'processo' ? ' (Follow/Pagamento também)' : ''),
                 ][$operacaoMassa];
                 $mensagens[] = "✅ $rotuloAlvo: $afetadasMassa $descricaoAcao."
-                    . ($finalizadasMassa > 0 ? " $finalizadasMassa linha(s) finalizada(s) não foram alteradas." : '');
+                    . ($finalizadasMassa > 0 ? " $finalizadasMassa linha(s) finalizada(s) não foram alteradas." : '')
+                    . ($puladosMassa > 0 ? " 🔒 $puladosMassa linha(s) de outra pessoa não foram alteradas (acesso Produção)." : '');
             } catch (Throwable $erroExec) {
                 mysqli_rollback($conn);
                 $mensagens[] = '❌ Erro na atualização em massa: ' . $erroExec->getMessage();
@@ -1783,6 +1837,7 @@ if (!empty($codigosPagina)) {
             <div class="alert alert-success">✅ Status do processo atualizado.</div>
         <?php endif; ?>
 
+        <?php if (isset($_GET['bloq_dono'])): ?><div class="alert alert-warning py-2">🔒 <?php echo htmlspecialchars((string) $_GET['bloq_dono'], ENT_QUOTES, 'UTF-8'); ?></div><?php endif; ?>
         <?php if (isset($_GET['excluido'])): ?>
             <div class="alert alert-success">✅ Processo excluído.</div>
         <?php endif; ?>
@@ -2123,6 +2178,9 @@ if (!empty($codigosPagina)) {
                                     $statusFinalizado = $statusAtualRow === 'finalizado';
                                     $statusCancelado = $statusAtualRow === 'cancelado';
                                     $controlaEstoqueRow = strtolower(trim((string) ($r['controla_estoque'] ?? 'sim'))) === 'sim';
+                                    // Produção: linha de outra pessoa fica só leitura (o servidor também barra)
+                                    $donoOkRow = podeAlterarRegistroDe($r['criado_por'] ?? null);
+                                    if (!$donoOkRow) { ob_start(); }
                                 ?>
                                 <tr>
                                     <td>
@@ -2216,6 +2274,15 @@ if (!empty($codigosPagina)) {
                                         </form>
                                     </td>
                                 </tr>
+                                <?php if (!$donoOkRow) {
+                                    // Tira o duplo clique, trava os botões e troca o ✕ por 🔒
+                                    $tituloDonoRow = h('Linha de ' . trim((string) $r['criado_por']) . ' — você só pode alterar as suas');
+                                    $htmlRow = ob_get_clean();
+                                    $htmlRow = str_replace(['celula-editavel', 'style="cursor:pointer;"'], ['', 'style="cursor:not-allowed;" disabled'], $htmlRow);
+                                    $htmlRow = preg_replace('#<button type="submit" class="btn-remover-linha"[^>]*>✕</button>#u', '<span class="text-muted" title="' . $tituloDonoRow . '">🔒</span>', $htmlRow);
+                                    $htmlRow = preg_replace('#<tr>#', '<tr title="' . $tituloDonoRow . '">', $htmlRow, 1);
+                                    echo $htmlRow;
+                                } ?>
                             <?php endforeach; ?>
                         <?php endif; ?>
                     </tbody>
