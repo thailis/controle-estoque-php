@@ -34,11 +34,19 @@ if ($resFiliais) {
 // Fornecedores cadastrados (tabela "fornecedores" — veja sql_fornecedores.sql).
 // Ao digitar o código SAP no campo ao lado de "Supplier", o JS procura aqui e
 // preenche Company, TAX ID, Adress, Zip Code, Commercial, Phone, Email e
-// também Payment, ICMS e IPI. Se a tabela ainda não existir, a lista fica
-// vazia e a tela continua funcionando com preenchimento manual.
+// também Payment, Incoterms, ICMS, PIS, COFINS e IPI (colunas pis, cofins e incoterm
+// são opcionais: se ainda não existirem na tabela, esses campos ficam com o padrão da tela).
+// Se a tabela ainda não existir, a lista fica vazia e a tela continua funcionando com
+// preenchimento manual.
 $fornecedores = [];
 try {
-    $resFornecedores = mysqli_query($conn, "SELECT sap, company, tax_id, endereco, cep, comercial, telefone, email, pagamento, icms, ipi FROM fornecedores ORDER BY company");
+    $colsFornExtra = [];
+    $resColsForn = mysqli_query($conn, "SHOW COLUMNS FROM fornecedores");
+    while ($resColsForn && ($c = mysqli_fetch_assoc($resColsForn))) {
+        if (in_array(strtolower($c['Field']), ['pis', 'cofins', 'incoterm'], true)) { $colsFornExtra[] = strtolower($c['Field']); }
+    }
+    $resFornecedores = mysqli_query($conn, "SELECT sap, company, tax_id, endereco, cep, comercial, telefone, email, pagamento, icms, ipi"
+        . ($colsFornExtra ? ', ' . implode(', ', $colsFornExtra) : '') . " FROM fornecedores ORDER BY company");
     if ($resFornecedores) {
         while ($linhaFornecedor = mysqli_fetch_assoc($resFornecedores)) {
             $linhaFornecedor['sap'] = trim((string) $linhaFornecedor['sap']);
@@ -762,8 +770,12 @@ if ($resProcessosProgramacao) {
             preencher('sup_phone', f.telefone || '');
             preencher('sup_email', f.email || '');
             if (f.pagamento) preencher('rodape_payment', f.pagamento);
+            if (f.incoterm) preencher('rodape_incoterms', f.incoterm);
             preencher('tax_icms', formatarPercentualFornecedor(f.icms));
             preencher('tax_ipi', formatarPercentualFornecedor(f.ipi));
+            // PIS/COFINS: só se a coluna existir e estiver preenchida no cadastro (vazio = mantém o da tela)
+            if (f.pis !== undefined && f.pis !== null && String(f.pis).trim() !== '') preencher('tax_pis', formatarPercentualFornecedor(f.pis));
+            if (f.cofins !== undefined && f.cofins !== null && String(f.cofins).trim() !== '') preencher('tax_cofins', formatarPercentualFornecedor(f.cofins));
             recalcularTotal();
         }
 
