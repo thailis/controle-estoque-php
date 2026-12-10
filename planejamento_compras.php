@@ -813,6 +813,8 @@ try {
                     'planta' => $multiPlanta ? $chaveLinha : implode(', ', $plantasPorComponente[$codigo] ?? []),
                     'descricao' => $comp['descricao'],
                     'fornecedores' => $comp['fornecedores'] ?? '',
+                    'projetos' => (string) ($comp['projetos'] ?? ''),
+                    'compradores' => (string) ($comp['compradores'] ?? ''),
                     'falta' => $faltaForaLt,
                     'chegada' => $hoje->modify('+' . $leadAt . ' days'),
                     'lead' => $leadAt,
@@ -1280,6 +1282,12 @@ switch ($_GET['sim'] ?? '') {
             </div>
         <?php endif; ?>
 
+        <style>
+            /* Atenção: colunas com largura dividida; texto longo vira "…" e aparece inteiro no mouse */
+            .tabela-atencao { table-layout: fixed; width: 100%; min-width: 1100px; }
+            .tabela-atencao td.cel-corta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+            .tabela-atencao td, .tabela-atencao th { padding-left: 8px; padding-right: 8px; }
+        </style>
         <?php if (!empty($atencaoPlanej)):
             $pendAt = count(array_filter($atencaoPlanej, fn($a) => empty($a['decisao']))); ?>
         <details class="table-card mb-4 p-3" id="atencao"<?php echo isset($_GET['at']) ? ' open' : ''; ?>>
@@ -1289,19 +1297,25 @@ switch ($_GET['sim'] ?? '') {
             <?php if (!$temTabelaAtencao): ?><div class="alert alert-warning py-1 px-2 mt-2 mb-0 small">Falta criar a tabela <code>atencao_decisao</code> no banco para usar Aceitar / Ignorar.</div><?php endif; ?>
             <p class="small text-muted mt-2 mb-2"><?php echo count($atencaoPlanej); ?> componente(s) com saldo negativo antes da primeira compra possível chegar (hoje + Lead Time + Transit Time)<?php echo $pendAt < count($atencaoPlanej) ? ' — ' . $pendAt . ' pendente(s)' : ''; ?>. <strong>Chegar até</strong> = 1º dia com saldo negativo (estoque + programação − demanda). <strong>Aceitar</strong> cria a linha na Programação (só a falta, nessa data) e abre a Programação pra pôr a PO. <strong>Ignorar</strong> vale até a situação mudar (falta maior ou ruptura mais cedo).</p>
             <div class="table-responsive">
-                <table class="table table-sm align-middle mb-0">
-                    <thead><tr><th>Componente</th><th class="text-center">Planta</th><th>Descrição</th><th>Fornecedor</th><th class="text-end">Estoque</th><th class="text-end" title="Demanda sem cobertura antes da 1ª chegada possível">Falta</th><th class="text-center" title="1º dia em que o saldo fica negativo — data-limite pra chegar sem ruptura">Chegar até (sem ruptura)</th><th class="text-center">Ação</th></tr></thead>
+                <table class="table table-sm align-middle mb-0 tabela-atencao">
+                    <colgroup>
+                        <col style="width:8%"><col style="width:5%"><col style="width:17%"><col style="width:10%"><col style="width:12%"><col style="width:8%">
+                        <col style="width:7%"><col style="width:7%"><col style="width:10%"><col style="width:16%">
+                    </colgroup>
+                    <thead><tr><th>Componente</th><th class="text-center">Planta</th><th>Descrição</th><th>Fornecedor</th><th>Projeto</th><th>Comprador</th><th class="text-end">Estoque</th><th class="text-end" title="Demanda sem cobertura antes da 1ª chegada possível">Falta</th><th class="text-center" title="1º dia em que o saldo fica negativo — data-limite pra chegar sem ruptura">Chegar até (sem ruptura)</th><th class="text-center">Ação</th></tr></thead>
                     <tbody>
                     <?php foreach ($atencaoPlanej as $a): $decAt = $a['decisao'] ?? null; ?>
                         <tr class="<?php echo $decAt ? 'text-muted' : ''; ?>">
                             <td><a href="detalhe_componente.php?codigo=<?php echo urlencode($a['codigo']); ?>"><strong><?php echo h($a['codigo']); ?></strong></a></td>
                             <td class="text-center"><?php echo h($a['planta'] !== '' ? $a['planta'] : '—'); ?></td>
-                            <td><?php echo h($a['descricao']); ?></td>
-                            <td><?php echo h($a['fornecedores'] !== '' ? $a['fornecedores'] : '—'); ?></td>
+                            <td class="cel-corta" title="<?php echo h($a['descricao']); ?>"><?php echo h($a['descricao']); ?></td>
+                            <td class="cel-corta" title="<?php echo h($a['fornecedores']); ?>"><?php echo h($a['fornecedores'] !== '' ? $a['fornecedores'] : '—'); ?></td>
+                            <td class="cel-corta" title="<?php echo h($a['projetos']); ?>"><?php echo h($a['projetos'] !== '' ? $a['projetos'] : '—'); ?></td>
+                            <td class="cel-corta" title="<?php echo h($a['compradores']); ?>"><?php echo h($a['compradores'] !== '' ? $a['compradores'] : '—'); ?></td>
                             <td class="text-end"><?php echo numeroBr($a['estoque'], 0); ?></td>
                             <td class="text-end fw-bold <?php echo $decAt ? '' : 'text-danger'; ?>">−<?php echo numeroBr($a['falta'], 0); ?></td>
                             <td class="text-center"><?php echo h($a['ruptura']->format('d/m/Y')); ?></td>
-                            <td class="text-center text-nowrap">
+                            <td class="text-center">
                                 <?php if ($decAt): ?>
                                     <span class="small"><?php echo $decAt['acao'] === 'ignorar' ? '🚫 Ignorado' : '✅ Aceito'; ?> por <strong><?php echo h($decAt['usuario'] ?: '—'); ?></strong> em <?php echo h(date('d/m/Y H:i', strtotime((string) $decAt['criado_em']))); ?></span>
                                     <form method="POST" class="d-inline m-0 ms-1">
