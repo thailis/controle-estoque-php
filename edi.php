@@ -474,6 +474,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                 $entradas = [];
                 $indiceEntrada = []; // material|data|evento => posição (soma as linhas do mesmo dia)
                 $foraDoProjeto = 0;
+                // Data retroativa (antes de hoje): a linha do arquivo NÃO é importada
+                // (só avisa, não bloqueia a importação)
+                $hojeEdi = (new DateTimeImmutable('today', new DateTimeZone('America/Sao_Paulo')))->format('Y-m-d');
+                $retroativasArquivo = 0;
                 $modelosNaoAchados = [];
                 $cacheDadosBom = [];
                 foreach ($planilha['linhas'] as $i => $l) {
@@ -534,6 +538,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                     $pnCsv = $valor($l, $cPn);
                     $evento = $valor($l, $cEvento);
                     $dataIso = $dataObj->format('Y-m-d');
+                    if ($dataIso < $hojeEdi) {
+                        $retroativasArquivo++;
+                        continue;
+                    }
                     $eventoLinha = $evento;
                     $plantaLinha = $cPlanta !== null && $valor($l, $cPlanta) !== '' ? normalizarPlantaMrp($valor($l, $cPlanta)) : $plantaImportacao;
                     if ($eventoLinha === '' || ($ediTemPlanta && $plantaLinha === '')) {
@@ -569,6 +577,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                     $mensagens[] = "ℹ️ $foraDoProjeto linha(s) fora do filtro não importadas"
                         . ($projetoImportacao !== '' ? " (projeto: $projetoImportacao)" : '')
                         . (!empty($modelosImportacao) ? ' (modelo(s): ' . implode(', ', array_keys($modelosImportacao)) . ')' : '') . '.';
+                }
+                if ($retroativasArquivo > 0) {
+                    $mensagens[] = "↩️ $retroativasArquivo linha(s) do arquivo com data retroativa (antes de " . (new DateTimeImmutable($hojeEdi))->format('d/m/Y') . ") não importadas — os pendentes retroativos que já estavam no EDI foram mantidos.";
                 }
                 if (!empty($modelosNaoAchados)) {
                     $lista = array_keys($modelosNaoAchados);
@@ -623,7 +634,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                                     $filtroPlanta = " AND (planta IS NULL OR TRIM(planta) = '' OR TRIM(planta) = ?)";
                                     $paramsDel[] = $plantaDel;
                                 }
-                                $stmtDel = mysqli_prepare($conn, "DELETE FROM edi WHERE COALESCE(atendido, 0) = 0 AND TRIM(material) IN ($ph)" . $filtroPlanta);
+                                // Pendente RETROATIVO (data antes de hoje) não é apagado: fica como está.
+                                // Só os pendentes de hoje em diante são substituídos pelo arquivo.
+                                $paramsDel[] = $hojeEdi;
+                                $stmtDel = mysqli_prepare($conn, "DELETE FROM edi WHERE COALESCE(atendido, 0) = 0 AND TRIM(material) IN ($ph)" . $filtroPlanta . " AND data_inicio >= ?");
                                 mysqli_stmt_bind_param($stmtDel, str_repeat('s', count($paramsDel)), ...$paramsDel);
                                 mysqli_stmt_execute($stmtDel);
                                 $pendentesApagados += max(0, mysqli_stmt_affected_rows($stmtDel));
@@ -687,7 +701,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                         mysqli_commit($conn);
 
                         if ($substituirPendentes) {
-                            $mensagens[] = "🗑️ $pendentesApagados pendente(s) substituído(s) dos " . count($materiaisArquivo) . " material(is) do arquivo (Atendidos mantidos).";
+                            $mensagens[] = "🗑️ $pendentesApagados pendente(s) substituído(s) dos " . count($materiaisArquivo) . " material(is) do arquivo (Atendidos e pendentes retroativos mantidos).";
                         }
                         if ($puladosAtendidos > 0) {
                             $mensagens[] = "↪️ $puladosAtendidos linha(s) do arquivo puladas: mesma data de um EDI já Atendido.";
@@ -1145,6 +1159,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'inserir
     $periodoManual = $dataManualObj !== null ? calcularSemanaEAno($dataManualObj) : null;
 
     $flash = 'erro_dados';
+    $hojeManualEdi = (new DateTimeImmutable('today', new DateTimeZone('America/Sao_Paulo')))->format('Y-m-d');
+    if ($dataManualObj !== null && $dataManualObj->format('Y-m-d') < $hojeManualEdi) {
+        $flash = 'erro_retroativa';
+        $materialManual = ''; // não inclui
+    }
     // Planta obrigatória também no lançamento manual
     if ($materialManual !== '' && $eventoManual !== '' && $quantidadeManual !== null && $periodoManual !== null && (!$ediTemPlanta || $plantaManual !== '')) {
         $dataInicioManual = $dataManualObj->format('Y-m-d');
@@ -1686,6 +1705,7 @@ $flash = isset($_GET['flash']) ? trim($_GET['flash']) : '';
 $flashMap = [
     'inserido'   => ['success', '✅ Evento adicionado com sucesso.'],
     'editado'    => ['success', '✅ Registro atualizado.'],
+    'erro_retroativa' => ['danger', '❌ Data retroativa: a data do evento não pode ser anterior a hoje. Nada foi incluído.'],
     'erro_dados' => ['danger', '❌ Confira material, evento, planta, semana (30-53/2026 ou 1-29/2027) e quantidade.'],
     'sync_bom'   => ['success', '🔄 Tipo, Projeto e Modelo atualizados pela BOM — ' . (int) ($_GET['sync_linhas'] ?? 0) . ' linha(s) de EDI alterada(s)' . ((int) ($_GET['sync_sem_bom'] ?? 0) > 0 ? '; ' . (int) $_GET['sync_sem_bom'] . ' material(is) sem dados na BOM (mantidos como estavam).' : '.')],
     'massa_erro' => ['danger', '❌ ' . (string) ($_GET['massa_msg'] ?? 'Não foi possível executar a ação em massa.')],
@@ -2077,7 +2097,7 @@ aplicarNomesPorModeloEdi($conn, $rows);
                             <input type="file" name="arquivo_csv" accept=".csv,.xlsx" class="form-control" required>
                         </div>
 
-                        <p class="small text-muted mb-1">A importação <strong>substitui os pendentes</strong> dos materiais e plantas que vieram no arquivo (Atendidos ficam intactos; linha na mesma data de um Atendido é pulada). Toda importação guarda uma versão no <a href="edi_historico.php">📈 Histórico EDI</a>.</p>
+                        <p class="small text-muted mb-1">A importação <strong>substitui os pendentes de hoje em diante</strong> dos materiais e plantas que vieram no arquivo (Atendidos e pendentes com data retroativa ficam intactos; linha do arquivo com data retroativa não é importada; linha na mesma data de um Atendido é pulada). Toda importação guarda uma versão no <a href="edi_historico.php">📈 Histórico EDI</a>.</p>
 
                         <button type="submit" class="btn btn-primary mt-2">Importar</button>
                     </form>
