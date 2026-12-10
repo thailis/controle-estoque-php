@@ -132,7 +132,7 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'buscar_processo_programacao') {
                 ) AS descricao
             FROM programacao p
             WHERE UPPER(TRIM(p.po)) = UPPER(TRIM(?))
-              AND COALESCE(p.atendido, 0) = 0
+              AND COALESCE(p.atendido, 0) = 0  -- só o que falta receber (itens Atendidos ficam de fora)
             -- Agrupa pela coluna Order (Processo): itens do mesmo processo ficam juntos.
             -- Linha sem processo vai pro fim; dentro do processo, mantém a ordem de lançamento.
             ORDER BY (TRIM(COALESCE(p.processo, '')) = ''), TRIM(p.processo), p.id
@@ -165,14 +165,15 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'buscar_processo_programacao') {
 // físico) não faz mais sentido aparecer aqui pra montar um novo Pedido de Compra.
 $processosProgramacao = [];
 // Agora o dropdown lista as POs (coluna "po" da Programação), não mais o Processo.
-// "Em aberto" = PO em que NENHUMA linha foi atendida ainda. Se qualquer linha
-// da PO já estiver como Atendido, ela sai da lista.
+// "Em aberto" = PO com pelo menos UMA linha ainda não atendida. PO com parte já
+// recebida continua na lista — ao escolher, só os itens em aberto vêm pro pedido
+// (ver buscar_processo_programacao). PO com tudo Atendido sai da lista.
 $resProcessosProgramacao = mysqli_query($conn, "
     SELECT TRIM(po) AS processo
     FROM programacao
     WHERE po IS NOT NULL AND TRIM(po) <> ''
     GROUP BY TRIM(po)
-    HAVING SUM(COALESCE(atendido, 0)) = 0
+    HAVING SUM(CASE WHEN COALESCE(atendido, 0) = 0 THEN 1 ELSE 0 END) > 0
     ORDER BY TRIM(po)
 ");
 if ($resProcessosProgramacao) {
