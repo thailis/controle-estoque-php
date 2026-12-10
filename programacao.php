@@ -257,8 +257,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
     exigirComprador();
     $arquivo = $_FILES['arquivo_csv']['tmp_name'];
     // Única opção de importação: adicionar sem duplicar. Chave = Componente + Processo
-    // e/ou PO (a data NÃO faz parte da chave): se a linha já existe, a DATA dela é
-    // atualizada com a da planilha; se não existe, entra como nova.
+    // e/ou PO + DATA: se já existe linha nessa mesma data, a QUANTIDADE dela é
+    // atualizada com a da planilha; data diferente = outra entrega do mesmo pedido,
+    // entra como linha nova.
     $modo = 'sem_duplicar';
 
     if ($_FILES['arquivo_csv']['error'] !== UPLOAD_ERR_OK) {
@@ -346,7 +347,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                 // Chave de "já existe": Componente + Data + PO + Processo (vazio = vazio).
                 // Mesmo componente e data, mas com outro PO ou processo, é outro pedido → entra.
                 $idsInseridosNestaImportacao = [];
-                // Chave: Componente + Processo e/ou PO (sem a data).
+                // Chave: Componente + Processo e/ou PO + DATA (só junta com linha da mesma
+                // data — filtro logo abaixo, no laço das candidatas; data diferente = nova entrega).
                 //  - com Processo na planilha: linha do mesmo processo (qualquer PO), ou sem
                 //    processo e com a mesma PO;
                 //  - só com PO: linha com a mesma PO (sem processo, ou qualquer processo);
@@ -501,6 +503,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                             foreach (mysqli_fetch_all(mysqli_stmt_get_result($stmtVerifica), MYSQLI_ASSOC) as $cand) {
                                 $idCand = (int) $cand['id'];
                                 if (isset($idsUsadosNestaImportacao[$idCand]) || isset($idsInseridosNestaImportacao[$idCand])) {
+                                    continue;
+                                }
+                                // Só junta com linha da MESMA data; data diferente = outra entrega
+                                if (substr((string) $cand['data'], 0, 10) !== $data) {
                                     continue;
                                 }
                                 $linhaExistente = $cand;
@@ -1657,10 +1663,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'inserir
         }
     }
 
-    // Já existe linha PENDENTE do mesmo componente com esse Processo (ou essa PO)?
-    // Não inclui outra — a pessoa edita a existente (duplo clique na quantidade/data).
+    // Já existe linha PENDENTE do mesmo componente com esse Processo (ou essa PO)
+    // NA MESMA DATA? Não inclui outra — a pessoa edita a existente. Data diferente =
+    // outra entrega (parcela) do mesmo pedido: inclui normalmente.
     $linhaJaExiste = null;
-    if ($linhaSomar === null && $numeroRepetido === '' && $componenteManual !== '' && ($processoManual !== null || $poManual !== null)) {
+    if ($linhaSomar === null && $numeroRepetido === '' && $componenteManual !== '' && $dataManual !== null && ($processoManual !== null || $poManual !== null)) {
         $procChaveM = (string) ($processoManual ?? '');
         $poChaveM = (string) ($poManual ?? '');
         $stmtJaExiste = mysqli_prepare($conn, "
@@ -1669,9 +1676,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'inserir
             WHERE TRIM(codigo_componente) = ? AND COALESCE(atendido, 0) = 0
               AND ((? <> '' AND UPPER(TRIM(COALESCE(processo, ''))) = UPPER(?))
                 OR (? <> '' AND TRIM(COALESCE(po, '')) = ?))
+              AND data = ?
             ORDER BY id LIMIT 1
         ");
-        mysqli_stmt_bind_param($stmtJaExiste, 'sssss', $componenteManual, $procChaveM, $procChaveM, $poChaveM, $poChaveM);
+        mysqli_stmt_bind_param($stmtJaExiste, 'ssssss', $componenteManual, $procChaveM, $procChaveM, $poChaveM, $poChaveM, $dataManual);
         mysqli_stmt_execute($stmtJaExiste);
         $linhaJaExiste = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtJaExiste)) ?: null;
         mysqli_stmt_close($stmtJaExiste);
@@ -2600,7 +2608,7 @@ $hojePeriodo = new DateTimeImmutable('today');
                         </div>
 
                         <input type="hidden" name="modo" value="sem_duplicar">
-                        <p class="small text-muted mb-1"><strong>Adicionar sem duplicar</strong> — a chave é <strong>Componente + Processo e/ou PO</strong>. Se a linha já existir no banco, a <strong>data e a quantidade são atualizadas</strong> com as da planilha (linha Atendida não muda); se não existir, entra como nova.</p>
+                        <p class="small text-muted mb-1"><strong>Adicionar sem duplicar</strong> — a chave é <strong>Componente + Processo e/ou PO + Data</strong>. Se já existir linha nessa mesma data, a <strong>quantidade é atualizada</strong> com a da planilha (linha Atendida não muda); com <strong>data diferente</strong>, entra como <strong>nova entrega</strong> do mesmo pedido.</p>
 
                         <button type="submit" class="btn btn-primary mt-2">Importar</button>
                     </form>
