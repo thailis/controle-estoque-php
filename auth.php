@@ -12,7 +12,8 @@
 // Papéis existentes:
 //   'administrador' -> acessa e edita tudo (igual comprador) + gerencia usuários
 //   'comprador'     -> acessa e edita tudo, EXCETO gerenciar usuários
-//   'producao'      -> igual ao comprador, EXCETO: não altera a BOM (só enxerga) e
+//   'producao'      -> igual ao comprador, EXCETO: não acessa as telas de Parâmetros
+//                      (Compra e Importação), não altera a BOM (só enxerga) e
 //                      não pode usar "Limpar tabela antes de importar" (nem "Limpar
 //                      tudo" / "Excluir e substituir") em nenhuma importação
 //   'visualizador'  -> só enxerga, não pode alterar nada nem ver a tela de usuários
@@ -185,6 +186,23 @@ if (($_SESSION['papel'] ?? '') === 'producao') {
     $ehPostProducao = ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST';
     $bloqueioProducao = null;
 
+    // Telas de Parâmetros (MRP e Importação): Produção não acessa (nem ver, nem alterar)
+    $telasParametrosProducao = ['parametros_compra.php', 'parametros_importacao.php'];
+    if (in_array($scriptAtualProducao, $telasParametrosProducao, true)) {
+        http_response_code(403);
+        if ($ehPostProducao || isset($_GET['ajax'])) {
+            header('Content-Type: application/json; charset=UTF-8');
+            echo json_encode(['ok' => false, 'erro' => 'Seu acesso é Produção: sem acesso aos Parâmetros.']);
+        } else {
+            echo '<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sem acesso</title>'
+                . '<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet"></head>'
+                . '<body style="background:#f5f8fb"><div class="container py-5" style="max-width:520px"><div class="alert alert-warning">'
+                . '🔒 Seu acesso é <strong>Produção</strong>: a tela de Parâmetros é só para Comprador e Administrador.</div>'
+                . '<a href="javascript:history.back()" class="btn btn-outline-secondary">Voltar</a> <a href="/index.php" class="btn btn-primary">Ir para o Dashboard</a></div></body></html>';
+        }
+        exit;
+    }
+
     if ($ehPostProducao && $scriptAtualProducao === 'bomnova.php') {
         $bloqueioProducao = 'Seu acesso é Produção: a BOM é só para consulta.';
     }
@@ -221,6 +239,20 @@ if (($_SESSION['papel'] ?? '') === 'producao') {
 <script>
 (function () {
     var aviso = 'Indisponível para o acesso Produção';
+    // Esconde os links/atalhos para as telas de Parâmetros
+    // (dentro de tabelas, ex.: "Cadastrado/Cadastrar" da BOM, vira só texto, sem link)
+    document.querySelectorAll('a[href*="parametros_compra.php"], a[href*="parametros_importacao.php"]').forEach(function (a) {
+        if (a.closest('td')) {
+            var span = document.createElement('span');
+            span.className = a.className;
+            span.style.cssText = a.style.cssText;
+            span.textContent = a.textContent;
+            span.title = 'Parâmetros: só Comprador e Administrador';
+            a.replaceWith(span);
+            return;
+        }
+        (a.closest('li') || a).style.display = 'none';
+    });
     document.querySelectorAll('input[name^="limpar"], input[name="modo_importacao"][value="substituir"]').forEach(function (campo) {
         campo.checked = false;
         campo.disabled = true;
