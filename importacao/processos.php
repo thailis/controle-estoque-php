@@ -1647,6 +1647,12 @@ function opcoesUnicasProcessos(mysqli $conn, string $coluna): array
     return $opcoes;
 }
 
+// Ao ENTRAR na tela (sem filtro de Status na URL), já abre filtrado nos pendentes
+// (status Aberto). Escolher "Todos" no filtro manda status= vazio e mostra tudo.
+if (!isset($_GET['status'])) {
+    $_GET['status'] = 'aberto';
+}
+
 // ---------- Exportação CSV ----------
 if (isset($_GET['exportar'])) {
     [$condicoesExp, $paramsExp, $tiposExp] = montarFiltrosProcessos($_GET);
@@ -2112,7 +2118,7 @@ if (!empty($codigosPagina)) {
                     <button type="submit" class="btn btn-primary w-100">Buscar</button>
                 </div>
                 <div class="col-md-2">
-                    <a href="processos.php" class="btn btn-outline-secondary w-100">Limpar filtros</a>
+                    <a href="processos.php?status=" class="btn btn-outline-secondary w-100" title="Tira todos os filtros (mostra todos os status)">Limpar filtros</a>
                 </div>
                 <div class="col-md-2">
                     <a href="?exportar=1&busca=<?php echo urlencode($busca); ?>&planta=<?php echo urlencode($filtroPlanta); ?>&componente=<?php echo urlencode($filtroComponente); ?>&categoria=<?php echo urlencode($filtroCategoria); ?>&fornecedor=<?php echo urlencode($filtroFornecedor); ?>&status=<?php echo urlencode($filtroStatus); ?>&follow=<?php echo urlencode($filtroFollow); ?>" class="btn btn-outline-secondary w-100">Exportar CSV</a>
