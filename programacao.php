@@ -2249,13 +2249,11 @@ $somaProgramacao = (float) (mysqli_fetch_assoc($resultSoma)['soma'] ?? 0);
 
 // Exportação CSV: traz TODOS os registros filtrados
 
-// Ordem da lista: AGRUPADA por pedido (Processo; sem processo, a PO). Os grupos seguem
-// a data da 1ª entrega de cada pedido; dentro do grupo, por data e componente. Assim
-// duas entregas de pedidos diferentes na mesma data não ficam intercaladas.
-// Linha sem processo e sem PO fica sozinha (não junta com outras em branco).
-$chavePedidoSql = "COALESCE(NULLIF(UPPER(TRIM(p.processo)), ''), NULLIF(UPPER(TRIM(p.po)), ''), CONCAT('#', p.id))";
-$colOrdemPedido = "MIN(p.data) OVER (PARTITION BY $chavePedidoSql) AS ordem_pedido_data, $chavePedidoSql AS ordem_pedido_chave";
-$ordemPedido = "ordem_pedido_data, ordem_pedido_chave, p.data, p.codigo_componente, p.id";
+// Ordem da lista: por DATA (da mais antiga/próxima até o futuro). Na MESMA data, as
+// linhas do mesmo pedido ficam juntas: PO (sem PO, o Processo), depois componente.
+$chavePedidoSql = "COALESCE(NULLIF(UPPER(TRIM(p.po)), ''), NULLIF(UPPER(TRIM(p.processo)), ''), '~')";
+$colOrdemPedido = "$chavePedidoSql AS ordem_pedido_chave";
+$ordemPedido = "p.data, ordem_pedido_chave, p.codigo_componente, p.id";
 
 if (($_GET['exportar'] ?? '') === 'csv') {
     $sqlExport = "SELECT $colOrdemPedido, p.codigo_componente, p.po, p.processo, p.planta, p.data, p.quantidade, p.importado, p.atendido,
