@@ -458,6 +458,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                         }
 
                         if ($modo === 'atualizar' && $idExistente !== null) {
+                            // Produção não atualiza linha de outro usuário pela planilha
+                            if (bloqueioProducaoLinha($conn, (int) $idExistente) !== null) {
+                                $ignorados++;
+                                $ignoradosProducao = ($ignoradosProducao ?? 0) + 1;
+                                continue;
+                            }
                             if ($preco !== null) {
                                 mysqli_stmt_bind_param($stmtUpdateComPreco, "ddi", $quantidade, $preco, $idExistente);
                                 $sucessoUpdate = mysqli_stmt_execute($stmtUpdateComPreco);
@@ -504,7 +510,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
 
                 $resumo = "✅ Importação concluída: $importados inserida(s)";
                 if ($atualizados > 0) $resumo .= ", $atualizados atualizada(s)";
-                if ($ignorados > 0) $resumo .= ", $ignorados ignorada(s) (já existiam)";
+                if ($ignorados > 0) $resumo .= ", $ignorados ignorada(s) (já existiam" . (!empty($ignoradosProducao) ? "; $ignoradosProducao delas de outro usuário — Produção só atualiza as próprias linhas" : '') . ")";
                 $resumo .= ", $erros erro(s).";
                 $mensagens[] = $resumo;
                 }
@@ -527,28 +533,40 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
 // Bloqueado = a linha some da Evolução geral e do Detalhe do componente (pra ver
 // o estoque "sem esse pedido", ex.: fornecedor atrasando). NÃO muda nada no
 // Planejamento de Compras / MRP, que continua considerando a chegada.
-// ---------- Produção só altera as linhas que ELE incluiu (Comprador = login dele) ----------
-// Linha sem Comprador gravado (antiga/sincronizada) qualquer um altera. Vale pra todas as
-// ações de uma linha (editar, Atendido, bloquear, excluir) — aqui no servidor, não só na tela.
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && ehProducao() && programacaoTemCriadoPor($conn)
-    && in_array($_POST['acao'] ?? '', ['ajax_alternar_bloqueio', 'ajax_alternar_atendido', 'excluir_programacao', 'alternar_atendido', 'ajax_editar_campo', 'editar_registro'], true)) {
-    $idDono = (int) ($_POST['id'] ?? 0);
-    $stmtDono = mysqli_prepare($conn, "SELECT criado_por FROM programacao WHERE id = ?");
-    mysqli_stmt_bind_param($stmtDono, 'i', $idDono);
-    mysqli_stmt_execute($stmtDono);
-    $donoLinha = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtDono));
-    mysqli_stmt_close($stmtDono);
-    if ($donoLinha && !podeAlterarRegistroDe($donoLinha['criado_por'] ?? null)) {
-        $msgDono = 'Linha de ' . trim((string) $donoLinha['criado_por']) . ' — seu acesso é Produção: você só pode alterar as linhas que você incluiu.';
-        if (str_starts_with((string) $_POST['acao'], 'ajax') || ($_POST['ajax'] ?? '') === '1') {
-            header('Content-Type: application/json; charset=UTF-8');
-            http_response_code(403);
-            echo json_encode(['ok' => false, 'erro' => $msgDono]);
-        } else {
-            header('Location: programacao.php?flash=erro_dono#linha-' . $idDono);
-        }
-        exit;
+// ---------- Produção só mexe no que ELA importou ou incluiu ----------
+// Dono da linha = coluna criado_por (gravada na inclusão manual e na importação CSV).
+// Comprador e Administrador mexem em tudo. Linha de outro usuário, ou sem autor
+// (importação antiga, sincronização com Processos), a Produção só consulta.
+function autorLinhaProgramacao(mysqli $conn, int $id): string
+{
+    if ($id <= 0 || !programacaoTemCriadoPor($conn)) {
+        return '';
     }
+    $stmt = mysqli_prepare($conn, "SELECT COALESCE(TRIM(criado_por), '') AS autor FROM programacao WHERE id = ?");
+    mysqli_stmt_bind_param($stmt, 'i', $id);
+    mysqli_stmt_execute($stmt);
+    $autor = (string) (mysqli_fetch_assoc(mysqli_stmt_get_result($stmt))['autor'] ?? '');
+    mysqli_stmt_close($stmt);
+    return $autor;
+}
+function ehMinhaLinhaProgramacao(string $autor): bool
+{
+    $eu = (string) (loginUsuarioLogado() ?? '');
+    return $autor !== '' && $eu !== '' && mb_strtolower($autor, 'UTF-8') === mb_strtolower($eu, 'UTF-8');
+}
+// null = pode mexer; texto = motivo do bloqueio (só pra Produção)
+function bloqueioProducaoLinha(mysqli $conn, int $id): ?string
+{
+    if (!function_exists('ehProducao') || !ehProducao()) {
+        return null;
+    }
+    $autor = autorLinhaProgramacao($conn, $id);
+    if (ehMinhaLinhaProgramacao($autor)) {
+        return null;
+    }
+    return '🔒 Seu acesso é Produção: só pode alterar linhas que você importou ou incluiu'
+        . ($autor !== '' ? ' (esta foi incluída por ' . $autor . ')' : ' (esta não tem autor — veio de importação antiga ou da sincronização)')
+        . '. Peça a um Comprador ou Administrador.';
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_alternar_bloqueio') {
@@ -559,6 +577,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_al
         exit;
     }
     $idBloq = (int) ($_POST['id'] ?? 0);
+    if (($motivoProd = bloqueioProducaoLinha($conn, $idBloq)) !== null) {
+        echo json_encode(['ok' => false, 'erro' => $motivoProd]);
+        exit;
+    }
     try {
         $stmtBloq = mysqli_prepare($conn, "UPDATE programacao SET bloqueado = 1 - COALESCE(bloqueado, 0) WHERE id = ?");
         mysqli_stmt_bind_param($stmtBloq, 'i', $idBloq);
@@ -610,6 +632,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_al
     // Pedido finalizado (Atendido) não reabre: fica como está.
     if ($jaAtendido) {
         echo json_encode(['ok' => false, 'erro' => '🔒 Esta linha já está Atendida (finalizada) e não pode ser reaberta.']);
+        exit;
+    }
+    if (($motivoProd = bloqueioProducaoLinha($conn, $idAlternar)) !== null) {
+        echo json_encode(['ok' => false, 'erro' => $motivoProd]);
         exit;
     }
 
@@ -695,6 +721,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_al
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'excluir_programacao') {
     exigirComprador();
     $idExcluir = (int) ($_POST['id'] ?? 0);
+    if ($idExcluir > 0 && ($motivoProd = bloqueioProducaoLinha($conn, $idExcluir)) !== null) {
+        if (($_POST['ajax'] ?? '') === '1') {
+            header('Content-Type: application/json; charset=UTF-8');
+            echo json_encode(['ok' => false, 'erro' => $motivoProd]);
+            exit;
+        }
+        header('Location: programacao.php?flash=erro_producao#linha-' . $idExcluir);
+        exit;
+    }
     if ($idExcluir > 0) {
         $stmtDelEstoqueExcluir = mysqli_prepare($conn, "DELETE FROM estoque WHERE origem_programacao_id = ?");
         mysqli_stmt_bind_param($stmtDelEstoqueExcluir, 'i', $idExcluir);
@@ -742,6 +777,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'alterna
         // Pedido finalizado (Atendido) não reabre: fica como está.
         if ($itemProg && (int) $itemProg['atendido'] === 1) {
             header('Location: programacao.php?flash=erro_reabrir#linha-' . $idAlternar);
+            exit;
+        }
+        if ($itemProg && bloqueioProducaoLinha($conn, $idAlternar) !== null) {
+            header('Location: programacao.php?flash=erro_producao#linha-' . $idAlternar);
             exit;
         }
         if ($itemProg && (int) $itemProg['atendido'] !== 1 && trim((string) ($itemProg['planta'] ?? '')) === '') {
@@ -832,15 +871,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'situaca
     $situacaoLote = trim($_POST['situacao_lote'] ?? '');
     $flashLote = 'lote_erro';
     $qtdLote = 0;
-    // Produção: o lote só mexe nas linhas dele (ou sem Comprador); as dos outros são puladas
-    $condDonoLote = programacaoTemCriadoPor($conn) ? condicaoDonoSql($conn, 'criado_por') : '';
-    $puladosLote = 0;
-    if ($condDonoLote !== '' && $chaveLote !== '') {
-        $stmtPul = mysqli_prepare($conn, "SELECT COUNT(*) AS n FROM programacao WHERE (TRIM(COALESCE(processo, '')) = ? OR TRIM(COALESCE(po, '')) = ?) AND NOT (1 = 1{$condDonoLote})");
-        mysqli_stmt_bind_param($stmtPul, 'ss', $chaveLote, $chaveLote);
-        mysqli_stmt_execute($stmtPul);
-        $puladosLote = (int) (mysqli_fetch_assoc(mysqli_stmt_get_result($stmtPul))['n'] ?? 0);
-        mysqli_stmt_close($stmtPul);
+
+    // Produção: o lote só roda se TODAS as linhas desse Processo/PO forem dela
+    if ($chaveLote !== '' && function_exists('ehProducao') && ehProducao()) {
+        $stmtDonosLote = mysqli_prepare($conn, "SELECT id FROM programacao WHERE TRIM(COALESCE(processo, '')) = ? OR TRIM(COALESCE(po, '')) = ?");
+        mysqli_stmt_bind_param($stmtDonosLote, 'ss', $chaveLote, $chaveLote);
+        mysqli_stmt_execute($stmtDonosLote);
+        $idsDonosLote = array_map(fn($r) => (int) $r['id'], mysqli_fetch_all(mysqli_stmt_get_result($stmtDonosLote), MYSQLI_ASSOC));
+        mysqli_stmt_close($stmtDonosLote);
+        $deOutrosLote = 0;
+        foreach ($idsDonosLote as $idDonoLote) {
+            if (!ehMinhaLinhaProgramacao(autorLinhaProgramacao($conn, $idDonoLote))) { $deOutrosLote++; }
+        }
+        if ($deOutrosLote > 0) {
+            header('Location: programacao.php?' . http_build_query(['processo' => $chaveLote, 'filtro' => '', 'flash' => 'erro_producao_lote', 'lote_qtd' => $deOutrosLote]));
+            exit;
+        }
     }
 
     // Alterar a DATA de todas as linhas PENDENTES do Processo/PO de uma vez.
@@ -854,7 +900,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'situaca
             $stmtDataLote = mysqli_prepare($conn, "
                 UPDATE programacao SET data = ?
                 WHERE (TRIM(COALESCE(processo, '')) = ? OR TRIM(COALESCE(po, '')) = ?)
-                  AND COALESCE(atendido, 0) = 0{$condDonoLote}
+                  AND COALESCE(atendido, 0) = 0
             ");
             mysqli_stmt_bind_param($stmtDataLote, 'sss', $novaDataLote, $chaveLote, $chaveLote);
             mysqli_stmt_execute($stmtDataLote);
@@ -873,7 +919,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'situaca
             $stmtBloqLote = mysqli_prepare($conn, "
                 UPDATE programacao SET bloqueado = ?
                 WHERE (TRIM(COALESCE(processo, '')) = ? OR TRIM(COALESCE(po, '')) = ?)
-                  AND COALESCE(bloqueado, 0) <> ?{$condDonoLote}
+                  AND COALESCE(bloqueado, 0) <> ?
             ");
             mysqli_stmt_bind_param($stmtBloqLote, 'issi', $valorBloqLote, $chaveLote, $chaveLote, $valorBloqLote);
             mysqli_stmt_execute($stmtBloqLote);
@@ -892,7 +938,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'situaca
     if ($chaveLote !== '' && $situacaoLote === 'excluir') {
         $stmtIdsExcluir = mysqli_prepare($conn, "
             SELECT id FROM programacao
-            WHERE (TRIM(COALESCE(processo, '')) = ? OR TRIM(COALESCE(po, '')) = ?){$condDonoLote}
+            WHERE (TRIM(COALESCE(processo, '')) = ? OR TRIM(COALESCE(po, '')) = ?)
         ");
         mysqli_stmt_bind_param($stmtIdsExcluir, 'ss', $chaveLote, $chaveLote);
         mysqli_stmt_execute($stmtIdsExcluir);
@@ -946,7 +992,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'situaca
             SELECT id, codigo_componente, quantidade, data, quantidade_recebida, planta
             FROM programacao
             WHERE (TRIM(COALESCE(processo, '')) = ? OR TRIM(COALESCE(po, '')) = ?)
-              AND COALESCE(atendido, 0) = ?{$condDonoLote}
+              AND COALESCE(atendido, 0) = ?
         ");
         mysqli_stmt_bind_param($stmtLinhasLote, 'ssi', $chaveLote, $chaveLote, $atendidoAtual);
         mysqli_stmt_execute($stmtLinhasLote);
@@ -1045,7 +1091,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'situaca
         'mes'        => '', // mostra a PO/processo inteira, sem limitar ao mês
         'flash'      => $flashLote,
         'lote_qtd'   => $qtdLote,
-        'lote_pulados' => $puladosLote,
         'lote_data'  => !empty($dataAssumir) ? (new DateTimeImmutable($dataAssumir))->format('d/m/Y') : '',
     ]));
     exit;
@@ -1082,6 +1127,11 @@ function conectarImportacaoProgramacao(): mysqli
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'sincronizar_processos') {
     exigirComprador();
+    // A sincronização cria, altera e exclui linhas de todos — Produção não roda
+    if (function_exists('ehProducao') && ehProducao()) {
+        header('Location: programacao.php?flash=erro_producao_sinc');
+        exit;
+    }
     $sincCriadas = 0;
     $sincCompletadas = 0;
     $sincExistentes = 0;
@@ -1098,6 +1148,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'sincron
     $sincConsolidadas = 0;
     $sincConsolidadasLista = [];
     $sincConflitoAtendida = [];
+    $sincPoDiferente = [];
     $flashSinc = 'sinc_ok';
     // Carimbo desta sincronização (horário de Brasília) — vai em cada linha
     // criada/alterada, pra dar pra filtrar depois ("Sincronização" na busca).
@@ -1167,17 +1218,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'sincron
         }
         mysqli_close($connImp);
 
+        // A CHAVE é o PROCESSO (+ componente): se já existe linha desse componente com esse
+        // processo — qualquer PO, qualquer comprador/autor — ela é usada (e o PO é
+        // completado/corrigido com o de Processos), nunca é criada outra. Sem processo na
+        // linha, vale a PO (processo em branco + mesma PO). Ordem: processo+PO iguais,
+        // depois só processo igual, depois só PO; empate = a mais antiga.
         $stmtBusca = mysqli_prepare($conn, "
             SELECT id, TRIM(COALESCE(processo, '')) AS processo, TRIM(COALESCE(po, '')) AS po, COALESCE(atendido, 0) AS atendido
             FROM programacao
             WHERE TRIM(codigo_componente) = ?
               AND (
-                    (TRIM(COALESCE(processo, '')) = ? AND TRIM(COALESCE(po, '')) = ?)
-                 OR (TRIM(COALESCE(processo, '')) = ? AND TRIM(COALESCE(po, '')) = '')
+                    UPPER(TRIM(COALESCE(processo, ''))) = UPPER(?)
                  OR (TRIM(COALESCE(processo, '')) = '' AND TRIM(COALESCE(po, '')) = ? AND ? <> '')
               )
-            ORDER BY (TRIM(COALESCE(processo, '')) = ? AND TRIM(COALESCE(po, '')) = ?) DESC, id
+            ORDER BY (UPPER(TRIM(COALESCE(processo, ''))) = UPPER(?) AND TRIM(COALESCE(po, '')) = ?) DESC,
+                     (UPPER(TRIM(COALESCE(processo, ''))) = UPPER(?)) DESC, id
             LIMIT 1
+        ");
+        // Outras linhas do mesmo componente + processo com OUTRA PO preenchida: não são
+        // apagadas sozinhas (pode ter data/quantidade ajustada à mão) — vão pro aviso.
+        $stmtPoDiferente = mysqli_prepare($conn, "
+            SELECT TRIM(COALESCE(po, '')) AS po, data, COALESCE(atendido, 0) AS atendido
+            FROM programacao
+            WHERE TRIM(codigo_componente) = ? AND id <> ? AND UPPER(TRIM(COALESCE(processo, ''))) = UPPER(?)
+              AND TRIM(COALESCE(po, '')) <> '' AND TRIM(COALESCE(po, '')) <> ?
         ");
         $stmtCompleta = mysqli_prepare($conn, "UPDATE programacao SET processo = ?, po = COALESCE(NULLIF(?, ''), po) WHERE id = ?");
         // Linha que já existe: NÃO substitui (não cria outra nem mexe na Data) —
@@ -1242,7 +1306,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'sincron
                 continue;
             }
 
-            mysqli_stmt_bind_param($stmtBusca, 'ssssssss', $comp, $proc, $po, $proc, $po, $po, $proc, $po);
+            mysqli_stmt_bind_param($stmtBusca, 'sssssss', $comp, $proc, $po, $po, $proc, $po, $proc);
             mysqli_stmt_execute($stmtBusca);
             $existente = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtBusca));
 
@@ -1273,6 +1337,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'sincron
                         $sincConsolidadas++;
                         $sincConsolidadasLista[] = $comp . ' (' . $proc . ', ' . $dataSobraTxt . ')';
                     }
+                }
+                // Mesmo processo com outra PO (duplicado de antes): avisa pra resolver à mão
+                mysqli_stmt_bind_param($stmtPoDiferente, 'siss', $comp, $idExistente, $proc, $po);
+                mysqli_stmt_execute($stmtPoDiferente);
+                foreach (mysqli_fetch_all(mysqli_stmt_get_result($stmtPoDiferente), MYSQLI_ASSOC) as $pd) {
+                    $sincPoDiferente[] = $comp . ' (' . $proc . ': PO ' . $pd['po'] . ' × ' . $po . ', '
+                        . ($pd['data'] ? (new DateTimeImmutable($pd['data']))->format('d/m/Y') : 'sem data')
+                        . ((int) $pd['atendido'] === 1 ? ', atendida' : '') . ')';
                 }
                 $foiCompletada = in_array($idExistente, $idsCompletadas, true);
                 mysqli_stmt_bind_param($stmtContaIguais, 'sss', $comp, $proc, $po);
@@ -1386,6 +1458,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'sincron
 
         mysqli_commit($conn);
         mysqli_stmt_close($stmtBusca);
+        mysqli_stmt_close($stmtPoDiferente);
         mysqli_stmt_close($stmtCompleta);
         mysqli_stmt_close($stmtAtualizaSinc);
         mysqli_stmt_close($stmtContaIguais);
@@ -1412,6 +1485,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'sincron
         'sinc_cons'    => $sincConsolidadas,
         'sinc_cons_lista' => implode('; ', array_slice($sincConsolidadasLista, 0, 30)),
         'sinc_conf'    => implode('; ', array_slice($sincConflitoAtendida, 0, 30)),
+        'sinc_podif'   => implode('; ', array_slice(array_values(array_unique($sincPoDiferente)), 0, 30)),
         // link "Ver tudo desta sincronização" (filtro por carimbo)
         'sinc_em'      => (isset($temSync) && $temSync && ($sincCriadas + $sincCompletadas + $sincExistentes) > 0) ? $syncEm : '',
         'sinc_semdata' => implode(', ', array_slice(array_keys($sincSemData), 0, 30)),
@@ -1534,7 +1608,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_ed
     // editados a qualquer momento, mesmo com o item já atendido.
     $camposComTravaAtendido = ['po', 'processo', 'data', 'quantidade', 'codigo_componente'];
     if (in_array($campo, $camposComTravaAtendido, true) && (int) $item['atendido'] === 1) {
-        echo json_encode(['ok' => false, 'erro' => 'Reabra o item antes de editar.']);
+        echo json_encode(['ok' => false, 'erro' => '🔒 Linha Atendida (finalizada) — não pode ser editada.']);
+        exit;
+    }
+
+    // Produção só altera linhas que ELA importou ou incluiu (qualquer campo)
+    if (($motivoProd = bloqueioProducaoLinha($conn, $id)) !== null) {
+        echo json_encode(['ok' => false, 'erro' => $motivoProd]);
         exit;
     }
 
@@ -1749,6 +1829,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'editar_
 
         if ($itemCheck && (int) $itemCheck['atendido'] === 1) {
             $flash = 'erro_atendido';
+        } elseif ($itemCheck && bloqueioProducaoLinha($conn, $idEditar) !== null) {
+            $flash = 'erro_producao';
         } elseif ($itemCheck) {
             $stmtEditar = mysqli_prepare($conn, "UPDATE programacao SET data = ?, quantidade = ? WHERE id = ?");
             mysqli_stmt_bind_param($stmtEditar, "sdi", $dataEditada, $quantidadeEditada, $idEditar);
@@ -1830,6 +1912,9 @@ $flashMap = [
     'inserido'      => ['success', '✅ Programação adicionada com sucesso.'],
     'editado'       => ['success', '✅ Registro atualizado.'],
     'erro_dados'    => ['danger', '❌ Componente, data ou quantidade inválidos.'],
+    'erro_producao' => ['warning', '🔒 Seu acesso é Produção: só pode alterar linhas que você importou ou incluiu. Peça a um Comprador ou Administrador.'],
+    'erro_producao_lote' => ['warning', '🔒 Seu acesso é Produção: esse Processo/PO tem ' . (int) ($_GET['lote_qtd'] ?? 0) . ' linha(s) de outro usuário (ou sem autor) — nada foi alterado. Peça a um Comprador ou Administrador.'],
+    'erro_producao_sinc' => ['warning', '🔒 Seu acesso é Produção: a sincronização com Processos mexe em linhas de todos — só Comprador ou Administrador podem rodar.'],
     'erro_reabrir_lote' => ['warning', '🔒 Reabrir (voltar para Pendente) não é permitido — linhas Atendidas ficam como estão.'],
     'erro_reabrir'  => ['warning', '🔒 Linha Atendida (finalizada) não pode ser reaberta — fica como está.'],
     'erro_numero_existente' => ['danger', '❌ Pedido com número já existente: <strong>' . htmlspecialchars((string) ($_GET['num_rep'] ?? ''), ENT_QUOTES, 'UTF-8') . '</strong> já foi usado como PO/Processo e está finalizado (todas as linhas Atendidas). Use outro número — nada foi incluído.'],
@@ -1846,11 +1931,10 @@ $flashMap = [
     'lote_sem_qtd_recebida' => ['warning', '⚠️ ' . (int) ($_GET['lote_qtd'] ?? 0) . ' linha(s) desse Processo/PO estão sem Quantidade Recebida. Preencha antes de marcar como Atendido (ou use "Assumir quantidade → Atendido") — nada foi baixado.'],
     'erro_sem_planta' => ['warning', '⚠️ Preencha a Planta desta linha antes de marcar como Atendido — sem planta a quantidade não vai para o estoque.'],
     'lote_sem_planta' => ['warning', '⚠️ ' . (int) ($_GET['lote_qtd'] ?? 0) . ' linha(s) desse Processo/PO estão sem Planta. Preencha a Planta antes de marcar como Atendido — nada foi enviado ao estoque.'],
-    'erro_dono'     => ['warning', '🔒 Seu acesso é Produção: você só pode alterar as linhas que você incluiu (Comprador = seu login).'],
     'lote_nada'     => ['warning', '⚠️ Nenhuma linha pra alterar — confira se o Processo/PO foi digitado exatamente igual, ou se as linhas já estão nessa situação.'],
     'lote_erro'     => ['danger', '❌ Não foi possível alterar a situação em lote. Informe o Processo/PO e a situação.'],
     'sinc_ok'       => [
-        (trim((string) ($_GET['sinc_semdata'] ?? '')) !== '' || trim((string) ($_GET['sinc_sempo'] ?? '')) !== '' || trim((string) ($_GET['sinc_conf'] ?? '')) !== '') ? 'warning' : 'success',
+        (trim((string) ($_GET['sinc_semdata'] ?? '')) !== '' || trim((string) ($_GET['sinc_sempo'] ?? '')) !== '' || trim((string) ($_GET['sinc_conf'] ?? '')) !== '' || trim((string) ($_GET['sinc_podif'] ?? '')) !== '') ? 'warning' : 'success',
         '🔄 Sincronização com os Processos: ' . (int) ($_GET['sinc_criadas'] ?? 0) . ' linha(s) criada(s), '
             . (int) ($_GET['sinc_compl'] ?? 0) . ' completada(s) com processo/PO, '
             . (int) ($_GET['sinc_exist'] ?? 0) . ' atualizada(s) com mudança (quantidade, preço, moeda ou planta), '
@@ -1875,6 +1959,9 @@ $flashMap = [
                 : '')
             . (trim((string) ($_GET['sinc_sempo'] ?? '')) !== ''
                 ? '<br>⚠️ Ficaram de fora por não ter PO no processo: <strong>' . htmlspecialchars((string) $_GET['sinc_sempo'], ENT_QUOTES, 'UTF-8') . '</strong> — preencha o PO em Processos e sincronize de novo.'
+                : '')
+            . (trim((string) ($_GET['sinc_podif'] ?? '')) !== ''
+                ? '<br>⚠️ <strong>Mesmo processo com PO diferente</strong> (a leitura é pelo processo — deveria ser uma linha só): <strong>' . htmlspecialchars((string) $_GET['sinc_podif'], ENT_QUOTES, 'UTF-8') . '</strong>. Confira e exclua a que sobrar.'
                 : '')
             . (trim((string) ($_GET['sinc_conf'] ?? '')) !== ''
                 ? '<br>⚠️ <strong>Resolver à mão:</strong> linha(s) <strong>Atendida(s)</strong> sobrando no mesmo processo (PO ou processo em branco) ou de processo cancelado — não foram excluídas porque já entraram no estoque: <strong>' . htmlspecialchars((string) $_GET['sinc_conf'], ENT_QUOTES, 'UTF-8') . '</strong>.'
@@ -2437,9 +2524,6 @@ $hojePeriodo = new DateTimeImmutable('today');
         <?php if ($flash !== '' && isset($flashMap[$flash])): ?>
             <div class="alert alert-<?php echo $flashMap[$flash][0]; ?> py-2"><?php echo $flashMap[$flash][1]; ?></div>
         <?php endif; ?>
-        <?php if ((int) ($_GET['lote_pulados'] ?? 0) > 0): ?>
-            <div class="alert alert-warning py-2">🔒 <?php echo (int) $_GET['lote_pulados']; ?> linha(s) desse Processo/PO são de outra pessoa e não foram alteradas (seu acesso é Produção: só as linhas que você incluiu).</div>
-        <?php endif; ?>
         <?php if (!empty($idsFiltro)): ?>
             <div class="alert alert-info py-2">🔎 Mostrando só as <?php echo count($idsFiltro); ?> linha(s) <?php echo $flash === 'planej_ok' ? 'confirmadas no Planejamento de Compras' : 'da sincronização'; ?>. <a class="alert-link" href="programacao.php">Ver tudo</a></div>
         <?php endif; ?>
@@ -2571,9 +2655,6 @@ $hojePeriodo = new DateTimeImmutable('today');
                                 <?php
                                 $estaAtendido = (int) ($row['atendido'] ?? 0) === 1;
                                 $idLinha = (int) $row['id'];
-                                // Produção: só mexe na linha que ele incluiu (ou sem Comprador gravado)
-                                $donoOk = podeAlterarRegistroDe($row['criado_por'] ?? null);
-                                $tituloDono = $donoOk ? '' : 'Linha de ' . trim((string) ($row['criado_por'] ?? '')) . ' — você só pode alterar as suas';
                                 $emEdicao = ($editando === $idLinha);
                                 $linkVoltar = '?pagina=' . $pagina . '&busca=' . urlencode($busca) . '&filtro=' . urlencode($filtro) . '&processo=' . urlencode($processoFiltro) . '&fornecedor=' . urlencode($fornecedorFiltro) . '&mes=' . urlencode($mesFiltro) . '&sync=' . urlencode($syncFiltro);
                                 ?>
@@ -2591,8 +2672,8 @@ $hojePeriodo = new DateTimeImmutable('today');
                                             <input type="hidden" name="sync_atual" value="<?php echo h($syncFiltro); ?>">
                                             <button type="submit"
                                                     class="situacao-toggle <?php echo $estaAtendido ? 'is-atendido' : 'is-pendente'; ?>"
-                                                    <?php echo ($estaAtendido || !$donoOk) ? 'disabled style="cursor: not-allowed;"' : ''; ?>
-                                                    title="<?php echo $estaAtendido ? 'Atendido — finalizado, não pode ser reaberto' : (!$donoOk ? h($tituloDono) : 'Pendente — clique para marcar como atendido (soma no estoque da planta)'); ?>">
+                                                    <?php echo $estaAtendido ? 'disabled style="cursor: not-allowed;"' : ''; ?>
+                                                    title="<?php echo $estaAtendido ? 'Atendido — finalizado, não pode ser reaberto' : 'Pendente — clique para marcar como atendido (soma no estoque da planta)'; ?>">
                                                 <span class="dot"></span>
                                                 <span class="visually-hidden"><?php echo $estaAtendido ? 'Atendido' : 'Pendente'; ?></span>
                                             </button>
@@ -2626,7 +2707,7 @@ $hojePeriodo = new DateTimeImmutable('today');
                                         <?php elseif (in_array($fzLinha['situacao'], ['pendente', 'aguardando'], true)): ?><span class="badge badge-periodo-pendente">Pendente</span>
                                         <?php endif; ?>
                                     </td>
-                                    <?php $podeEditarLinha = !$estaAtendido && $donoOk; ?>
+                                    <?php $podeEditarLinha = !$estaAtendido; ?>
                                     <td class="<?php echo $podeEditarLinha ? 'celula-editavel' : ''; ?>"
                                         <?php if ($podeEditarLinha): ?>
                                         data-id="<?php echo $idLinha; ?>" data-campo="po"
@@ -2705,27 +2786,26 @@ $hojePeriodo = new DateTimeImmutable('today');
                                     <?php else: ?>
                                         <td class="text-muted fst-italic" title="<?php echo h($compradorBomLinha !== '' ? 'Da BOM — linha incluída antes de registrar quem incluiu' : 'Sem registro de quem incluiu'); ?>"><?php echo $compradorBomLinha !== '' ? h($compradorBomLinha) : '—'; ?></td>
                                     <?php endif; ?>
-                                    <td class="text-center<?php echo $donoOk ? ' celula-editavel' : ''; ?>"
-                                        <?php if ($donoOk): ?>data-id="<?php echo $idLinha; ?>" data-campo="data_recebida"
+                                    <td class="text-center celula-editavel"
+                                        data-id="<?php echo $idLinha; ?>" data-campo="data_recebida"
                                         data-valor-bruto="<?php echo h(formatarDataBrProgramacao($row['data_recebida'] ?? null)); ?>"
-                                        title="Duplo clique para editar"<?php else: ?>title="<?php echo h($tituloDono); ?>"<?php endif; ?>
+                                        title="Duplo clique para editar"
                                     ><?php echo $row['data_recebida'] ? h((new DateTimeImmutable($row['data_recebida']))->format('d/m/Y')) : ''; ?></td>
-                                    <td class="text-center<?php echo $donoOk ? ' celula-editavel' : ''; ?>"
-                                        <?php if ($donoOk): ?>data-id="<?php echo $idLinha; ?>" data-campo="quantidade_recebida"
+                                    <td class="text-center celula-editavel"
+                                        data-id="<?php echo $idLinha; ?>" data-campo="quantidade_recebida"
                                         data-valor-bruto="<?php echo $quantidadeRecebidaLinha !== null ? h(number_format($quantidadeRecebidaLinha, 2, ',', '')) : ''; ?>"
-                                        title="Duplo clique para editar"<?php else: ?>title="<?php echo h($tituloDono); ?>"<?php endif; ?>
+                                        title="Duplo clique para editar"
                                     ><?php echo $quantidadeRecebidaLinha !== null ? number_format($quantidadeRecebidaLinha, 2, ',', '.') : '—'; ?></td>
                                     <td class="text-end text-muted js-saldo" data-saldo-id="<?php echo $idLinha; ?>" title="Calculado automaticamente: Quantidade Recebida − Quantidade">
                                         <?php echo number_format($saldoLinha, 2, ',', '.'); ?>
                                     </td>
                                     <td class="text-center">
                                         <?php $bloqueadoLinha = (int) ($row['bloqueado'] ?? 0) === 1; ?>
-                                        <button type="button" class="btn btn-sm js-bloqueio <?php echo $bloqueadoLinha ? 'btn-danger' : 'btn-outline-success'; ?>" data-id="<?php echo $idLinha; ?>"<?php echo $donoOk ? '' : ' disabled'; ?>
+                                        <button type="button" class="btn btn-sm js-bloqueio <?php echo $bloqueadoLinha ? 'btn-danger' : 'btn-outline-success'; ?>" data-id="<?php echo $idLinha; ?>"
                                             title="<?php echo $bloqueadoLinha ? 'Bloqueado: não aparece na Evolução geral nem no Detalhe do componente (o Planejamento continua considerando). Clique para liberar.' : 'Liberado: aparece na Evolução geral e no Detalhe do componente. Clique para bloquear.'; ?>"
                                             style="font-size:.72rem; padding:2px 8px; white-space:nowrap;"><?php echo $bloqueadoLinha ? '⛔ Bloqueado' : '✅ Liberado'; ?></button>
                                     </td>
                                     <td>
-                                        <?php if (!$donoOk): ?><span class="text-muted" title="<?php echo h($tituloDono); ?>">🔒</span><?php else: ?>
                                         <form method="POST" class="m-0" onsubmit="return confirm('Excluir esta programação? Essa ação não pode ser desfeita.');">
                                             <input type="hidden" name="acao" value="excluir_programacao">
                                             <input type="hidden" name="id" value="<?php echo $idLinha; ?>">
@@ -2738,7 +2818,6 @@ $hojePeriodo = new DateTimeImmutable('today');
                                             <input type="hidden" name="sync_atual" value="<?php echo h($syncFiltro); ?>">
                                             <button type="submit" class="btn-remover-linha" title="Excluir">✕</button>
                                         </form>
-                                        <?php endif; ?>
                                     </td>
                                 </tr>
                             <?php endforeach; ?>
@@ -2925,7 +3004,7 @@ $hojePeriodo = new DateTimeImmutable('today');
             })
                 .then(r => r.json())
                 .then(json => {
-                    if (!json.ok) { alert('Não foi possível excluir.'); if (botao) botao.disabled = false; return; }
+                    if (!json.ok) { alert(json.erro || 'Não foi possível excluir.'); if (botao) botao.disabled = false; return; }
                     const linha = form.closest('tr');
                     if (linha) linha.remove();
                 })
