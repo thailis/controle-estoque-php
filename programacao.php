@@ -2274,10 +2274,11 @@ if ($filtro === 'pendente') {
 // ('parcial' saiu do filtro: link antigo com filtro=parcial mostra todas as situações)
 
 if ($processoFiltro !== '') {
-    // Caixa de texto: aceita parte do código (ex.: "Y26A" ou "001")
-    $condicoes[] = "(TRIM(p.processo) LIKE ? OR TRIM(p.po) LIKE ?)";
-    $params[] = '%' . $processoFiltro . '%';
-    $params[] = '%' . $processoFiltro . '%';
+    // Caixa de texto: aceita parte do código (ex.: "Y26A" ou "001"), sem diferenciar
+    // maiúscula/minúscula (o banco compara letra a letra: "y27s1cp09" não achava "Y27S1CP09")
+    $condicoes[] = "(UPPER(TRIM(p.processo)) LIKE ? OR UPPER(TRIM(p.po)) LIKE ?)";
+    $params[] = '%' . mb_strtoupper($processoFiltro, 'UTF-8') . '%';
+    $params[] = '%' . mb_strtoupper($processoFiltro, 'UTF-8') . '%';
     $tipos .= 'ss';
 }
 
