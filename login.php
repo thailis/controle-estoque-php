@@ -69,6 +69,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         .idioma-login select { width: auto; }
         .goog-te-banner-frame, body > .skiptranslate { display: none !important; }
         body { top: 0 !important; }
+        /* Olho para mostrar/ocultar a senha */
+        .campo-senha { position: relative; }
+        .campo-senha input { padding-right: 44px; }
+        .campo-senha input::-ms-reveal, .campo-senha input::-ms-clear { display: none; } /* tira o olho nativo do Edge (fica só o nosso) */
+        .btn-olho { position: absolute; top: 50%; right: 6px; transform: translateY(-50%); border: 0; background: transparent; padding: 4px 6px; color: #6c7a89; line-height: 0; border-radius: 6px; }
+        .btn-olho:hover { color: #2f3b4a; background: #eef2f7; }
+        .btn-olho:focus-visible { outline: 2px solid #4a6cf7; }
     </style>
 </head>
 <body>
@@ -96,13 +103,39 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             </div>
             <div class="mb-3">
                 <label class="form-label" for="senha">Senha</label>
-                <input type="password" class="form-control" id="senha" name="senha" required>
+                <div class="campo-senha">
+                    <input type="password" class="form-control" id="senha" name="senha" autocomplete="current-password" required>
+                    <button type="button" class="btn-olho notranslate" id="btn-olho" aria-label="Mostrar senha" title="Mostrar senha">
+                        <svg id="olho-aberto" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                        <svg id="olho-fechado" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+                    </button>
+                </div>
             </div>
             <button type="submit" class="btn btn-primary w-100">Entrar</button>
         </form>
     </div>
     <div id="google_translate_element" style="display:none"></div>
     <script>
+        // Olho: alterna a senha entre visível e oculta
+        (function () {
+            var campo = document.getElementById('senha');
+            var botao = document.getElementById('btn-olho');
+            var aberto = document.getElementById('olho-aberto');
+            var fechado = document.getElementById('olho-fechado');
+            botao.addEventListener('click', function () {
+                var mostrar = campo.type === 'password';
+                campo.type = mostrar ? 'text' : 'password';
+                aberto.style.display = mostrar ? 'none' : '';
+                fechado.style.display = mostrar ? '' : 'none';
+                var txt = mostrar ? 'Ocultar senha' : 'Mostrar senha';
+                botao.setAttribute('aria-label', txt);
+                botao.title = txt;
+                campo.focus();
+            });
+            // Ao enviar, volta para oculta (o navegador não guarda a senha como texto)
+            campo.form.addEventListener('submit', function () { campo.type = 'password'; });
+        })();
+
         // Idioma do site: escolhido aqui no login e guardado no navegador (cookie
         // "googtrans"). Vale pra todas as telas do MRP e da Importação.
         (function () {
