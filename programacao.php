@@ -2103,7 +2103,7 @@ if (!empty($idsFiltro)) {
 // data (dd/mm/aaaa), comprador (quem incluiu ou o da BOM), descrição, PN e fornecedor
 // (da BOM). Vários termos separados por ; , ou quebra de linha (ex.: "12058499; 12058500",
 // ou colado de uma coluna do Excel) — mostra o que bate com QUALQUER um. Espaço faz
-// parte do termo (ex.: "CIE JARDIM").
+// parte do termo (ex.: "CIE JARDIM"). Não diferencia maiúsculas de minúsculas.
 if ($busca !== '') {
     $termosBusca = array_values(array_unique(array_filter(array_map('trim', preg_split('/[;,\r\n]+/', $busca)), fn($t) => $t !== '')));
     if (!empty($termosBusca)) {
@@ -2117,13 +2117,13 @@ if ($busca !== '') {
         foreach ($termosBusca as $termo) {
             $ors = [];
             foreach ($camposProg as $campoBusca) {
-                $ors[] = "COALESCE($campoBusca, '') LIKE ?";
+                $ors[] = "UPPER(COALESCE($campoBusca, '')) LIKE UPPER(?)";
                 $params[] = "%$termo%";
                 $tipos .= 's';
             }
             if ($camposBom) {
                 $ors[] = "EXISTS (SELECT 1 FROM bomnova bb WHERE TRIM(bb.codigo_componente) = TRIM(p.codigo_componente) AND ("
-                    . implode(' OR ', array_map(fn($c) => "COALESCE($c, '') LIKE ?", $camposBom)) . "))";
+                    . implode(' OR ', array_map(fn($c) => "UPPER(COALESCE($c, '')) LIKE UPPER(?)", $camposBom)) . "))";
                 foreach ($camposBom as $c) {
                     $params[] = "%$termo%";
                     $tipos .= 's';
