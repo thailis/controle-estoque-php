@@ -256,8 +256,9 @@ function detectarColunaPreco(array $cabecalhoNormalizado, int $indiceQtd): ?int
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
     exigirComprador();
     $arquivo = $_FILES['arquivo_csv']['tmp_name'];
-    // Única opção de importação: adicionar sem duplicar (Componente + Data + PO +
-    // Processo que já existe no banco é ignorado; só entram as linhas novas).
+    // Única opção de importação: adicionar sem duplicar. Chave = Componente + Processo
+    // e/ou PO (a data NÃO faz parte da chave): se a linha já existe, a DATA dela é
+    // atualizada com a da planilha; se não existe, entra como nova.
     $modo = 'sem_duplicar';
 
     if ($_FILES['arquivo_csv']['error'] !== UPLOAD_ERR_OK) {
@@ -345,12 +346,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                 // Chave de "já existe": Componente + Data + PO + Processo (vazio = vazio).
                 // Mesmo componente e data, mas com outro PO ou processo, é outro pedido → entra.
                 $idsInseridosNestaImportacao = [];
+                // Chave: Componente + Processo e/ou PO (sem a data).
+                //  - com Processo na planilha: linha do mesmo processo (qualquer PO), ou sem
+                //    processo e com a mesma PO;
+                //  - só com PO: linha com a mesma PO (sem processo, ou qualquer processo);
+                //  - sem Processo e sem PO: vale a regra antiga (Componente + Data).
+                // Várias candidatas (entrega dividida): primeiro a de mesma data, depois a de
+                // mesma PO, depois a mais antiga — e cada linha do banco só é usada uma vez
+                // por importação (Programação 1, 2, 3... casam com linhas diferentes).
                 $stmtVerifica = mysqli_prepare($conn, "
-                    SELECT id FROM programacao
-                    WHERE TRIM(codigo_componente) = ? AND data = ?
-                      AND TRIM(COALESCE(po, '')) = ? AND TRIM(COALESCE(processo, '')) = ?
-                    LIMIT 1
+                    SELECT id, data, COALESCE(atendido, 0) AS atendido FROM programacao
+                    WHERE TRIM(codigo_componente) = ?
+                      AND (
+                            (? <> '' AND UPPER(TRIM(COALESCE(processo, ''))) = UPPER(?))
+                         OR (? <> '' AND TRIM(COALESCE(po, '')) = ? AND (? = '' OR TRIM(COALESCE(processo, '')) = ''))
+                         OR (? = '' AND ? = '' AND TRIM(COALESCE(processo, '')) = '' AND TRIM(COALESCE(po, '')) = '' AND data = ?)
+                      )
+                    ORDER BY (data = ?) DESC, (TRIM(COALESCE(po, '')) = ?) DESC, id
                 ");
+                $stmtAtualizaData = mysqli_prepare($conn, "UPDATE programacao SET data = ? WHERE id = ? AND COALESCE(atendido, 0) = 0");
+                $idsUsadosNestaImportacao = [];
+                $datasAtualizadas = 0;
                 $stmtUpdate = mysqli_prepare($conn, "UPDATE programacao SET quantidade = ? WHERE id = ?");
                 // Só usada quando o CSV traz uma coluna de Preço pareada com aquele
                 // lançamento — atualiza a quantidade e o preço juntos, sem apagar o
@@ -436,24 +452,51 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                         }
 
                         $idExistente = null;
+                        $linhaExistente = null;
                         if ($modo === 'sem_duplicar' || $modo === 'atualizar') {
                             $poChave = (string) ($poLinha ?? '');
                             $processoChave = (string) ($processoLinha ?? '');
-                            mysqli_stmt_bind_param($stmtVerifica, "ssss", $codigoComponente, $data, $poChave, $processoChave);
+                            mysqli_stmt_bind_param($stmtVerifica, "sssssssssss",
+                                $codigoComponente,
+                                $processoChave, $processoChave,
+                                $poChave, $poChave, $processoChave,
+                                $processoChave, $poChave, $data,
+                                $data, $poChave);
                             mysqli_stmt_execute($stmtVerifica);
-                            $resVerifica = mysqli_stmt_get_result($stmtVerifica);
-                            $linhaExistente = mysqli_fetch_assoc($resVerifica);
-                            $idExistente = $linhaExistente['id'] ?? null;
+                            // Primeira candidata ainda não usada nesta importação (linhas
+                            // inseridas agora também não contam: repetida no próprio arquivo entra)
+                            foreach (mysqli_fetch_all(mysqli_stmt_get_result($stmtVerifica), MYSQLI_ASSOC) as $cand) {
+                                $idCand = (int) $cand['id'];
+                                if (isset($idsUsadosNestaImportacao[$idCand]) || isset($idsInseridosNestaImportacao[$idCand])) {
+                                    continue;
+                                }
+                                $linhaExistente = $cand;
+                                $idExistente = $idCand;
+                                break;
+                            }
                         }
 
-                        // Linha repetida DENTRO do próprio arquivo (ex.: mesmo componente/data/PO
-                        // com 2 quantidades) entra normalmente — só é ignorado o que já existia
-                        // no banco ANTES desta importação.
-                        if ($idExistente !== null && isset($idsInseridosNestaImportacao[(int) $idExistente])) {
-                            $idExistente = null;
-                        }
                         if ($modo === 'sem_duplicar' && $idExistente !== null) {
-                            $ignorados++;
+                            $idsUsadosNestaImportacao[$idExistente] = true;
+                            // Já existe: atualiza só a DATA (se mudou). Atendida não muda;
+                            // Produção não mexe em linha de outro usuário.
+                            $mesmaData = substr((string) $linhaExistente['data'], 0, 10) === $data;
+                            if ($mesmaData || (int) $linhaExistente['atendido'] === 1) {
+                                $ignorados++;
+                                continue;
+                            }
+                            if (bloqueioProducaoLinha($conn, $idExistente) !== null) {
+                                $ignorados++;
+                                $ignoradosProducao = ($ignoradosProducao ?? 0) + 1;
+                                continue;
+                            }
+                            mysqli_stmt_bind_param($stmtAtualizaData, 'si', $data, $idExistente);
+                            mysqli_stmt_execute($stmtAtualizaData);
+                            if (mysqli_stmt_affected_rows($stmtAtualizaData) > 0) {
+                                $datasAtualizadas++;
+                            } else {
+                                $ignorados++;
+                            }
                             continue;
                         }
 
@@ -505,12 +548,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
 
                 mysqli_stmt_close($stmtInsert);
                 mysqli_stmt_close($stmtVerifica);
+                mysqli_stmt_close($stmtAtualizaData);
                 mysqli_stmt_close($stmtUpdate);
                 mysqli_stmt_close($stmtUpdateComPreco);
 
                 $resumo = "✅ Importação concluída: $importados inserida(s)";
                 if ($atualizados > 0) $resumo .= ", $atualizados atualizada(s)";
-                if ($ignorados > 0) $resumo .= ", $ignorados ignorada(s) (já existiam" . (!empty($ignoradosProducao) ? "; $ignoradosProducao delas de outro usuário — Produção só atualiza as próprias linhas" : '') . ")";
+                if ($datasAtualizadas > 0) $resumo .= ", $datasAtualizadas com a data atualizada (já existiam)";
+                if ($ignorados > 0) $resumo .= ", $ignorados ignorada(s) (já existiam com a mesma data, ou Atendidas" . (!empty($ignoradosProducao) ? "; $ignoradosProducao delas de outro usuário — Produção só atualiza as próprias linhas" : '') . ")";
                 $resumo .= ", $erros erro(s).";
                 $mensagens[] = $resumo;
                 }
@@ -1866,7 +1911,7 @@ $busca  = isset($_GET['busca']) ? trim($_GET['busca']) : '';
 // Ao ENTRAR na tela (sem o parâmetro na URL), já abre filtrando só as Pendentes.
 // Se o usuário escolher "Todas as situações" ou "Atendido", o parâmetro vem na URL
 // (mesmo vazio) e a escolha dele é respeitada.
-$filtro = isset($_GET['filtro']) ? trim($_GET['filtro']) : 'pendente'; // '', 'pendente', 'atendido', 'parcial' (PO em branco)
+$filtro = isset($_GET['filtro']) ? trim($_GET['filtro']) : 'pendente'; // '', 'pendente', 'atendido'
 $processoFiltro = isset($_GET['processo']) ? trim($_GET['processo']) : '';
 $fornecedorFiltro = isset($_GET['fornecedor']) ? trim($_GET['fornecedor']) : '';
 // Filtro de mês pela coluna Data (formato AAAA-MM, vindo do <input type="month">)
@@ -2024,16 +2069,39 @@ if (!empty($idsFiltro)) {
     $porPagina = 500; // mostra tudo numa página só
 }
 
-// Busca por componente — aceita VÁRIOS de uma vez, separados por ; , espaço
-// ou quebra de linha (ex.: "12058499; 12058500" ou colado de uma coluna do Excel).
+// Busca LIVRE — procura em qualquer coluna: componente, PO, processo, planta, moeda,
+// data (dd/mm/aaaa), comprador (quem incluiu ou o da BOM), descrição, PN e fornecedor
+// (da BOM). Vários termos separados por ; , ou quebra de linha (ex.: "12058499; 12058500",
+// ou colado de uma coluna do Excel) — mostra o que bate com QUALQUER um. Espaço faz
+// parte do termo (ex.: "CIE JARDIM").
 if ($busca !== '') {
-    $termosBusca = array_values(array_unique(array_filter(array_map('trim', preg_split('/[;,\s]+/', $busca)), fn($t) => $t !== '')));
+    $termosBusca = array_values(array_unique(array_filter(array_map('trim', preg_split('/[;,\r\n]+/', $busca)), fn($t) => $t !== '')));
     if (!empty($termosBusca)) {
-        $condicoes[] = '(' . implode(' OR ', array_fill(0, count($termosBusca), 'p.codigo_componente LIKE ?')) . ')';
-        foreach ($termosBusca as $termo) {
-            $params[] = "%$termo%";
-            $tipos .= 's';
+        $camposProg = ["p.codigo_componente", "p.po", "p.processo", "p.planta", "p.moeda", "DATE_FORMAT(p.data, '%d/%m/%Y')"];
+        if (programacaoTemCriadoPor($conn)) { $camposProg[] = 'p.criado_por'; }
+        $camposBom = [];
+        foreach (['descricao', 'pn', 'fornecedor', 'comprador'] as $colBomBusca) {
+            if (tabelaTemColunaMrp($conn, 'bomnova', $colBomBusca)) { $camposBom[] = 'bb.' . $colBomBusca; }
         }
+        $partesTermo = [];
+        foreach ($termosBusca as $termo) {
+            $ors = [];
+            foreach ($camposProg as $campoBusca) {
+                $ors[] = "COALESCE($campoBusca, '') LIKE ?";
+                $params[] = "%$termo%";
+                $tipos .= 's';
+            }
+            if ($camposBom) {
+                $ors[] = "EXISTS (SELECT 1 FROM bomnova bb WHERE TRIM(bb.codigo_componente) = TRIM(p.codigo_componente) AND ("
+                    . implode(' OR ', array_map(fn($c) => "COALESCE($c, '') LIKE ?", $camposBom)) . "))";
+                foreach ($camposBom as $c) {
+                    $params[] = "%$termo%";
+                    $tipos .= 's';
+                }
+            }
+            $partesTermo[] = '(' . implode(' OR ', $ors) . ')';
+        }
+        $condicoes[] = '(' . implode(' OR ', $partesTermo) . ')';
     }
 }
 
@@ -2041,10 +2109,8 @@ if ($filtro === 'pendente') {
     $condicoes[] = "(p.atendido = 0 OR p.atendido IS NULL)";
 } elseif ($filtro === 'atendido') {
     $condicoes[] = "p.atendido = 1";
-} elseif ($filtro === 'parcial') {
-    // Parcial = pedidos com a PO em branco (qualquer situação)
-    $condicoes[] = "TRIM(COALESCE(p.po, '')) = ''";
 }
+// ('parcial' saiu do filtro: link antigo com filtro=parcial mostra todas as situações)
 
 if ($processoFiltro !== '') {
     // Caixa de texto: aceita parte do código (ex.: "Y26A" ou "001")
@@ -2409,7 +2475,7 @@ $hojePeriodo = new DateTimeImmutable('today');
                         </div>
 
                         <input type="hidden" name="modo" value="sem_duplicar">
-                        <p class="small text-muted mb-1"><strong>Adicionar sem duplicar</strong> — só entram as linhas novas. Se já existir no banco uma linha com o mesmo Componente + Data + PO + Processo, ela é ignorada.</p>
+                        <p class="small text-muted mb-1"><strong>Adicionar sem duplicar</strong> — a chave é <strong>Componente + Processo e/ou PO</strong>. Se a linha já existir no banco, a <strong>data é atualizada</strong> com a da planilha (linha Atendida não muda); se não existir, entra como nova.</p>
 
                         <button type="submit" class="btn btn-primary mt-2">Importar</button>
                     </form>
@@ -2540,7 +2606,7 @@ $hojePeriodo = new DateTimeImmutable('today');
         <div class="card p-2 mb-3">
             <form method="GET" class="row g-2 align-items-center">
                 <div class="col-auto flex-grow-1">
-                    <input type="text" name="busca" class="form-control" placeholder="Buscar componente(s) — vários: 12058499; 12058500" value="<?php echo h($busca); ?>">
+                    <input type="text" name="busca" class="form-control" placeholder="Buscar qualquer coisa (componente, PO, processo, descrição, comprador...) — vários: 12058499; 12058500" value="<?php echo h($busca); ?>">
                 </div>
                 <div class="col-auto">
                     <input type="text" name="processo" class="form-control form-control-sm" placeholder="PO ou processo..." list="lista-processos" autocomplete="off" value="<?php echo h($processoFiltro); ?>" onchange="this.form.submit()">
@@ -2589,7 +2655,6 @@ $hojePeriodo = new DateTimeImmutable('today');
                         <option value="" <?php echo $filtro === '' ? 'selected' : ''; ?>>Todas as situações</option>
                         <option value="pendente" <?php echo $filtro === 'pendente' ? 'selected' : ''; ?>>Pendente</option>
                         <option value="atendido" <?php echo $filtro === 'atendido' ? 'selected' : ''; ?>>Atendido</option>
-                        <option value="parcial" <?php echo $filtro === 'parcial' ? 'selected' : ''; ?> title="Pedidos com a PO em branco">Parcial (sem PO)</option>
                     </select>
                 </div>
                 <div class="col-auto">
