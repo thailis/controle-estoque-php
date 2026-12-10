@@ -1287,6 +1287,8 @@ switch ($_GET['sim'] ?? '') {
             .tabela-atencao { table-layout: fixed; width: 100%; min-width: 1100px; }
             .tabela-atencao td.cel-corta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
             .tabela-atencao td, .tabela-atencao th { padding-left: 8px; padding-right: 8px; }
+            /* Linha fica azul ao passar o mouse — igual à tabela "Compras necessárias" (.mrp-table) */
+            .tabela-atencao tbody tr:hover > * { background: #f7faff; }
         </style>
         <?php if (!empty($atencaoPlanej)):
             $pendAt = count(array_filter($atencaoPlanej, fn($a) => empty($a['decisao']))); ?>
