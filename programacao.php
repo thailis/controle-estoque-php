@@ -2530,7 +2530,7 @@ $hojePeriodo = new DateTimeImmutable('today');
            navegador distribuía sozinho e algumas colunas ficavam largas demais
            (PO, Descrição) e outras espremidas. Texto maior que a coluna vira "…"
            e aparece inteiro passando o mouse. */
-        .tabela-programacao { table-layout: fixed; width: 100%; min-width: 2030px; }
+        .tabela-programacao { table-layout: fixed; width: 100%; min-width: 2050px; }
         /* Menos padding lateral nesta tabela: datas e números cabem inteiros, sem "…" */
         .tabela-programacao.table.table-sm > :not(caption) > * > * { padding: 9px 8px; }
         .tabela-programacao > tbody > tr > td { overflow: hidden; text-overflow: ellipsis; }
@@ -2802,9 +2802,9 @@ $hojePeriodo = new DateTimeImmutable('today');
             <div class="card-body table-responsive">
                 <table class="table table-hover table-sm tabela-programacao">
                     <colgroup>
-                        <col style="width: 110px"> <!-- Situação -->
-                        <col style="width: 95px"> <!-- Período -->
-                        <col style="width: 130px"> <!-- PO -->
+                        <col style="width: 72px"> <!-- Situação -->
+                        <col style="width: 88px"> <!-- Período -->
+                        <col style="width: 195px"> <!-- PO -->
                         <col style="width: 115px"> <!-- Processo -->
                         <col style="width: 65px"> <!-- Planta -->
                         <col style="width: 105px"> <!-- Componente -->
