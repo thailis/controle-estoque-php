@@ -69,7 +69,9 @@ if ($temTabelaAtencao && $_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POS
     $idProgAt = null;
     if ($codAt !== '' && $dataAtObj && ($_POST['acao'] === 'atencao_desfazer' || $faltaAt > 0)) {
         $dataAt = $dataAtObj->format('Y-m-d');
-        if ($_POST['acao'] === 'atencao_aceitar') {
+        if ($_POST['acao'] !== 'atencao_desfazer' && !componenteLiberadoCompradorBom($codAt)) {
+            $flashAt = 'comprador_bom';
+        } elseif ($_POST['acao'] === 'atencao_aceitar') {
             if ($plantaAt === '' || str_contains($plantaAt, ',')) {
                 $flashAt = 'sem_planta';
             } else {
@@ -92,7 +94,7 @@ if ($temTabelaAtencao && $_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POS
         } else {
             $flashAt = $_POST['acao'] === 'atencao_ignorar' ? 'ignorado' : 'desfeito';
         }
-        if ($flashAt !== 'sem_planta') {
+        if ($flashAt !== 'sem_planta' && $flashAt !== 'comprador_bom') {
             $acaoGravar = ['atencao_aceitar' => 'aceitar', 'atencao_ignorar' => 'ignorar', 'atencao_desfazer' => 'desfazer'][$_POST['acao']];
             $stmtD = mysqli_prepare($conn, "INSERT INTO atencao_decisao (codigo_componente, planta, data_ruptura, falta, acao, usuario, criado_em, programacao_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
             mysqli_stmt_bind_param($stmtD, 'sssdsssi', $codAt, $plantaAt, $dataAt, $faltaAt, $acaoGravar, $loginAt, $agoraAt, $idProgAt);
@@ -138,6 +140,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POST['acao'] ?? '', ['si
         $dataSel = DateTimeImmutable::createFromFormat('!Y-m-d', trim($dSel));
         $qtdSel = (float) $qSel;
         if ($cSel === '' || !$dataSel || $qtdSel <= 0) { continue; }
+        // Produção: só componentes em que ela é a compradora na BOM
+        if (!componenteLiberadoCompradorBom($cSel)) { $foraCompradorSim = ($foraCompradorSim ?? 0) + 1; continue; }
         $itensSim[] = ['codigo' => $cSel, 'planta' => trim($pSel), 'data' => $dataSel->format('Y-m-d'), 'quantidade' => $qtdSel];
     }
 
@@ -490,7 +494,10 @@ try {
     mysqli_stmt_execute($stmtComponentes);
     $resComponentes = mysqli_stmt_get_result($stmtComponentes);
     $componentes = [];
+    // Produção: só vê os componentes em que é a compradora na BOM (Evolução/Detalhe continuam com tudo)
+    $restricaoCompradorPlanej = componentesLiberadosCompradorBom() !== null;
     while ($linha = mysqli_fetch_assoc($resComponentes)) {
+        if (!componenteLiberadoCompradorBom((string) $linha['codigo_componente'])) { continue; }
         $componentes[$linha['codigo_componente']] = $linha;
     }
     mysqli_stmt_close($stmtComponentes);
@@ -1010,7 +1017,7 @@ try {
         usort($atencaoPlanej, fn($a, $b) => [!empty($a['decisao']), $b['falta']] <=> [!empty($b['decisao']), $a['falta']]);
 
         // "O que mudou desde o último dia": compara as sugestões de hoje com a última foto
-        $mudancas = compararFotoPlanejamento($conn, $fotoAtual, $hoje, array_map('strval', array_keys($componentes)), $programacaoBruta, $busca === '' && $fornecedor === '' && $projeto === '');
+        $mudancas = compararFotoPlanejamento($conn, $fotoAtual, $hoje, array_map('strval', array_keys($componentes)), $programacaoBruta, $busca === '' && $fornecedor === '' && $projeto === '' && !$restricaoCompradorPlanej);
     }
 
     // Exportação CSV: usa os mesmos resultados já calculados e filtrados
@@ -1214,6 +1221,9 @@ switch ($_GET['sim'] ?? '') {
             </form>
         </section>
 
+        <?php if (componentesLiberadosCompradorBom() !== null): ?>
+            <div class="alert alert-info py-2 small">🔒 Acesso Produção: aparecem só os componentes em que você é o <strong>Comprador na BOM</strong><?php echo nomesCompradorBomUsuario() ? ' (' . h(implode(', ', nomesCompradorBomUsuario())) . ')' : ' — seu usuário ainda não tem esse nome configurado (peça a um Administrador em Usuários)'; ?>. Na Evolução geral e no Detalhe você continua vendo todos.</div>
+        <?php endif; ?>
         <?php if ($avisoSim !== null): ?>
             <div class="alert alert-<?php echo h($avisoSim[0]); ?> py-2" role="alert"><?php echo $avisoSim[1]; ?></div>
         <?php endif; ?>
@@ -1294,7 +1304,7 @@ switch ($_GET['sim'] ?? '') {
             $pendAt = count(array_filter($atencaoPlanej, fn($a) => empty($a['decisao']))); ?>
         <details class="table-card mb-4 p-3" id="atencao"<?php echo isset($_GET['at']) ? ' open' : ''; ?>>
             <summary class="fw-bold" style="cursor:pointer">⚠️ Atenção — fora do lead time</summary>
-            <?php $msgAt = ['ignorado' => ['secondary', 'Marcado como ignorado.'], 'desfeito' => ['secondary', 'Decisão desfeita — voltou a pendente.'], 'sem_planta' => ['warning', 'Componente em mais de uma planta sem planta definida: lance pela Programação.'], 'erro' => ['danger', 'Não foi possível registrar.']][$_GET['at'] ?? ''] ?? null;
+            <?php $msgAt = ['ignorado' => ['secondary', 'Marcado como ignorado.'], 'desfeito' => ['secondary', 'Decisão desfeita — voltou a pendente.'], 'sem_planta' => ['warning', 'Componente em mais de uma planta sem planta definida: lance pela Programação.'], 'comprador_bom' => ['warning', mensagemCompradorBom()], 'erro' => ['danger', 'Não foi possível registrar.']][$_GET['at'] ?? ''] ?? null;
             if ($msgAt): ?><div class="alert alert-<?php echo $msgAt[0]; ?> py-1 px-2 mt-2 mb-0 small"><?php echo h($msgAt[1]); ?></div><?php endif; ?>
             <?php if (!$temTabelaAtencao): ?><div class="alert alert-warning py-1 px-2 mt-2 mb-0 small">Falta criar a tabela <code>atencao_decisao</code> no banco para usar Aceitar / Ignorar.</div><?php endif; ?>
             <p class="small text-muted mt-2 mb-2"><?php echo count($atencaoPlanej); ?> componente(s) com saldo negativo antes da primeira compra possível chegar (hoje + Lead Time + Transit Time)<?php echo $pendAt < count($atencaoPlanej) ? ' — ' . $pendAt . ' pendente(s)' : ''; ?>. <strong>Chegar até</strong> = 1º dia com saldo negativo (estoque + programação − demanda). <strong>Aceitar</strong> cria a linha na Programação (só a falta, nessa data) e abre a Programação pra pôr a PO. <strong>Ignorar</strong> vale até a situação mudar (falta maior ou ruptura mais cedo).</p>

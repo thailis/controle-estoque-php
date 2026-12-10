@@ -141,6 +141,8 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'buscar_processo_programacao') {
         mysqli_stmt_execute($stmt);
         $res = mysqli_stmt_get_result($stmt);
         while ($linha = mysqli_fetch_assoc($res)) {
+            // Produção: item de outro comprador na BOM não entra no pedido
+            if (!componenteLiberadoCompradorBom((string) ($linha['codigo_componente'] ?? ''))) { continue; }
             $paramsRelease = parametrosReleasePo($conn, trim((string) ($linha['codigo_componente'] ?? '')));
             $itens[] = $paramsRelease + [
                 'part' => (string) ($linha['codigo_componente'] ?? ''),
@@ -180,6 +182,16 @@ if ($resProcessosProgramacao) {
     while ($linhaProc = mysqli_fetch_assoc($resProcessosProgramacao)) {
         $processosProgramacao[] = $linhaProc['processo'];
     }
+}
+// Produção: só as POs em que TODOS os itens em aberto são de componentes em que ela é a
+// compradora na BOM (não monta pedido com item de outro comprador)
+if (componentesLiberadosCompradorBom() !== null && !empty($processosProgramacao)) {
+    $posBloqueadas = [];
+    $resItensPo = mysqli_query($conn, "SELECT DISTINCT TRIM(po) AS po, TRIM(codigo_componente) AS c FROM programacao WHERE po IS NOT NULL AND TRIM(po) <> '' AND COALESCE(atendido, 0) = 0");
+    while ($resItensPo && ($li = mysqli_fetch_assoc($resItensPo))) {
+        if (!componenteLiberadoCompradorBom((string) $li['c'])) { $posBloqueadas[$li['po']] = true; }
+    }
+    $processosProgramacao = array_values(array_filter($processosProgramacao, fn($po) => !isset($posBloqueadas[$po])));
 }
 ?>
 <!DOCTYPE html>
@@ -1072,7 +1084,7 @@ if ($resProcessosProgramacao) {
             const processo = POS_PROGRAMACAO[digitado.toUpperCase()];
             if (!processo) {
                 document.title = 'PO_' + digitado.replace(/\s+/g, '_');
-                aviso.textContent = 'PO não está em aberto na Programação — preencha os itens à mão';
+                aviso.textContent = <?php echo json_encode(componentesLiberadosCompradorBom() !== null ? 'PO não está em aberto na Programação (ou tem item de outro comprador na BOM) — preencha os itens à mão' : 'PO não está em aberto na Programação — preencha os itens à mão'); ?>;
                 return;
             }
             campoPo.value = processo;

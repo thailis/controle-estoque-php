@@ -32,37 +32,56 @@ if (session_status() === PHP_SESSION_NONE) {
 // Telas da Importação: a $conn delas é do banco da Importação, então abre uma conexão
 // rápida com o banco do MRP (variáveis DB_*, as mesmas do conexao.php do MRP).
 // Se o banco não responder, segue com o perfil que já estava na sessão (não derruba a tela).
+// Conexão com o banco do MRP (usuarios, bomnova). Nas telas do MRP é a própria $conn;
+// nas da Importação abre uma conexão rápida com as variáveis DB_* (fechada no fim).
+function conexaoMrpAuth(): ?mysqli
+{
+    static $c = false;
+    if ($c !== false) {
+        return $c;
+    }
+    $c = null;
+    $script = str_replace('\\', '/', (string) ($_SERVER['SCRIPT_FILENAME'] ?? ''));
+    if (!str_contains($script, '/importacao/') && isset($GLOBALS['conn']) && $GLOBALS['conn'] instanceof mysqli) {
+        return $c = $GLOBALS['conn'];
+    }
+    try {
+        $host = getenv('DB_HOST') ?: '';
+        $user = getenv('DB_USER') ?: '';
+        if ($host === '' || $user === '') {
+            return null;
+        }
+        $x = mysqli_init();
+        mysqli_options($x, MYSQLI_OPT_CONNECT_TIMEOUT, 5);
+        mysqli_ssl_set($x, null, null, getenv('DB_SSL_CA') ?: '/etc/ssl/certs/ca-certificates.crt', null, null);
+        if (@mysqli_real_connect($x, $host, $user, getenv('DB_PASSWORD') ?: '', getenv('DB_NAME') ?: 'controle_mrp', (int) (getenv('DB_PORT') ?: 4000), null, MYSQLI_CLIENT_SSL)) {
+            mysqli_set_charset($x, 'utf8mb4');
+            $c = $x;
+        }
+    } catch (Throwable $e) {
+        $c = null;
+    }
+    return $c;
+}
+
 function atualizarPerfilDaSessao(): void
 {
     if (PHP_SAPI === 'cli' || empty($_SESSION['usuario_id'])) {
         return;
     }
-    $script = str_replace('\\', '/', (string) ($_SERVER['SCRIPT_FILENAME'] ?? ''));
-    $ehImportacao = str_contains($script, '/importacao/');
-    $connPerfil = null;
-    $fecharConexao = false;
     try {
-        if (!$ehImportacao && isset($GLOBALS['conn']) && $GLOBALS['conn'] instanceof mysqli) {
-            $connPerfil = $GLOBALS['conn'];
-        } else {
-            $host = getenv('DB_HOST') ?: '';
-            $user = getenv('DB_USER') ?: '';
-            if ($host === '' || $user === '') {
-                return;
-            }
-            $c = mysqli_init();
-            mysqli_options($c, MYSQLI_OPT_CONNECT_TIMEOUT, 5);
-            mysqli_ssl_set($c, null, null, getenv('DB_SSL_CA') ?: '/etc/ssl/certs/ca-certificates.crt', null, null);
-            if (!@mysqli_real_connect($c, $host, $user, getenv('DB_PASSWORD') ?: '', getenv('DB_NAME') ?: 'controle_mrp', (int) (getenv('DB_PORT') ?: 4000), null, MYSQLI_CLIENT_SSL)) {
-                return;
-            }
-            mysqli_set_charset($c, 'utf8mb4');
-            $connPerfil = $c;
-            $fecharConexao = true;
+        $connPerfil = conexaoMrpAuth();
+        if ($connPerfil === null) {
+            return;
         }
-
         $idUsuario = (int) $_SESSION['usuario_id'];
-        $stmt = mysqli_prepare($connPerfil, "SELECT nome, papel, ativo FROM usuarios WHERE id = ?");
+        // comprador_bom = nome do usuário na coluna Comprador da BOM (perfil Produção)
+        $temCompBom = false;
+        try {
+            $resCol = mysqli_query($connPerfil, "SHOW COLUMNS FROM usuarios LIKE 'comprador_bom'");
+            $temCompBom = $resCol && mysqli_num_rows($resCol) > 0;
+        } catch (Throwable $e) { $temCompBom = false; }
+        $stmt = mysqli_prepare($connPerfil, "SELECT nome, papel, ativo" . ($temCompBom ? ", comprador_bom" : ", NULL AS comprador_bom") . " FROM usuarios WHERE id = ?");
         mysqli_stmt_bind_param($stmt, 'i', $idUsuario);
         mysqli_stmt_execute($stmt);
         $usuarioBanco = mysqli_fetch_assoc(mysqli_stmt_get_result($stmt));
@@ -70,10 +89,6 @@ function atualizarPerfilDaSessao(): void
     } catch (Throwable $e) {
         error_log('atualizarPerfilDaSessao: ' . $e->getMessage());
         return; // banco fora: mantém o perfil da sessão
-    } finally {
-        if ($fecharConexao && $connPerfil instanceof mysqli) {
-            @mysqli_close($connPerfil);
-        }
     }
 
     // Excluído ou desativado: sai na hora
@@ -93,6 +108,7 @@ function atualizarPerfilDaSessao(): void
 
     $_SESSION['papel'] = (string) $usuarioBanco['papel'];
     $_SESSION['usuario_nome'] = (string) $usuarioBanco['nome'];
+    $_SESSION['comprador_bom'] = trim((string) ($usuarioBanco['comprador_bom'] ?? ''));
 }
 atualizarPerfilDaSessao();
 
@@ -271,6 +287,73 @@ function exigirAdministrador(): void
         http_response_code(403);
         die('Só Administradores podem gerenciar usuários.');
     }
+}
+
+// ---------- Produção compra só os itens dela (coluna Comprador da BOM) ----------
+// Usuário Produção tem um "Comprador na BOM" (tela Usuários; pode ter vários nomes
+// separados por vírgula). Ele só vê no Planejamento e só inclui na Programação,
+// Pedido de Compra e Processos os componentes em que a BOM tem esse comprador.
+// Componente com vários compradores na BOM: qualquer um deles pode. Sem nome
+// configurado, a Produção não tem nenhum componente liberado.
+// Comprador e Administrador: sem restrição (as funções devolvem "tudo liberado").
+function restringeCompradorBom(): bool
+{
+    return ehProducao();
+}
+
+function nomesCompradorBomUsuario(): array
+{
+    $txt = (string) ($_SESSION['comprador_bom'] ?? '');
+    return array_values(array_unique(array_filter(array_map(fn($n) => mb_strtoupper(trim($n), 'UTF-8'), preg_split('/[;,]+/', $txt)), fn($n) => $n !== '')));
+}
+
+// Códigos de componente liberados para o usuário (null = todos liberados).
+function componentesLiberadosCompradorBom(): ?array
+{
+    static $cache = null;
+    if (!restringeCompradorBom()) {
+        return null;
+    }
+    if ($cache !== null) {
+        return $cache;
+    }
+    $cache = [];
+    $nomes = nomesCompradorBomUsuario();
+    $c = conexaoMrpAuth();
+    if (empty($nomes) || $c === null) {
+        return $cache;
+    }
+    try {
+        $ph = implode(',', array_fill(0, count($nomes), '?'));
+        $stmt = mysqli_prepare($c, "SELECT DISTINCT TRIM(codigo_componente) AS cod FROM bomnova
+            WHERE codigo_componente IS NOT NULL AND TRIM(codigo_componente) <> '' AND UPPER(TRIM(comprador)) IN ($ph)");
+        mysqli_stmt_bind_param($stmt, str_repeat('s', count($nomes)), ...$nomes);
+        mysqli_stmt_execute($stmt);
+        foreach (mysqli_fetch_all(mysqli_stmt_get_result($stmt), MYSQLI_ASSOC) as $l) {
+            $cache[mb_strtoupper((string) $l['cod'], 'UTF-8')] = true;
+        }
+        mysqli_stmt_close($stmt);
+    } catch (Throwable $e) {
+        error_log('componentesLiberadosCompradorBom: ' . $e->getMessage());
+    }
+    return $cache;
+}
+
+function componenteLiberadoCompradorBom(?string $codigo): bool
+{
+    $lib = componentesLiberadosCompradorBom();
+    if ($lib === null) {
+        return true;
+    }
+    return isset($lib[mb_strtoupper(trim((string) $codigo), 'UTF-8')]);
+}
+
+function mensagemCompradorBom(string $codigo = ''): string
+{
+    $nomes = nomesCompradorBomUsuario();
+    return '🔒 Seu acesso é Produção: só pode comprar componentes em que você é o Comprador na BOM'
+        . ($codigo !== '' ? ' (' . $codigo . ' é de outro comprador)' : '')
+        . (empty($nomes) ? ' — seu usuário ainda não tem "Comprador na BOM" configurado (peça a um Administrador).' : '.');
 }
 
 function nomeUsuarioLogado(): string

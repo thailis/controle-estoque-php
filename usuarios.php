@@ -14,6 +14,34 @@ function h(mixed $valor): string
 $mensagens = [];
 $erros = [];
 
+// Coluna "Comprador na BOM" (perfil Produção só compra os itens desse comprador)
+$temCompradorBom = false;
+try {
+    $resColCb = mysqli_query($conn, "SHOW COLUMNS FROM usuarios LIKE 'comprador_bom'");
+    $temCompradorBom = $resColCb && mysqli_num_rows($resColCb) > 0;
+} catch (Throwable $e) { $temCompradorBom = false; }
+
+// Nomes que existem na coluna Comprador da BOM (sugestões do campo)
+$compradoresNaBom = [];
+try {
+    $resCbBom = mysqli_query($conn, "SELECT DISTINCT UPPER(TRIM(comprador)) AS c FROM bomnova WHERE comprador IS NOT NULL AND TRIM(comprador) <> '' ORDER BY c");
+    while ($resCbBom && ($lcb = mysqli_fetch_assoc($resCbBom))) { $compradoresNaBom[] = $lcb['c']; }
+} catch (Throwable $e) { $compradoresNaBom = []; }
+
+// Salvar o "Comprador na BOM" de um usuário (vários nomes: separe com vírgula)
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'salvar_comprador_bom' && $temCompradorBom) {
+    exigirAdministrador();
+    $id = (int) ($_POST['id'] ?? 0);
+    $nomesCb = array_values(array_unique(array_filter(array_map(fn($n) => mb_strtoupper(trim($n), 'UTF-8'), preg_split('/[;,]+/', (string) ($_POST['comprador_bom'] ?? ''))), fn($n) => $n !== '')));
+    $valorCb = $nomesCb ? mb_substr(implode(', ', $nomesCb), 0, 200) : null;
+    $stmt = mysqli_prepare($conn, "UPDATE usuarios SET comprador_bom = ? WHERE id = ?");
+    mysqli_stmt_bind_param($stmt, 'si', $valorCb, $id);
+    mysqli_stmt_execute($stmt);
+    mysqli_stmt_close($stmt);
+    $foraDaBom = array_diff($nomesCb, $compradoresNaBom);
+    $mensagens[] = 'Comprador na BOM atualizado.' . ($foraDaBom ? ' Atenção: ' . implode(', ', $foraDaBom) . ' não aparece na coluna Comprador da BOM.' : '');
+}
+
 // Criar novo usuário
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'criar') {
     exigirAdministrador();
@@ -88,7 +116,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'redefin
 }
 
 $usuarios = [];
-$res = mysqli_query($conn, "SELECT id, nome, usuario, papel, ativo, criado_em FROM usuarios ORDER BY nome");
+$res = mysqli_query($conn, "SELECT id, nome, usuario, papel, ativo, criado_em" . ($temCompradorBom ? ", comprador_bom" : ", NULL AS comprador_bom") . " FROM usuarios ORDER BY nome");
 while ($linha = mysqli_fetch_assoc($res)) {
     $usuarios[] = $linha;
 }
@@ -162,6 +190,14 @@ while ($linha = mysqli_fetch_assoc($res)) {
             </form>
         </section>
 
+        <?php if (!$temCompradorBom): ?>
+            <div class="alert alert-warning py-2">Para usar o <strong>Comprador na BOM</strong> (Produção só compra os itens dela), rode uma vez no banco:
+                <code>ALTER TABLE usuarios ADD COLUMN comprador_bom VARCHAR(200) NULL;</code></div>
+        <?php endif; ?>
+        <datalist id="lista-compradores-bom">
+            <?php foreach ($compradoresNaBom as $cbOp): ?><option value="<?php echo h($cbOp); ?>"><?php endforeach; ?>
+        </datalist>
+
         <section class="table-card">
             <div class="table-toolbar">
                 <div>
@@ -175,6 +211,7 @@ while ($linha = mysqli_fetch_assoc($res)) {
                         <th>Nome</th>
                         <th>Usuário</th>
                         <th>Papel</th>
+                        <th title="Só vale para o perfil Produção: ele só vê no Planejamento e só compra (Programação, Pedido de Compra, Processos) os componentes em que a BOM tem este comprador. Vários: separe com vírgula.">Comprador na BOM</th>
                         <th>Status</th>
                         <th>Redefinir senha</th>
                         <th></th>
@@ -196,6 +233,18 @@ while ($linha = mysqli_fetch_assoc($res)) {
                                         <option value="administrador" <?php echo $u['papel'] === 'administrador' ? 'selected' : ''; ?>>Administrador</option>
                                     </select>
                                 </form>
+                            </td>
+                            <td>
+                                <?php if ($temCompradorBom): ?>
+                                <form method="POST" class="d-flex gap-2 align-items-center">
+                                    <input type="hidden" name="acao" value="salvar_comprador_bom">
+                                    <input type="hidden" name="id" value="<?php echo (int) $u['id']; ?>">
+                                    <input type="text" name="comprador_bom" list="lista-compradores-bom" class="form-control form-control-sm" style="width:170px;"
+                                           value="<?php echo h($u['comprador_bom'] ?? ''); ?>" placeholder="<?php echo $u['papel'] === 'producao' ? 'ex.: MANU' : 'só p/ Produção'; ?>">
+                                    <button type="submit" class="btn btn-sm btn-outline-secondary">Salvar</button>
+                                </form>
+                                <?php if ($u['papel'] === 'producao' && trim((string) ($u['comprador_bom'] ?? '')) === ''): ?><small class="text-danger">Sem nome: não compra nada</small><?php endif; ?>
+                                <?php else: ?><span class="text-muted">—</span><?php endif; ?>
                             </td>
                             <td>
                                 <form method="POST" class="d-inline">

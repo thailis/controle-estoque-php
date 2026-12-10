@@ -396,6 +396,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                         $mensagens[] = "⚠️ Linha $linhaNum ignorada: componente vazio.";
                         continue;
                     }
+                    // Produção: só importa componentes em que é a compradora na BOM
+                    if (!componenteLiberadoCompradorBom($codigoComponente)) {
+                        $foraCompradorCsv[$codigoComponente] = true;
+                        continue;
+                    }
                     $processoLinha = $indiceProcesso !== null ? trim($linha[$indiceProcesso] ?? '') : '';
                     $processoLinha = $processoLinha !== '' ? $processoLinha : null;
                     $poLinha = $indicePo !== null ? trim($linha[$indicePo] ?? '') : '';
@@ -586,6 +591,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                 mysqli_stmt_close($stmtUpdate);
                 mysqli_stmt_close($stmtUpdateComPreco);
 
+                if (!empty($foraCompradorCsv)) {
+                    $mensagens[] = '🔒 ' . count($foraCompradorCsv) . ' componente(s) de outro comprador na BOM não importado(s) (acesso Produção): ' . implode(', ', array_slice(array_keys($foraCompradorCsv), 0, 20)) . (count($foraCompradorCsv) > 20 ? '…' : '') . '.';
+                }
                 $resumo = "✅ Importação concluída: $importados inserida(s)";
                 if ($atualizados > 0) $resumo .= ", $atualizados atualizada(s)";
                 if ($somadas > 0) $resumo .= ", $somadas linha(s) repetida(s) no arquivo (mesmo componente e data) somada(s) na quantidade";
@@ -1670,7 +1678,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'inserir
     }
 
     $flash = 'erro_dados';
-    if ($dataManualRetroativa) {
+    if ($componenteManual !== '' && !componenteLiberadoCompradorBom($componenteManual)) {
+        $flash = 'erro_comprador_bom';
+    } elseif ($dataManualRetroativa) {
         $flash = 'erro_data_retroativa';
     } elseif ($linhaSomar !== null && !empty($linhaSomar['bloqueada'])) {
         $flash = 'erro_producao';
@@ -1778,6 +1788,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_ed
         mysqli_stmt_close($stmtBom);
         if ($codBom === null) {
             echo json_encode(['ok' => false, 'erro' => 'Componente ' . $valor . ' não está na BOM.']);
+            exit;
+        }
+        if (!componenteLiberadoCompradorBom($codBom)) {
+            echo json_encode(['ok' => false, 'erro' => mensagemCompradorBom($codBom)]);
             exit;
         }
         $stmt = mysqli_prepare($conn, "UPDATE programacao SET codigo_componente = ? WHERE id = ?");
@@ -2062,6 +2076,7 @@ $flashMap = [
     'erro_producao_sinc' => ['warning', '🔒 Seu acesso é Produção: a sincronização com Processos mexe em linhas de todos — só Comprador ou Administrador podem rodar.'],
     'erro_reabrir_lote' => ['warning', '🔒 Reabrir (voltar para Pendente) não é permitido — linhas Atendidas ficam como estão.'],
     'erro_reabrir'  => ['warning', '🔒 Linha Atendida (finalizada) não pode ser reaberta — fica como está.'],
+    'erro_comprador_bom' => ['warning', mensagemCompradorBom()],
     'somado'        => ['success', '➕ Já existia uma linha pendente desse componente na mesma data (mesmo Processo/PO e planta) — a quantidade foi SOMADA nela.'],
     'erro_data_retroativa' => ['danger', '❌ Data retroativa: a data da programação não pode ser anterior a hoje. Nada foi incluído.'],
     'erro_linha_existente' => ['warning', '⚠️ Já existe uma linha pendente desse componente com esse Processo/PO: <strong>' . htmlspecialchars((string) ($_GET['ja_txt'] ?? ''), ENT_QUOTES, 'UTF-8') . '</strong>. Nada foi incluído — edite a linha existente (duplo clique na quantidade ou na data). <a class="alert-link" href="programacao.php?filtro=&ids=' . (int) ($_GET['ja_id'] ?? 0) . '">Ver a linha</a>'],

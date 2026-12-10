@@ -713,6 +713,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'massa_p
     }
 }
 
+// Produção só compra componentes em que é a compradora na BOM (usuarios.comprador_bom).
+// Componente vazio ou N/A (frete, amostra, tooling sem código) continua liberado.
+function componenteBloqueadoCompradorBomProc(?string $comp): bool
+{
+    $c = trim((string) $comp);
+    if ($c === '' || in_array(mb_strtoupper($c, 'UTF-8'), ['N/A', 'NA', 'N.A.', '-', '--'], true)) {
+        return false;
+    }
+    return !componenteLiberadoCompradorBom($c);
+}
+
 // ---------- Edição inline (duplo clique) ----------
 // Identifica a linha por "id". Quantidade e Preço, ao serem editados,
 // recalculam e gravam o Total também (nunca é digitado diretamente).
@@ -745,6 +756,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_ed
     }
     if (strtolower(trim((string) $linhaAtual['status'])) === 'finalizado') {
         echo json_encode(['ok' => false, 'erro' => 'Esse processo já foi finalizado — não é possível editar mais.']);
+        exit;
+    }
+    if ($campo === 'codigo_componente' && componenteBloqueadoCompradorBomProc($valor)) {
+        echo json_encode(['ok' => false, 'erro' => mensagemCompradorBom($valor)]);
         exit;
     }
 
@@ -1117,6 +1132,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                             $controlaEstoque = $categoriaTextoCsv === 'tooling' ? 'nao' : 'sim';
                         }
 
+                        // Produção: componente de outro comprador na BOM não entra
+                        if (componenteBloqueadoCompradorBomProc($get('codigo_componente'))) {
+                            $foraCompradorCsvProc[mb_strtoupper(trim($get('codigo_componente')), 'UTF-8')] = true;
+                            continue;
+                        }
                         $chaveLinha = $chaveProcesso($processo, $get('po'), $solicitacao ?? '', $get('codigo_componente'));
                         $reg = [
                             'chave' => $chaveLinha, 'processo' => $processo, 'solicitacao' => $solicitacao,
@@ -1205,6 +1225,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                             mysqli_commit($conn);
                             $mensagens[] = "🗑️ $apagadasSubst linha(s) não finalizada(s) apagada(s) antes da importação (finalizadas mantidas).";
                         }
+                    }
+                    if (!empty($foraCompradorCsvProc)) {
+                        $mensagens[] = '🔒 ' . count($foraCompradorCsvProc) . ' componente(s) de outro comprador na BOM não importado(s) (acesso Produção): ' . implode(', ', array_slice(array_keys($foraCompradorCsvProc), 0, 20)) . (count($foraCompradorCsvProc) > 20 ? '…' : '') . '.';
                     }
                     $mensagens[] = "✅ Importação concluída: $importados linha(s) nova(s)"
                         . ($atualizados > 0 ? ", $atualizados atualizada(s)" : '')
@@ -1442,7 +1465,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'cadastr
     $processo = null;
     $status = 'aberto'; // nunca digitado — só o confirmar_entrega.php fecha (vira "finalizado")
 
-    if ($processoExistente !== '') {
+    $componenteManualCb = trim($_POST['codigo_componente_manual'] ?? '');
+    if (componenteBloqueadoCompradorBomProc($componenteManualCb)) {
+        $mensagens[] = '❌ ' . mensagemCompradorBom($componenteManualCb);
+    } elseif ($processoExistente !== '') {
         $stmtBase = mysqli_prepare($conn, "
             SELECT MAX(status) AS status, MIN(solicitacao) AS solicitacao, MAX(categoria) AS categoria,
                    MAX(planta) AS planta, MAX(modal) AS modal, MAX(po) AS po, MAX(projeto) AS projeto,
