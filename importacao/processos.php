@@ -1661,6 +1661,30 @@ function montarFiltrosProcessos(array $get): array
         $condicoes[] = "NOT EXISTS (SELECT 1 FROM follow fw WHERE UPPER(TRIM(fw.processo)) = UPPER(TRIM(processos.processo)))";
     }
 
+    // Produção: só os processos do comprador dela na BOM (usuarios.comprador_bom).
+    // Mostra as linhas de componente liberado; linhas sem componente / N/A aparecem
+    // se o processo tiver algum componente dela, ou se foi ela quem incluiu.
+    $liberadosBom = componentesLiberadosCompradorBom();
+    if ($liberadosBom !== null) {
+        $semComp = "(codigo_componente IS NULL OR UPPER(TRIM(codigo_componente)) IN ('', 'N/A', 'NA', 'N.A.', '-', '--'))";
+        $codigosLib = array_keys($liberadosBom);
+        $partesProd = [];
+        if ($codigosLib) {
+            $ph = implode(',', array_fill(0, count($codigosLib), '?'));
+            $partesProd[] = "UPPER(TRIM(codigo_componente)) IN ($ph)";
+            $partesProd[] = "($semComp AND UPPER(TRIM(processo)) IN (SELECT UPPER(TRIM(p2.processo)) FROM processos p2 WHERE UPPER(TRIM(p2.codigo_componente)) IN ($ph)))";
+            foreach ([1, 2] as $_) {
+                foreach ($codigosLib as $cl) { $params[] = $cl; $tipos .= 's'; }
+            }
+        }
+        if (isset($GLOBALS['conn']) && $GLOBALS['conn'] instanceof mysqli && processosTemCriadoPor($GLOBALS['conn'])) {
+            $partesProd[] = "($semComp AND UPPER(TRIM(COALESCE(criado_por, ''))) = ?)";
+            $params[] = mb_strtoupper(trim((string) nomeUsuarioLogado()), 'UTF-8');
+            $tipos .= 's';
+        }
+        $condicoes[] = $partesProd ? '(' . implode(' OR ', $partesProd) . ')' : '1 = 0';
+    }
+
     return [$condicoes, $params, $tipos];
 }
 
@@ -1880,6 +1904,9 @@ if (!empty($codigosPagina)) {
                     <div><?php echo h($msg); ?></div>
                 <?php endforeach; ?>
             </div>
+        <?php endif; ?>
+        <?php if (componentesLiberadosCompradorBom() !== null): ?>
+            <div class="alert alert-info py-2 small">🔒 Acesso Produção: aparecem só os processos com componentes em que você é o <strong>Comprador na BOM</strong><?php echo nomesCompradorBomUsuario() ? ' (' . h(implode(', ', nomesCompradorBomUsuario())) . ')' : ' — seu usuário ainda não tem esse nome configurado (peça a um Administrador em Usuários)'; ?>.</div>
         <?php endif; ?>
 
         <section class="filter-panel mb-4">
