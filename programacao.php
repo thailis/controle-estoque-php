@@ -365,6 +365,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                     ORDER BY (data = ?) DESC, (TRIM(COALESCE(po, '')) = ?) DESC, id
                 ");
                 $stmtAtualizaData = mysqli_prepare($conn, "UPDATE programacao SET data = ?, quantidade = ? WHERE id = ? AND COALESCE(atendido, 0) = 0");
+                $stmtSomaQtd = mysqli_prepare($conn, "UPDATE programacao SET quantidade = COALESCE(quantidade, 0) + ? WHERE id = ? AND COALESCE(atendido, 0) = 0");
+                $somaNoArquivo = []; // chave componente|data|processo|po|planta => id gravado (null = não mexe)
+                $somadas = 0;
                 $idsUsadosNestaImportacao = [];
                 $datasAtualizadas = 0;
                 $stmtUpdate = mysqli_prepare($conn, "UPDATE programacao SET quantidade = ? WHERE id = ?");
@@ -460,6 +463,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                             }
                         }
 
+                        // Mesmo componente + mesma data (+ mesmo Processo/PO e planta) repetido NO
+                        // PRÓPRIO ARQUIVO: a quantidade é SOMADA na linha que já foi gravada nesta
+                        // importação, em vez de virar outra linha.
+                        $chaveSomaArquivo = mb_strtoupper(trim($codigoComponente) . '|' . $data . '|' . trim((string) ($processoLinha ?? '')) . '|' . trim((string) ($poLinha ?? '')) . '|' . trim((string) ($plantaLinha ?? '')), 'UTF-8');
+                        if (array_key_exists($chaveSomaArquivo, $somaNoArquivo)) {
+                            $idSoma = $somaNoArquivo[$chaveSomaArquivo];
+                            if ($idSoma !== null) {
+                                mysqli_stmt_bind_param($stmtSomaQtd, 'di', $quantidade, $idSoma);
+                                mysqli_stmt_execute($stmtSomaQtd);
+                                if (mysqli_stmt_affected_rows($stmtSomaQtd) > 0) { $somadas++; }
+                            } else {
+                                $ignorados++;
+                            }
+                            continue;
+                        }
+
                         $idExistente = null;
                         $linhaExistente = null;
                         if ($modo === 'sem_duplicar' || $modo === 'atualizar') {
@@ -491,6 +510,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                             // muda; Produção não mexe em linha de outro usuário.
                             $mesmaData = substr((string) $linhaExistente['data'], 0, 10) === $data;
                             $mesmaQtd = abs((float) $linhaExistente['quantidade'] - (float) $quantidade) < 0.0001;
+                            $podeMexer = (int) $linhaExistente['atendido'] !== 1 && bloqueioProducaoLinha($conn, $idExistente) === null;
+                            // Próximas linhas iguais do arquivo somam nesta (se puder mexer nela)
+                            $somaNoArquivo[$chaveSomaArquivo] = $podeMexer ? $idExistente : null;
                             if (($mesmaData && $mesmaQtd) || (int) $linhaExistente['atendido'] === 1) {
                                 $ignorados++;
                                 continue;
@@ -544,6 +566,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                             $importados++;
                             $idNovoImportado = (int) mysqli_stmt_insert_id($stmtInsert);
                             $idsInseridosNestaImportacao[$idNovoImportado] = true;
+                            $somaNoArquivo[$chaveSomaArquivo] = $idNovoImportado;
                             marcarOrigemProgramacao($conn, $idNovoImportado, 'csv');
                             marcarCriadoPorProgramacao($conn, $idNovoImportado);
                         } else {
@@ -559,11 +582,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                 mysqli_stmt_close($stmtInsert);
                 mysqli_stmt_close($stmtVerifica);
                 mysqli_stmt_close($stmtAtualizaData);
+                mysqli_stmt_close($stmtSomaQtd);
                 mysqli_stmt_close($stmtUpdate);
                 mysqli_stmt_close($stmtUpdateComPreco);
 
                 $resumo = "✅ Importação concluída: $importados inserida(s)";
                 if ($atualizados > 0) $resumo .= ", $atualizados atualizada(s)";
+                if ($somadas > 0) $resumo .= ", $somadas linha(s) repetida(s) no arquivo (mesmo componente e data) somada(s) na quantidade";
                 if ($datasAtualizadas > 0) $resumo .= ", $datasAtualizadas atualizada(s) com a data/quantidade da planilha (já existiam)";
                 if ($ignorados > 0) $resumo .= ", $ignorados ignorada(s) (já existiam com a mesma data e quantidade, ou Atendidas" . (!empty($ignoradosProducao) ? "; $ignoradosProducao delas de outro usuário — Produção só atualiza as próprias linhas" : '') . ")";
                 $resumo .= ", $erros erro(s).";
@@ -1601,10 +1626,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'inserir
         }
     }
 
+    // Já existe linha PENDENTE do mesmo componente, na MESMA DATA e com o mesmo
+    // Processo/PO (em branco = em branco) e planta? A quantidade é SOMADA nela.
+    $linhaSomar = null;
+    if ($componenteManual !== '' && $dataManual !== null && $quantidadeManual !== null && !$dataManualRetroativa && $numeroRepetido === '') {
+        $procSomaM = (string) ($processoManual ?? '');
+        $poSomaM = (string) ($poManual ?? '');
+        $plantaSomaM = (string) ($plantaManual ?? '');
+        $stmtSomaM = mysqli_prepare($conn, "
+            SELECT id FROM programacao
+            WHERE TRIM(codigo_componente) = ? AND data = ? AND COALESCE(atendido, 0) = 0
+              AND UPPER(TRIM(COALESCE(processo, ''))) = UPPER(?) AND TRIM(COALESCE(po, '')) = ?
+              AND TRIM(COALESCE(planta, '')) = ?
+            ORDER BY id LIMIT 1
+        ");
+        mysqli_stmt_bind_param($stmtSomaM, 'sssss', $componenteManual, $dataManual, $procSomaM, $poSomaM, $plantaSomaM);
+        mysqli_stmt_execute($stmtSomaM);
+        $linhaSomar = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtSomaM)) ?: null;
+        mysqli_stmt_close($stmtSomaM);
+        if ($linhaSomar !== null && bloqueioProducaoLinha($conn, (int) $linhaSomar['id']) !== null) {
+            $linhaSomar = ['id' => (int) $linhaSomar['id'], 'bloqueada' => true];
+        }
+    }
+
     // Já existe linha PENDENTE do mesmo componente com esse Processo (ou essa PO)?
     // Não inclui outra — a pessoa edita a existente (duplo clique na quantidade/data).
     $linhaJaExiste = null;
-    if ($numeroRepetido === '' && $componenteManual !== '' && ($processoManual !== null || $poManual !== null)) {
+    if ($linhaSomar === null && $numeroRepetido === '' && $componenteManual !== '' && ($processoManual !== null || $poManual !== null)) {
         $procChaveM = (string) ($processoManual ?? '');
         $poChaveM = (string) ($poManual ?? '');
         $stmtJaExiste = mysqli_prepare($conn, "
@@ -1624,6 +1672,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'inserir
     $flash = 'erro_dados';
     if ($dataManualRetroativa) {
         $flash = 'erro_data_retroativa';
+    } elseif ($linhaSomar !== null && !empty($linhaSomar['bloqueada'])) {
+        $flash = 'erro_producao';
+    } elseif ($linhaSomar !== null) {
+        $idSomaM = (int) $linhaSomar['id'];
+        $stmtSomaUp = mysqli_prepare($conn, "UPDATE programacao SET quantidade = COALESCE(quantidade, 0) + ? WHERE id = ? AND COALESCE(atendido, 0) = 0");
+        mysqli_stmt_bind_param($stmtSomaUp, 'di', $quantidadeManual, $idSomaM);
+        mysqli_stmt_execute($stmtSomaUp);
+        mysqli_stmt_close($stmtSomaUp);
+        $flash = 'somado';
     } elseif ($numeroRepetido !== '') {
         $flash = 'erro_numero_existente';
     } elseif ($linhaJaExiste !== null) {
@@ -1655,7 +1712,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'inserir
                 . ' · ' . ($linhaJaExiste['data'] ? (new DateTimeImmutable($linhaJaExiste['data']))->format('d/m/Y') : 'sem data')
                 . ' · qtd ' . number_format((float) $linhaJaExiste['quantidade'], 0, ',', '.')
             : '',
-    ]) . ($linhaJaExiste ? '#linha-' . (int) $linhaJaExiste['id'] : ''));
+    ]) . ($linhaJaExiste ? '#linha-' . (int) $linhaJaExiste['id'] : ($linhaSomar !== null ? '#linha-' . (int) $linhaSomar['id'] : '')));
     exit;
 }
 
@@ -2005,6 +2062,7 @@ $flashMap = [
     'erro_producao_sinc' => ['warning', '🔒 Seu acesso é Produção: a sincronização com Processos mexe em linhas de todos — só Comprador ou Administrador podem rodar.'],
     'erro_reabrir_lote' => ['warning', '🔒 Reabrir (voltar para Pendente) não é permitido — linhas Atendidas ficam como estão.'],
     'erro_reabrir'  => ['warning', '🔒 Linha Atendida (finalizada) não pode ser reaberta — fica como está.'],
+    'somado'        => ['success', '➕ Já existia uma linha pendente desse componente na mesma data (mesmo Processo/PO e planta) — a quantidade foi SOMADA nela.'],
     'erro_data_retroativa' => ['danger', '❌ Data retroativa: a data da programação não pode ser anterior a hoje. Nada foi incluído.'],
     'erro_linha_existente' => ['warning', '⚠️ Já existe uma linha pendente desse componente com esse Processo/PO: <strong>' . htmlspecialchars((string) ($_GET['ja_txt'] ?? ''), ENT_QUOTES, 'UTF-8') . '</strong>. Nada foi incluído — edite a linha existente (duplo clique na quantidade ou na data). <a class="alert-link" href="programacao.php?filtro=&ids=' . (int) ($_GET['ja_id'] ?? 0) . '">Ver a linha</a>'],
     'erro_numero_existente' => ['danger', '❌ Pedido com número já existente: <strong>' . htmlspecialchars((string) ($_GET['num_rep'] ?? ''), ENT_QUOTES, 'UTF-8') . '</strong> já foi usado como PO/Processo e está finalizado (todas as linhas Atendidas). Use outro número — nada foi incluído.'],
