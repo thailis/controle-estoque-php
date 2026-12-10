@@ -2251,21 +2251,20 @@ if ($periodoFiltro !== '') {
     // pendentes de componente com Lead Time e Transit Time em Parâmetros.
     // Começa a produzir = chegada − TT − LT (BASE = LT + TT dias):
     //   firmado  = já começou a produzir (chegada até hoje + BASE)
-    //   checar   = hoje dentro da janela do Checar (30 dias antes de produzir, por 5 dias)
-    //   pendente = todo o resto que ainda não firmou (antes do Checar OU depois do
-    //              Checar e antes de começar a produzir)
+    //   checar   = do início do Checar (30 dias antes de produzir) até começar a produzir
+    //   pendente = antes do Checar
     $antesChecar = (int) MRP_DIAS_CHECAR_ANTES_PRODUCAO;
     // Janela de N dias corridos contando o 1º dia (ex.: 5 dias = 21/12 a 25/12)
     $fimChecar = $antesChecar - max(0, (int) MRP_DIAS_JANELA_CHECAR - 1);
     $exprBase = "(pcf.frozen_zone_dias + pcf.transit_time_dias)";
     $condPeriodo = [
         'firmado'  => "p.data <= DATE_ADD(?, INTERVAL $exprBase DAY)",
-        'checar'   => "p.data >= DATE_ADD(?, INTERVAL $exprBase + $fimChecar DAY) AND p.data <= DATE_ADD(?, INTERVAL $exprBase + $antesChecar DAY)",
-        'pendente' => "((p.data > DATE_ADD(?, INTERVAL $exprBase DAY) AND p.data < DATE_ADD(?, INTERVAL $exprBase + $fimChecar DAY)) OR p.data > DATE_ADD(?, INTERVAL $exprBase + $antesChecar DAY))",
+        'checar'   => "p.data > DATE_ADD(?, INTERVAL $exprBase DAY) AND p.data <= DATE_ADD(?, INTERVAL $exprBase + $antesChecar DAY)",
+        'pendente' => "p.data > DATE_ADD(?, INTERVAL $exprBase + $antesChecar DAY)",
     ][$periodoFiltro];
     $condicoes[] = "COALESCE(p.atendido, 0) = 0 AND EXISTS (SELECT 1 FROM parametros_compra pcf WHERE TRIM(pcf.codigo_componente) = TRIM(p.codigo_componente) AND pcf.frozen_zone_dias IS NOT NULL AND pcf.transit_time_dias IS NOT NULL AND $condPeriodo)";
     $hojeFiltroPeriodo = (new DateTimeImmutable('today'))->format('Y-m-d');
-    $qtdDatas = ['firmado' => 1, 'checar' => 2, 'pendente' => 3][$periodoFiltro];
+    $qtdDatas = ['firmado' => 1, 'checar' => 2, 'pendente' => 1][$periodoFiltro];
     for ($iPer = 0; $iPer < $qtdDatas; $iPer++) {
         $params[] = $hojeFiltroPeriodo;
         $tipos .= 's';
@@ -2825,7 +2824,7 @@ $hojePeriodo = new DateTimeImmutable('today');
                     <thead>
                         <tr>
                             <th>Situação</th>
-                            <th title="Começa a produzir = chegada − Transit Time − Lead Time. Pendente = ainda não firmou; Checar = 30 dias antes de produzir, por 5 dias (confirmar ou alterar); Firmado = começou a produzir (não pode alterar)">Período</th>
+                            <th title="Começa a produzir = chegada − Transit Time − Lead Time. Pendente = ainda não chegou no Checar; Checar = a partir de 30 dias antes de produzir, até começar a produzir (confirmar ou alterar); Firmado = começou a produzir (não pode alterar)">Período</th>
                             <th>PO</th>
                             <th title="Processo do site de Importação (ex.: Y26A3P0011)">Processo</th>
                             <th title="Onde o material vai ser recebido">Planta</th>
@@ -2894,6 +2893,12 @@ $hojePeriodo = new DateTimeImmutable('today');
                                         $fzLinha = null;
                                         if (!$estaAtendido && $congLinha !== null && !empty($row['data'])) {
                                             $fzLinha = classificarFrozenZone(new DateTimeImmutable($row['data']), $hojePeriodo, $congLinha['lt'], $congLinha['tt'], $congLinha['fz']);
+                                            // Depois da janela do Checar e antes de produzir: continua CHECAR (ainda
+                                            // dá pra confirmar/alterar) até firmar.
+                                            if ($fzLinha['situacao'] === 'aguardando' || $fzLinha['situacao'] === 'checar') {
+                                                $fzLinha['situacao'] = 'checar';
+                                                $fzLinha['texto'] = preg_replace('/ • Checar .*$/u', ' • Checar a partir de ' . $fzLinha['checar_inicio']->format('d/m/Y') . ' — CHECAR: confirmar ou alterar — firma em ' . $fzLinha['inicio_producao']->format('d/m/Y'), $fzLinha['texto']);
+                                            }
                                         }
                                         $tituloPeriodo = $fzLinha !== null ? $fzLinha['texto']
                                             : ($congLinha !== null ? '' : 'Sem Lead Time / Transit Time em Parâmetros');
@@ -3313,11 +3318,11 @@ $hojePeriodo = new DateTimeImmutable('today');
             if (hoje >= producao) { html = '<span class="badge badge-firmado">Firmado</span>'; fim = ' — FIRMADO, não pode alterar'; }
             else if (hoje >= checarIni && hoje <= checarFim) { html = '<span class="badge badge-periodo-checar">Checar</span>'; fim = ' — CHECAR: confirmar ou alterar até ' + fmtData(checarFim); }
             else if (hoje < checarIni) { html = '<span class="badge badge-periodo-pendente">Pendente</span>'; fim = ' — pode alterar'; }
-            else { html = '<span class="badge badge-periodo-pendente">Pendente</span>'; fim = ' — Checar já passou; firma em ' + fmtData(producao); }
+            else { html = '<span class="badge badge-periodo-checar">Checar</span>'; fim = ' — CHECAR: confirmar ou alterar — firma em ' + fmtData(producao); }
             celPeriodo.innerHTML = html;
             celPeriodo.title = 'Chegada ' + fmtData(chegada) + ' • embarque ' + fmtData(embarque) + ' (−' + tt + 'd TT)'
                 + ' • começa a produzir ' + fmtData(producao) + ' (−' + lt + 'd LT)'
-                + ' • Checar ' + fmtData(checarIni) + ' a ' + fmtData(checarFim) + fim;
+                + ' • Checar a partir de ' + fmtData(checarIni) + fim;
         });
     </script>
 </body>
