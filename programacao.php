@@ -1332,14 +1332,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'sincron
         // Outras linhas do mesmo componente + processo com OUTRA PO preenchida: não são
         // apagadas sozinhas (pode ter data/quantidade ajustada à mão) — vão pro aviso.
         $stmtPoDiferente = mysqli_prepare($conn, "
-            SELECT TRIM(COALESCE(po, '')) AS po, data, COALESCE(atendido, 0) AS atendido
+            SELECT id, TRIM(COALESCE(po, '')) AS po, data, COALESCE(atendido, 0) AS atendido
             FROM programacao
             WHERE TRIM(codigo_componente) = ? AND id <> ? AND UPPER(TRIM(COALESCE(processo, ''))) = UPPER(?)
               AND TRIM(COALESCE(po, '')) <> '' AND TRIM(COALESCE(po, '')) <> ?
         ");
         $stmtCompleta = mysqli_prepare($conn, "UPDATE programacao SET processo = ?, po = COALESCE(NULLIF(?, ''), po) WHERE id = ?");
-        // Linha que já existe: NÃO substitui (não cria outra nem mexe na Data) —
-        // só atualiza com os dados do processo: quantidade, preço, moeda e planta.
+        // Linha que já existe (chave = Processo + Componente): NÃO cria outra — atualiza
+        // com os dados do processo: PO, Data (ETA prevista do Follow), quantidade, preço,
+        // moeda e planta.
         // Linha já Atendida não é tocada (o estoque já foi lançado com ela).
         $stmtAtualizaSinc = mysqli_prepare($conn, "
             UPDATE programacao
@@ -1358,6 +1359,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'sincron
             SET preco = COALESCE(?, preco), moeda = COALESCE(?, moeda), planta = COALESCE(?, planta)
             WHERE TRIM(codigo_componente) = ? AND TRIM(COALESCE(processo, '')) = ? AND TRIM(COALESCE(po, '')) = ?
               AND COALESCE(atendido, 0) = 0
+        ");
+        // Data = ETA prevista do Follow, em todas as linhas PENDENTES do componente + processo
+        $stmtAtualizaDataSinc = mysqli_prepare($conn, "
+            UPDATE programacao SET data = ?
+            WHERE TRIM(codigo_componente) = ? AND UPPER(TRIM(COALESCE(processo, ''))) = UPPER(?)
+              AND COALESCE(atendido, 0) = 0 AND (data IS NULL OR data <> ?)
         ");
         $stmtInsere = mysqli_prepare($conn, "INSERT INTO programacao (codigo_componente, po, processo, data, quantidade, preco, moeda, planta) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
         $stmtSobras = mysqli_prepare($conn, "
@@ -1432,13 +1439,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'sincron
                         $sincConsolidadasLista[] = $comp . ' (' . $proc . ', ' . $dataSobraTxt . ')';
                     }
                 }
-                // Mesmo processo com outra PO (duplicado de antes): avisa pra resolver à mão
+                // Mesmo processo + componente com OUTRA PO (duplicado de antes): a chave é
+                // Processo + Componente, então fica uma linha só — a pendente que sobra é
+                // excluída; a Atendida fica (já entrou no estoque) e vai pro aviso.
                 mysqli_stmt_bind_param($stmtPoDiferente, 'siss', $comp, $idExistente, $proc, $po);
                 mysqli_stmt_execute($stmtPoDiferente);
                 foreach (mysqli_fetch_all(mysqli_stmt_get_result($stmtPoDiferente), MYSQLI_ASSOC) as $pd) {
-                    $sincPoDiferente[] = $comp . ' (' . $proc . ': PO ' . $pd['po'] . ' × ' . $po . ', '
-                        . ($pd['data'] ? (new DateTimeImmutable($pd['data']))->format('d/m/Y') : 'sem data')
-                        . ((int) $pd['atendido'] === 1 ? ', atendida' : '') . ')';
+                    $dataPdTxt = $pd['data'] ? (new DateTimeImmutable($pd['data']))->format('d/m/Y') : 'sem data';
+                    if ((int) $pd['atendido'] === 1) {
+                        $sincPoDiferente[] = $comp . ' (' . $proc . ': PO ' . $pd['po'] . ' × ' . $po . ', ' . $dataPdTxt . ', atendida)';
+                        continue;
+                    }
+                    $idPd = (int) $pd['id'];
+                    mysqli_stmt_bind_param($stmtDelSobra, 'i', $idPd);
+                    mysqli_stmt_execute($stmtDelSobra);
+                    if (mysqli_stmt_affected_rows($stmtDelSobra) > 0) {
+                        $sincConsolidadas++;
+                        $sincConsolidadasLista[] = $comp . ' (' . $proc . ', PO ' . $pd['po'] . ', ' . $dataPdTxt . ')';
+                    }
+                }
+                // Data = ETA prevista do Follow (se tiver)
+                $dataEtaExist = $etaPorProcesso[$proc] ?? null;
+                $dataMudou = false;
+                if ($dataEtaExist !== null && $dataEtaExist !== '' && $dataEtaExist !== '0000-00-00') {
+                    mysqli_stmt_bind_param($stmtAtualizaDataSinc, 'ssss', $dataEtaExist, $comp, $proc, $dataEtaExist);
+                    mysqli_stmt_execute($stmtAtualizaDataSinc);
+                    $dataMudou = mysqli_stmt_affected_rows($stmtAtualizaDataSinc) > 0;
                 }
                 $foiCompletada = in_array($idExistente, $idsCompletadas, true);
                 mysqli_stmt_bind_param($stmtContaIguais, 'sss', $comp, $proc, $po);
@@ -1455,6 +1481,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'sincron
                             mysqli_stmt_bind_param($stmtMarcaChave, 'ssss', $syncEm, $comp, $proc, $po);
                             mysqli_stmt_execute($stmtMarcaChave);
                         }
+                    } elseif (!$foiCompletada && $dataMudou) {
+                        $sincExistentes++;
+                        $idsAtualizadas[] = $idExistente;
+                        $marcarSync($idExistente, 'atualizada');
                     } elseif (!$foiCompletada) {
                         $sincSemMudanca++;
                     }
@@ -1467,6 +1497,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'sincron
                         if (!$foiCompletada) {
                             $marcarSync($idExistente, 'atualizada');
                         }
+                    } elseif (!$foiCompletada && $dataMudou) {
+                        $sincExistentes++;
+                        $idsAtualizadas[] = $idExistente;
+                        $marcarSync($idExistente, 'atualizada');
                     } elseif (!$foiCompletada) {
                         $sincSemMudanca++;
                     }
@@ -2115,7 +2149,7 @@ $flashMap = [
                 ? ' 🗑️ ' . (int) $_GET['sinc_rem'] . ' removida(s) por não estarem mais no processo ou por processo cancelado: <strong>' . htmlspecialchars((string) ($_GET['sinc_rem_lista'] ?? ''), ENT_QUOTES, 'UTF-8') . '</strong>.'
                 : '')
             . ((int) ($_GET['sinc_cons'] ?? 0) > 0
-                ? ' 🧹 ' . (int) $_GET['sinc_cons'] . ' linha(s) excluída(s) para a quantidade bater com o processo (mesmo componente no mesmo processo/PO com PO ou processo em branco): <strong>' . htmlspecialchars((string) ($_GET['sinc_cons_lista'] ?? ''), ENT_QUOTES, 'UTF-8') . '</strong>.'
+                ? ' 🧹 ' . (int) $_GET['sinc_cons'] . ' linha(s) duplicada(s) excluída(s) — mesmo componente no mesmo processo com outra PO, ou com PO/processo em branco (fica uma linha só por processo + componente): <strong>' . htmlspecialchars((string) ($_GET['sinc_cons_lista'] ?? ''), ENT_QUOTES, 'UTF-8') . '</strong>.'
                 : '')
             . (trim((string) ($_GET['sinc_em'] ?? '')) !== ''
                 ? ' <a class="alert-link" href="programacao.php?filtro=&mes=&sync=' . htmlspecialchars(urlencode((string) $_GET['sinc_em']), ENT_QUOTES, 'UTF-8') . '">Ver tudo desta sincronização</a> •'
@@ -2133,7 +2167,7 @@ $flashMap = [
                 ? '<br>⚠️ Ficaram de fora por não ter PO no processo: <strong>' . htmlspecialchars((string) $_GET['sinc_sempo'], ENT_QUOTES, 'UTF-8') . '</strong> — preencha o PO em Processos e sincronize de novo.'
                 : '')
             . (trim((string) ($_GET['sinc_podif'] ?? '')) !== ''
-                ? '<br>⚠️ <strong>Mesmo processo com PO diferente</strong> (a leitura é pelo processo — deveria ser uma linha só): <strong>' . htmlspecialchars((string) $_GET['sinc_podif'], ENT_QUOTES, 'UTF-8') . '</strong>. Confira e exclua a que sobrar.'
+                ? '<br>⚠️ <strong>Mesmo processo com PO diferente, já Atendida</strong> (não foi excluída porque já entrou no estoque — resolver à mão): <strong>' . htmlspecialchars((string) $_GET['sinc_podif'], ENT_QUOTES, 'UTF-8') . '</strong>.'
                 : '')
             . (trim((string) ($_GET['sinc_conf'] ?? '')) !== ''
                 ? '<br>⚠️ <strong>Resolver à mão:</strong> linha(s) <strong>Atendida(s)</strong> sobrando no mesmo processo (PO ou processo em branco) ou de processo cancelado — não foram excluídas porque já entraram no estoque: <strong>' . htmlspecialchars((string) $_GET['sinc_conf'], ENT_QUOTES, 'UTF-8') . '</strong>.'
