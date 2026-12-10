@@ -1453,7 +1453,12 @@ switch ($_GET['sim'] ?? '') {
                                     </td>
                                     <td title="<?php echo h($r['descricao']); ?>"><?php echo h($r['descricao']); ?></td>
                                     <td title="<?php echo h($r['fornecedores'] ?: 'Não informado'); ?>"><?php echo h($r['fornecedores'] ?: 'Não informado'); ?></td>
-                                    <td title="<?php echo h($r['projetos'] ?: '—'); ?>"><?php echo h($r['projetos'] ?: '—'); ?></td>
+                                    <?php
+                                        // Muitos projetos: mostra os 2 primeiros + "… +N"; todos aparecem ao passar o mouse
+                                        $listaProj = array_values(array_filter(array_map('trim', explode(',', (string) $r['projetos'])), fn($pj) => $pj !== ''));
+                                        $textoProj = $listaProj ? implode(', ', array_slice($listaProj, 0, 2)) . (count($listaProj) > 2 ? ', … +' . (count($listaProj) - 2) : '') : '—';
+                                    ?>
+                                    <td title="<?php echo h($r['projetos'] ?: '—'); ?>" style="cursor:help"><?php echo h($textoProj); ?></td>
                                     <td title="<?php echo h($r['compradores'] ?: '—'); ?>"><?php echo h($r['compradores'] ?: '—'); ?></td>
                                     <td class="text-center"<?php if ($r['por_planta']): ?> title="Estoque da planta <?php echo h($r['planta']); ?>"<?php endif; ?>><?php echo numeroBr($r['estoque_atual'], 0); ?></td>
                                     <td class="text-center"><?php echo h(textoDiasCobertura($r['dias_estoque'])); ?></td>
