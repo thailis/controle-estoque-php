@@ -355,7 +355,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                 // mesma PO, depois a mais antiga — e cada linha do banco só é usada uma vez
                 // por importação (Programação 1, 2, 3... casam com linhas diferentes).
                 $stmtVerifica = mysqli_prepare($conn, "
-                    SELECT id, data, COALESCE(atendido, 0) AS atendido FROM programacao
+                    SELECT id, data, quantidade, COALESCE(atendido, 0) AS atendido FROM programacao
                     WHERE TRIM(codigo_componente) = ?
                       AND (
                             (? <> '' AND UPPER(TRIM(COALESCE(processo, ''))) = UPPER(?))
@@ -364,7 +364,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                       )
                     ORDER BY (data = ?) DESC, (TRIM(COALESCE(po, '')) = ?) DESC, id
                 ");
-                $stmtAtualizaData = mysqli_prepare($conn, "UPDATE programacao SET data = ? WHERE id = ? AND COALESCE(atendido, 0) = 0");
+                $stmtAtualizaData = mysqli_prepare($conn, "UPDATE programacao SET data = ?, quantidade = ? WHERE id = ? AND COALESCE(atendido, 0) = 0");
                 $idsUsadosNestaImportacao = [];
                 $datasAtualizadas = 0;
                 $stmtUpdate = mysqli_prepare($conn, "UPDATE programacao SET quantidade = ? WHERE id = ?");
@@ -478,10 +478,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
 
                         if ($modo === 'sem_duplicar' && $idExistente !== null) {
                             $idsUsadosNestaImportacao[$idExistente] = true;
-                            // Já existe: atualiza só a DATA (se mudou). Atendida não muda;
-                            // Produção não mexe em linha de outro usuário.
+                            // Já existe: atualiza a DATA e a QUANTIDADE (se mudaram). Atendida não
+                            // muda; Produção não mexe em linha de outro usuário.
                             $mesmaData = substr((string) $linhaExistente['data'], 0, 10) === $data;
-                            if ($mesmaData || (int) $linhaExistente['atendido'] === 1) {
+                            $mesmaQtd = abs((float) $linhaExistente['quantidade'] - (float) $quantidade) < 0.0001;
+                            if (($mesmaData && $mesmaQtd) || (int) $linhaExistente['atendido'] === 1) {
                                 $ignorados++;
                                 continue;
                             }
@@ -490,7 +491,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                                 $ignoradosProducao = ($ignoradosProducao ?? 0) + 1;
                                 continue;
                             }
-                            mysqli_stmt_bind_param($stmtAtualizaData, 'si', $data, $idExistente);
+                            mysqli_stmt_bind_param($stmtAtualizaData, 'sdi', $data, $quantidade, $idExistente);
                             mysqli_stmt_execute($stmtAtualizaData);
                             if (mysqli_stmt_affected_rows($stmtAtualizaData) > 0) {
                                 $datasAtualizadas++;
@@ -554,8 +555,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
 
                 $resumo = "✅ Importação concluída: $importados inserida(s)";
                 if ($atualizados > 0) $resumo .= ", $atualizados atualizada(s)";
-                if ($datasAtualizadas > 0) $resumo .= ", $datasAtualizadas com a data atualizada (já existiam)";
-                if ($ignorados > 0) $resumo .= ", $ignorados ignorada(s) (já existiam com a mesma data, ou Atendidas" . (!empty($ignoradosProducao) ? "; $ignoradosProducao delas de outro usuário — Produção só atualiza as próprias linhas" : '') . ")";
+                if ($datasAtualizadas > 0) $resumo .= ", $datasAtualizadas atualizada(s) com a data/quantidade da planilha (já existiam)";
+                if ($ignorados > 0) $resumo .= ", $ignorados ignorada(s) (já existiam com a mesma data e quantidade, ou Atendidas" . (!empty($ignoradosProducao) ? "; $ignoradosProducao delas de outro usuário — Produção só atualiza as próprias linhas" : '') . ")";
                 $resumo .= ", $erros erro(s).";
                 $mensagens[] = $resumo;
                 }
@@ -1588,9 +1589,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'inserir
         }
     }
 
+    // Já existe linha PENDENTE do mesmo componente com esse Processo (ou essa PO)?
+    // Não inclui outra — a pessoa edita a existente (duplo clique na quantidade/data).
+    $linhaJaExiste = null;
+    if ($numeroRepetido === '' && $componenteManual !== '' && ($processoManual !== null || $poManual !== null)) {
+        $procChaveM = (string) ($processoManual ?? '');
+        $poChaveM = (string) ($poManual ?? '');
+        $stmtJaExiste = mysqli_prepare($conn, "
+            SELECT id, data, quantidade, TRIM(COALESCE(processo, '')) AS processo, TRIM(COALESCE(po, '')) AS po
+            FROM programacao
+            WHERE TRIM(codigo_componente) = ? AND COALESCE(atendido, 0) = 0
+              AND ((? <> '' AND UPPER(TRIM(COALESCE(processo, ''))) = UPPER(?))
+                OR (? <> '' AND TRIM(COALESCE(po, '')) = ?))
+            ORDER BY id LIMIT 1
+        ");
+        mysqli_stmt_bind_param($stmtJaExiste, 'sssss', $componenteManual, $procChaveM, $procChaveM, $poChaveM, $poChaveM);
+        mysqli_stmt_execute($stmtJaExiste);
+        $linhaJaExiste = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtJaExiste)) ?: null;
+        mysqli_stmt_close($stmtJaExiste);
+    }
+
     $flash = 'erro_dados';
     if ($numeroRepetido !== '') {
         $flash = 'erro_numero_existente';
+    } elseif ($linhaJaExiste !== null) {
+        $flash = 'erro_linha_existente';
     } elseif ($componenteManual !== '' && $dataManual !== null && $quantidadeManual !== null) {
         $stmtInsManual = mysqli_prepare($conn, "INSERT INTO programacao (codigo_componente, po, processo, data, quantidade, preco, moeda, planta) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
         mysqli_stmt_bind_param($stmtInsManual, "ssssddss", $componenteManual, $poManual, $processoManual, $dataManual, $quantidadeManual, $precoManual, $moedaManual, $plantaManual);
@@ -1612,7 +1635,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'inserir
         'sync'       => $_POST['sync_atual'] ?? '',
         'flash'      => $flash,
         'num_rep'    => $numeroRepetido,
-    ]));
+        'ja_id'      => $linhaJaExiste['id'] ?? '',
+        'ja_txt'     => $linhaJaExiste
+            ? $componenteManual . ' · ' . trim(($linhaJaExiste['processo'] !== '' ? 'Processo ' . $linhaJaExiste['processo'] : '') . ($linhaJaExiste['po'] !== '' ? ' · PO ' . $linhaJaExiste['po'] : ''), ' ·')
+                . ' · ' . ($linhaJaExiste['data'] ? (new DateTimeImmutable($linhaJaExiste['data']))->format('d/m/Y') : 'sem data')
+                . ' · qtd ' . number_format((float) $linhaJaExiste['quantidade'], 0, ',', '.')
+            : '',
+    ]) . ($linhaJaExiste ? '#linha-' . (int) $linhaJaExiste['id'] : ''));
     exit;
 }
 
@@ -1962,6 +1991,7 @@ $flashMap = [
     'erro_producao_sinc' => ['warning', '🔒 Seu acesso é Produção: a sincronização com Processos mexe em linhas de todos — só Comprador ou Administrador podem rodar.'],
     'erro_reabrir_lote' => ['warning', '🔒 Reabrir (voltar para Pendente) não é permitido — linhas Atendidas ficam como estão.'],
     'erro_reabrir'  => ['warning', '🔒 Linha Atendida (finalizada) não pode ser reaberta — fica como está.'],
+    'erro_linha_existente' => ['warning', '⚠️ Já existe uma linha pendente desse componente com esse Processo/PO: <strong>' . htmlspecialchars((string) ($_GET['ja_txt'] ?? ''), ENT_QUOTES, 'UTF-8') . '</strong>. Nada foi incluído — edite a linha existente (duplo clique na quantidade ou na data). <a class="alert-link" href="programacao.php?filtro=&ids=' . (int) ($_GET['ja_id'] ?? 0) . '">Ver a linha</a>'],
     'erro_numero_existente' => ['danger', '❌ Pedido com número já existente: <strong>' . htmlspecialchars((string) ($_GET['num_rep'] ?? ''), ENT_QUOTES, 'UTF-8') . '</strong> já foi usado como PO/Processo e está finalizado (todas as linhas Atendidas). Use outro número — nada foi incluído.'],
     'erro_atendido' => ['warning', '🔒 Esse item já está Atendido (finalizado) e não pode ser editado.'],
     'lote_atendido' => ['success', '✅ ' . (int) ($_GET['lote_qtd'] ?? 0) . ' linha(s) marcada(s) como Atendido (somadas no estoque pela Quantidade Recebida).'],
@@ -2475,7 +2505,7 @@ $hojePeriodo = new DateTimeImmutable('today');
                         </div>
 
                         <input type="hidden" name="modo" value="sem_duplicar">
-                        <p class="small text-muted mb-1"><strong>Adicionar sem duplicar</strong> — a chave é <strong>Componente + Processo e/ou PO</strong>. Se a linha já existir no banco, a <strong>data é atualizada</strong> com a da planilha (linha Atendida não muda); se não existir, entra como nova.</p>
+                        <p class="small text-muted mb-1"><strong>Adicionar sem duplicar</strong> — a chave é <strong>Componente + Processo e/ou PO</strong>. Se a linha já existir no banco, a <strong>data e a quantidade são atualizadas</strong> com as da planilha (linha Atendida não muda); se não existir, entra como nova.</p>
 
                         <button type="submit" class="btn btn-primary mt-2">Importar</button>
                     </form>
