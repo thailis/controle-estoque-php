@@ -56,6 +56,27 @@ function numeroPlanilhaSap(string $valor, bool $xlsx): float
     return is_numeric($valor) ? (float) $valor : 0.0;
 }
 
+// "PO X · PROCESSO · qtd N" (gravado na importação) → partes separadas
+function partesUltimaEntrada(?string $info): array
+{
+    $saida = ['po' => '', 'processo' => '', 'qtd' => ''];
+    foreach (array_map('trim', explode('·', (string) $info)) as $parte) {
+        if ($parte === '') { continue; }
+        if (str_starts_with($parte, 'PO ')) { $saida['po'] = trim(substr($parte, 3)); }
+        elseif (str_starts_with($parte, 'qtd ')) { $saida['qtd'] = trim(substr($parte, 4)); }
+        else { $saida['processo'] = $parte; }
+    }
+    return $saida;
+}
+
+// Muitos projetos: os 2 primeiros + "… +N" (todos no title)
+function resumoLista(string $lista, int $max = 2): string
+{
+    $itens = array_values(array_filter(array_map('trim', explode(',', $lista)), fn($i) => $i !== ''));
+    if (!$itens) { return '—'; }
+    return implode(', ', array_slice($itens, 0, $max)) . (count($itens) > $max ? ', … +' . (count($itens) - $max) : '');
+}
+
 $classes = [
     'recontagem' => ['🔴 Recontagem', 'danger', 'Acima de ' . (int) SAP_LIMITE_ANALISAR . '% e a última entrada tem mais de ' . SAP_DIAS_ENTRADA_RECENTE . ' dias (ou não tem): pedir recontagem'],
     'entrada'    => ['🟠 Entrada não lançada?', 'warning', 'Acima de ' . (int) SAP_LIMITE_ANALISAR . '% e houve entrada nos últimos ' . SAP_DIAS_ENTRADA_RECENTE . ' dias: provavelmente esqueceram de lançar'],
@@ -319,6 +340,23 @@ if ($temTabela) {
         usort($linhas, fn($a, $b) => [$ordem[$a['classe']] ?? 9, -(float) $a['pct']] <=> [$ordem[$b['classe']] ?? 9, -(float) $b['pct']]);
     }
 }
+// Comprador e Projeto de cada componente (da BOM, na hora)
+$infoBom = [];
+$codigosTela = array_values(array_unique(array_map(fn($l) => (string) $l['codigo_componente'], $linhas)));
+foreach (array_chunk($codigosTela, 400) as $blocoB) {
+    $phB = implode(',', array_fill(0, count($blocoB), '?'));
+    $stB = mysqli_prepare($conn, "SELECT TRIM(codigo_componente) AS c,
+            GROUP_CONCAT(DISTINCT NULLIF(TRIM(comprador), '') ORDER BY TRIM(comprador) SEPARATOR ', ') AS comprador,
+            GROUP_CONCAT(DISTINCT NULLIF(TRIM(projeto), '') ORDER BY TRIM(projeto) SEPARATOR ', ') AS projeto
+        FROM bomnova WHERE TRIM(codigo_componente) IN ($phB) AND (mrp IS NULL OR UPPER(TRIM(mrp)) <> 'N')
+        GROUP BY TRIM(codigo_componente)");
+    mysqli_stmt_bind_param($stB, str_repeat('s', count($blocoB)), ...$blocoB);
+    mysqli_stmt_execute($stB);
+    foreach (mysqli_fetch_all(mysqli_stmt_get_result($stB), MYSQLI_ASSOC) as $lb) {
+        $infoBom[$lb['c']] = ['comprador' => (string) ($lb['comprador'] ?? ''), 'projeto' => (string) ($lb['projeto'] ?? '')];
+    }
+    mysqli_stmt_close($stB);
+}
 
 // ---------- Exportar CSV (o que está filtrado na tela) ----------
 if (($_GET['exportar'] ?? '') === 'csv' && $temTabela && $lote !== '') {
@@ -326,12 +364,14 @@ if (($_GET['exportar'] ?? '') === 'csv' && $temTabela && $lote !== '') {
     header('Content-Disposition: attachment; filename="conferencia-sap-' . $lote . ($classeFiltro !== '' ? '-' . $classeFiltro : '') . '.csv"');
     echo "\xEF\xBB\xBF";
     $out = fopen('php://output', 'w');
-    fputcsv($out, ['Componente', 'Descrição', 'Estoque MRP', 'Estoque SAP', 'Diferença (SAP − MRP)', '%', 'Classificação', 'Última entrada', 'Detalhe da entrada', 'EDI pendente atrasado', 'Situação'], ';', '"', '');
+    fputcsv($out, ['Componente', 'Descrição', 'Comprador', 'Projeto', 'Estoque MRP', 'Estoque SAP', 'Diferença (SAP − MRP)', '%', 'Classificação', 'Última entrada', 'Qtd da entrada', 'Última PO', 'Último processo', 'EDI pendente atrasado', 'Situação'], ';', '"', '');
     foreach ($linhas as $l) {
+        $pe = partesUltimaEntrada($l['ultima_entrada_info'] ?? '');
+        $ib = $infoBom[(string) $l['codigo_componente']] ?? ['comprador' => '', 'projeto' => ''];
         fputcsv($out, [
-            $l['codigo_componente'], $l['descricao'], numBr($l['estoque_mrp'], 2), numBr($l['estoque_sap'], 2), numBr($l['diferenca'], 2),
+            $l['codigo_componente'], $l['descricao'], $ib['comprador'], $ib['projeto'], numBr($l['estoque_mrp'], 2), numBr($l['estoque_sap'], 2), numBr($l['diferenca'], 2),
             numBr($l['pct'], 2) . '%', strip_tags($classes[$l['classe']][0] ?? $l['classe']),
-            $l['ultima_entrada'] ? date('d/m/Y', strtotime($l['ultima_entrada'])) : '', $l['ultima_entrada_info'] ?? '',
+            $l['ultima_entrada'] ? date('d/m/Y', strtotime($l['ultima_entrada'])) : '', $pe['qtd'], $pe['po'], $pe['processo'],
             numBr($l['edi_atrasado'], 2), $l['acao'] === 'ajustado' ? 'Ajustado por ' . $l['acao_por'] : '',
         ], ';', '"', '');
     }
@@ -491,19 +531,22 @@ if (($_GET['exportar'] ?? '') === 'csv' && $temTabela && $lote !== '') {
                                 <th class="text-center"><input type="checkbox" id="marcar-todas" title="Marcar todas"></th>
                                 <th>Componente</th>
                                 <th>Descrição</th>
+                                <th title="Da BOM">Comprador</th>
+                                <th title="Da BOM">Projeto</th>
                                 <th class="num">Estoque MRP</th>
                                 <th class="num">Estoque SAP</th>
                                 <th class="num" title="SAP − MRP: positivo = SAP tem mais">Diferença</th>
                                 <th class="num" title="Diferença ÷ estoque do MRP">%</th>
                                 <th>Classificação</th>
                                 <th title="Última entrada recebida/Atendida na Programação">Última entrada</th>
+                                <th title="PO / Processo da última entrada">Última PO / Processo</th>
                                 <th class="num" title="Demanda do EDI com data passada ainda Pendente (não baixada no MRP) — deixa o MRP maior que o SAP">EDI atrasado</th>
                                 <th>Situação</th>
                             </tr>
                         </thead>
                         <tbody>
                         <?php if (empty($linhas)): ?>
-                            <tr><td colspan="11" class="text-center text-muted py-4">Nenhum componente nesta classificação.</td></tr>
+                            <tr><td colspan="14" class="text-center text-muted py-4">Nenhum componente nesta classificação.</td></tr>
                         <?php endif; ?>
                         <?php foreach ($linhas as $l):
                             $jaAjustado = $l['acao'] === 'ajustado';
@@ -519,16 +562,25 @@ if (($_GET['exportar'] ?? '') === 'csv' && $temTabela && $lote !== '') {
                                 </td>
                                 <td><a href="detalhe_componente.php?codigo=<?php echo urlencode((string) $l['codigo_componente']); ?>"><strong><?php echo hs($l['codigo_componente']); ?></strong></a></td>
                                 <td class="desc" title="<?php echo hs($l['descricao']); ?>"><?php echo hs($l['descricao'] ?: '—'); ?></td>
+                                <?php $ib = $infoBom[(string) $l['codigo_componente']] ?? ['comprador' => '', 'projeto' => '']; ?>
+                                <td title="<?php echo hs($ib['comprador']); ?>"><?php echo hs($ib['comprador'] !== '' ? $ib['comprador'] : '—'); ?></td>
+                                <td title="<?php echo hs($ib['projeto']); ?>" style="cursor:help"><?php echo hs(resumoLista($ib['projeto'])); ?></td>
                                 <td class="num"><?php echo numBr($l['estoque_mrp']); ?></td>
                                 <td class="num"><?php echo numBr($l['estoque_sap']); ?></td>
                                 <td class="num fw-bold <?php echo $dif < 0 ? 'text-danger' : ($dif > 0 ? 'text-success' : ''); ?>"><?php echo ($dif > 0 ? '+' : '') . numBr($dif); ?></td>
                                 <td class="num"><?php echo numBr($l['pct'], 2); ?>%</td>
                                 <td><span class="badge bg-<?php echo $corCl; ?>-subtle text-dark border" title="<?php echo hs($ajudaCl); ?>"><?php echo hs($rotCl); ?></span></td>
-                                <td class="<?php echo $ueRecente ? 'fw-bold text-warning-emphasis' : ''; ?>" title="<?php echo hs($l['ultima_entrada_info'] ?? ''); ?>">
+                                <?php $pe = partesUltimaEntrada($l['ultima_entrada_info'] ?? ''); ?>
+                                <td class="<?php echo $ueRecente ? 'fw-bold text-warning-emphasis' : ''; ?>">
                                     <?php if ($l['ultima_entrada']): ?>
                                         <?php echo hs(date('d/m/Y', strtotime((string) $l['ultima_entrada']))); ?>
-                                        <small class="d-block text-muted"><?php echo hs($l['ultima_entrada_info'] ?? ''); ?></small>
+                                        <?php if ($pe['qtd'] !== ''): ?><small class="d-block text-muted">qtd <?php echo hs($pe['qtd']); ?></small><?php endif; ?>
                                     <?php else: ?><span class="text-muted">—</span><?php endif; ?>
+                                </td>
+                                <td>
+                                    <?php if ($pe['po'] === '' && $pe['processo'] === ''): ?><span class="text-muted">—</span><?php endif; ?>
+                                    <?php if ($pe['po'] !== ''): ?><div><span class="text-muted small">PO</span> <?php echo hs($pe['po']); ?></div><?php endif; ?>
+                                    <?php if ($pe['processo'] !== ''): ?><div><span class="text-muted small">Proc.</span> <?php echo hs($pe['processo']); ?></div><?php endif; ?>
                                 </td>
                                 <td class="num <?php echo (float) $l['edi_atrasado'] > 0 ? 'text-danger fw-bold' : 'text-muted'; ?>"><?php echo (float) $l['edi_atrasado'] > 0 ? numBr($l['edi_atrasado']) : '—'; ?></td>
                                 <td class="small">
