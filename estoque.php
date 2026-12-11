@@ -877,6 +877,7 @@ if (!empty($componentes)) {
             <div class="d-flex flex-wrap align-items-center gap-2">
                 <button type="button" class="btn btn-sm btn-outline-primary btn-painel" data-painel="importar">📥 Importar CSV</button>
                 <button type="button" class="btn btn-sm btn-outline-secondary btn-painel" data-painel="manual">➕ Entrada manual</button>
+                <a class="btn btn-sm btn-outline-success" href="conferencia_sap.php" title="Confere o estoque do MRP com o export do SAP (Utilização livre + Em ctrl. qualidade)">📋 Conferência</a>
             </div>
             <div class="painel-estoque px-2 pb-2" data-painel="importar" hidden>
 
