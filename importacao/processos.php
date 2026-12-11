@@ -1584,6 +1584,15 @@ if ($resAbertos) {
     }
 }
 
+// Siglas de fornecedor (cadastradas em ⚙️ Parâmetros) — só consulta aqui
+$siglasFornecedor = [];
+try {
+    $resSiglas = mysqli_query($conn, "SELECT fornecedor, sigla FROM siglas_fornecedor ORDER BY fornecedor");
+    while ($resSiglas && ($ls = mysqli_fetch_assoc($resSiglas))) { $siglasFornecedor[] = $ls; }
+} catch (Throwable $e) {
+    $siglasFornecedor = []; // tabela ainda não criada
+}
+
 // Filtro de Status: "aberto" inclui status vazio/nulo (a tela mostra esses como Aberto)
 function condicaoStatusProcesso(string $status): ?string {
     switch ($status) {
@@ -1955,6 +1964,27 @@ if (!empty($codigosPagina)) {
 
         <section class="filter-panel mb-4">
             <details>
+                <summary class="fw-bold" style="cursor:pointer;">🔤 Siglas de fornecedor (Release) — <?php echo count($siglasFornecedor); ?> cadastrada(s)</summary>
+                <div class="mt-2">
+                    <input type="search" id="busca-sigla" class="form-control form-control-sm mb-2" style="max-width:320px" placeholder="Buscar fornecedor ou sigla...">
+                    <div class="table-responsive" style="max-height:320px; overflow:auto;">
+                        <table class="table table-sm mb-0" id="tabela-siglas" style="max-width:520px">
+                            <thead><tr><th>Fornecedor</th><th class="text-center">Sigla</th></tr></thead>
+                            <tbody>
+                            <?php foreach ($siglasFornecedor as $sg): ?>
+                                <tr><td><?php echo h($sg['fornecedor']); ?></td><td class="text-center"><strong><?php echo h($sg['sigla']); ?></strong></td></tr>
+                            <?php endforeach; ?>
+                            <?php if (!$siglasFornecedor): ?><tr><td colspan="2" class="text-muted">Nenhuma sigla cadastrada.</td></tr><?php endif; ?>
+                            </tbody>
+                        </table>
+                    </div>
+                    <small class="text-muted d-block mt-2">Só consulta. Para cadastrar ou trocar uma sigla: <a href="parametros_importacao.php">⚙️ Parâmetros</a> → Siglas de fornecedor. O código do processo Release usa a sigla (ex.: Y26S3SM01).</small>
+                </div>
+            </details>
+        </section>
+
+        <section class="filter-panel mb-4">
+            <details>
                 <summary class="fw-bold" style="cursor:pointer;">➕ Novo processo / incluir componente (cadastro manual)</summary>
                 <form method="POST" class="row g-3 mt-3">
                     <input type="hidden" name="acao" value="cadastro_manual">
@@ -2017,7 +2047,10 @@ if (!empty($codigosPagina)) {
                     </div>
                     <div class="col-md-3">
                         <label class="form-label">Fornecedor</label>
-                        <input type="text" name="fornecedor_manual" id="fornecedor_manual" class="form-control" oninput="atualizarPreviewCodigoProcesso();" title="Na categoria Release, o código usa a sigla deste fornecedor">
+                        <input type="text" name="fornecedor_manual" id="fornecedor_manual" class="form-control" list="lista-siglas-fornecedor" autocomplete="off" oninput="atualizarPreviewCodigoProcesso();" title="Na categoria Release, o código usa a sigla deste fornecedor">
+                        <datalist id="lista-siglas-fornecedor">
+                            <?php foreach ($siglasFornecedor as $sg): ?><option value="<?php echo h($sg['fornecedor']); ?>">sigla <?php echo h($sg['sigla']); ?></option><?php endforeach; ?>
+                        </datalist>
                     </div>
                     <div class="col-md-2">
                         <label class="form-label">Preço</label>
@@ -2607,6 +2640,19 @@ if (!empty($codigosPagina)) {
                 sessionStorage.removeItem('processos_scroll');
             }
         });
+    </script>
+    <script>
+        // Busca na lista de siglas
+        (function () {
+            const busca = document.getElementById('busca-sigla');
+            if (!busca) return;
+            busca.addEventListener('input', () => {
+                const t = busca.value.trim().toLowerCase();
+                document.querySelectorAll('#tabela-siglas tbody tr').forEach((tr) => {
+                    tr.style.display = tr.textContent.toLowerCase().includes(t) ? '' : 'none';
+                });
+            });
+        })();
     </script>
     <script>
         window.INLINE_EDIT_ENDPOINT = 'processos.php';
