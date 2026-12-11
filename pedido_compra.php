@@ -58,8 +58,8 @@ try {
 }
 
 // Parâmetros de compra de um componente, usados no modo "Release":
-//   lead_total   = Transit Time (transit_time_dias) → Pick up = ETA − Transit Time
-//                  (o Lead Time / frozen zone NÃO entra no Pick up)
+//   lead_total   = Transit Time (transit_time_dias) → Pick up = ETA − Transit Time − 15 dias
+//                  (15 = folga de recebimento; o Lead Time / frozen zone NÃO entra no Pick up)
 //   congelamento = Frozen Zone (dias) → Status F (congelado) / P (pode alterar)
 function parametrosReleasePo(mysqli $conn, string $codigo): array
 {
@@ -94,17 +94,19 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'buscar_descricao') {
             SELECT COALESCE(
                 MAX(CASE WHEN mrp IS NULL OR UPPER(TRIM(mrp)) <> 'N' THEN NULLIF(TRIM(descricao), '') END),
                 MAX(NULLIF(TRIM(descricao), ''))
-            ) AS descricao
+            ) AS descricao, MAX(NULLIF(TRIM(um), '')) AS um
             FROM bomnova
             WHERE TRIM(codigo_componente) = ?
         ");
         mysqli_stmt_bind_param($stmt, 's', $codigo);
         mysqli_stmt_execute($stmt);
-        $descricao = mysqli_fetch_assoc(mysqli_stmt_get_result($stmt))['descricao'] ?? null;
+        $linhaDesc = mysqli_fetch_assoc(mysqli_stmt_get_result($stmt)) ?: [];
+        $descricao = $linhaDesc['descricao'] ?? null;
+        $umBom = $linhaDesc['um'] ?? null;
         mysqli_stmt_close($stmt);
     }
     $paramsRelease = $codigo !== '' ? parametrosReleasePo($conn, $codigo) : ['lead_total' => null, 'congelamento' => null];
-    echo json_encode(['descricao' => $descricao] + $paramsRelease);
+    echo json_encode(['descricao' => $descricao, 'um' => $umBom ?? null] + $paramsRelease);
     exit;
 }
 
@@ -121,7 +123,10 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'buscar_processo_programacao') {
     $itens = [];
     if ($processo !== '') {
         $stmt = mysqli_prepare($conn, "
-            SELECT p.codigo_componente, p.quantidade, p.preco, p.data, p.processo,
+            SELECT p.codigo_componente, p.quantidade, p.preco, p.data, p.processo, TRIM(COALESCE(p.moeda, '')) AS moeda,
+                (
+                    SELECT MAX(NULLIF(TRIM(b2.um), '')) FROM bomnova b2 WHERE TRIM(b2.codigo_componente) = TRIM(p.codigo_componente)
+                ) AS um,
                 (
                     SELECT COALESCE(
                         MAX(CASE WHEN b.mrp IS NULL OR UPPER(TRIM(b.mrp)) <> 'N' THEN NULLIF(TRIM(b.descricao), '') END),
@@ -151,6 +156,8 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'buscar_processo_programacao') {
                 'qtd' => $linha['quantidade'] !== null ? number_format((float) $linha['quantidade'], 0, ',', '') : '',
                 'preco' => $linha['preco'] !== null ? number_format((float) $linha['preco'], 4, ',', '') : '',
                 'eta' => $linha['data'] !== null && $linha['data'] !== '' ? date('d/m/Y', strtotime((string) $linha['data'])) : '',
+                'um' => (string) ($linha['um'] ?? ''),
+                'moeda' => (string) ($linha['moeda'] ?? ''),
             ];
         }
         mysqli_stmt_close($stmt);
@@ -324,7 +331,8 @@ if (componentesLiberadosCompradorBom() !== null && !empty($processosProgramacao)
         table.po-tabela th.w-unm { width: 6%; }
         table.po-tabela th.w-qtd { width: 10%; }
         table.po-tabela th.w-preco { width: 12%; }
-        table.po-tabela.modo-release th.w-desc { width: 22%; }
+        table.po-tabela.modo-release th.w-desc { width: 18%; }
+        table.po-tabela th.w-week, table.po-tabela th.w-un { width: 6%; }
         table.po-tabela.modo-release th.w-data { width: 11%; }
         table.po-tabela th.w-order { width: 12%; }
         table.po-tabela th.w-status { width: 7%; }
@@ -575,7 +583,7 @@ if (componentesLiberadosCompradorBom() !== null && !empty($processosProgramacao)
         </div>
 
         <div class="po-material-titulo">
-            <label class="po-formato-intl po-release no-print" title="Release: troca Net Price/Total por Pick up (ETA − Transit Time), Order e Status (F = Frozen Zone / P = pode alterar / DELAYED = data retroativa)">
+            <label class="po-formato-intl po-release no-print" title="Release: troca Net Price/Total por Pick up (ETA − Transit Time − 15 dias), Week, UN, Order e Status (F = Frozen Zone / P = pode alterar / DELAYED = data retroativa)">
                 <input type="checkbox" id="modo_release" onchange="alternarRelease()">
                 Release
             </label>
@@ -593,8 +601,10 @@ if (componentesLiberadosCompradorBom() !== null && !empty($processosProgramacao)
                     <th class="w-desc">Description</th>
                     <th class="w-data col-release">Pick up</th>
                     <th class="w-data"><span class="col-normal">ETA</span><span class="col-release">ETA at YAPP</span></th>
-                    <th class="w-unm">UnM</th>
+                    <th class="w-unm col-normal">UnM</th>
+                    <th class="w-week col-release" title="Semana (ISO) da ETA — ex.: 05/01/2027 = 01">Week</th>
                     <th class="w-qtd"><span class="col-normal">Quantity</span><span class="col-release">QTY</span></th>
+                    <th class="w-un col-release" title="Unidade de medida (da BOM)">UN</th>
                     <th class="w-preco col-normal">Net Price</th>
                     <th class="w-preco col-normal">Total</th>
                     <th class="w-order col-release">Order</th>
@@ -948,8 +958,10 @@ if (componentesLiberadosCompradorBom() !== null && !empty($processosProgramacao)
                 <td class="f-desc"></td>
                 <td class="center col-release f-pickup" data-vazio=""></td>
                 <td class="center"><input type="text" class="f-eta" placeholder="${formatoInternacional ? 'mm/dd/yyyy' : 'dd/mm/aaaa'}" oninput="recalcularRelease(${idx})" onchange="ordenarPorEta()"></td>
-                <td class="center"><input type="text" class="f-unm" value="UN"></td>
+                <td class="center col-normal"><input type="text" class="f-unm" value="UN" oninput="sincronizarUn(${idx}, this.value)"></td>
+                <td class="center col-release f-week" data-vazio=""></td>
                 <td class="num f-qtd"></td>
+                <td class="center col-release"><input type="text" class="f-un" value="UN" oninput="sincronizarUn(${idx}, this.value)"></td>
                 <td class="num col-normal"><input type="text" class="f-preco" placeholder="0,00" oninput="recalcularLinha(${idx})"></td>
                 <td class="num col-normal"><input type="text" class="f-total" readonly></td>
                 <td class="center col-release"><input type="text" class="f-order"></td>
@@ -991,6 +1003,11 @@ if (componentesLiberadosCompradorBom() !== null && !empty($processosProgramacao)
                 recalcularRelease(idx);
             });
 
+            if (dados && dados.um) {
+                tr.querySelector('.f-unm').value = dados.um;
+                tr.querySelector('.f-un').value = dados.um;
+            }
+            definirValorPull(tr.querySelector('.f-week'), '');
             if (dados && dados.preco) {
                 tr.querySelector('.f-preco').value = converterNumeroPo(dados.preco, false, formatoInternacional);
             }
@@ -1023,6 +1040,7 @@ if (componentesLiberadosCompradorBom() !== null && !empty($processosProgramacao)
                     if (dados.descricao) {
                         definirValorPull(linha.querySelector('.f-desc'), dados.descricao);
                     }
+                    if (dados.um) { sincronizarUn(idx, dados.um); }
                     aplicarParametrosRelease(linha, dados);
                     recalcularRelease(idx);
                 })
@@ -1102,6 +1120,9 @@ if (componentesLiberadosCompradorBom() !== null && !empty($processosProgramacao)
                     if (dados.itens && dados.itens.length) {
                         dados.itens.forEach(item => adicionarLinha(item));
                         ordenarPorEta();
+                        // Currency = coluna Moeda da Programação (várias moedas: todas, separadas por /)
+                        const moedas = [...new Set(dados.itens.map(i => (i.moeda || '').trim().toUpperCase()).filter(Boolean))];
+                        if (moedas.length) document.getElementById('moeda').value = moedas.join(' / ');
                     } else {
                         adicionarLinha();
                         alert('Essa PO não tem componentes lançados na Programação ainda.');
@@ -1183,10 +1204,34 @@ if (componentesLiberadosCompradorBom() !== null && !empty($processosProgramacao)
             return formatoInternacional ? `${mm}/${dd}/${d.getFullYear()}` : `${dd}/${mm}/${d.getFullYear()}`;
         }
 
+        // Pick up = ETA − Transit Time − 15 dias (folga de recebimento)
+        const FOLGA_PICKUP_DIAS = 15;
+
+        // Semana ISO (segunda a domingo; semana 1 = a que tem a 1ª quinta-feira do ano)
+        function semanaIsoPo(d) {
+            const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+            const diaSemana = t.getUTCDay() || 7;
+            t.setUTCDate(t.getUTCDate() + 4 - diaSemana);
+            const inicioAno = new Date(Date.UTC(t.getUTCFullYear(), 0, 1));
+            return Math.ceil(((t - inicioAno) / 86400000 + 1) / 7);
+        }
+
+        // UN (Release) e UnM (Detail) são o mesmo valor
+        function sincronizarUn(idx, valor) {
+            const linha = document.getElementById('linha-' + idx);
+            if (!linha) return;
+            linha.querySelectorAll('.f-unm, .f-un').forEach((c) => { if (c.value !== valor) c.value = valor; });
+        }
+
         function recalcularRelease(idx) {
             const linha = document.getElementById('linha-' + idx);
             if (!linha) return;
             const eta = lerDataPo(linha.querySelector('.f-eta').value);
+            const celWeek = linha.querySelector('.f-week');
+            if (celWeek) {
+                definirValorPull(celWeek, eta ? String(semanaIsoPo(eta)).padStart(2, '0') : '');
+                celWeek.title = eta ? 'Semana ' + semanaIsoPo(eta) + ' de ' + eta.getFullYear() : '';
+            }
             const lead = linha.dataset.leadTotal !== undefined && linha.dataset.leadTotal !== '' ? parseInt(linha.dataset.leadTotal, 10) : null;
             const cong = linha.dataset.congelamento !== undefined && linha.dataset.congelamento !== '' ? parseInt(linha.dataset.congelamento, 10) : null;
 
@@ -1194,9 +1239,9 @@ if (componentesLiberadosCompradorBom() !== null && !empty($processosProgramacao)
             if (campoPickup.dataset.manual !== '1' && !campoPickup.querySelector('input')) {
                 if (eta && lead !== null && !isNaN(lead)) {
                     const pickup = new Date(eta);
-                    pickup.setDate(pickup.getDate() - lead);
+                    pickup.setDate(pickup.getDate() - lead - FOLGA_PICKUP_DIAS);
                     definirValorPull(campoPickup, escreverDataPo(pickup));
-                    campoPickup.title = 'ETA − ' + lead + ' dias (Transit Time) — duplo clique pra alterar';
+                    campoPickup.title = 'ETA − ' + lead + ' dias (Transit Time) − ' + FOLGA_PICKUP_DIAS + ' dias — duplo clique pra alterar';
                 } else {
                     definirValorPull(campoPickup, '');
                 }
