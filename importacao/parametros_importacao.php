@@ -439,7 +439,9 @@ if ($tabelaExiste) {
         #tabela-param td.num, #tabela-param th.num { text-align: right; }
         /* colunas com largura fixa: SAP e Description à esquerda, números todos do mesmo tamanho */
         #tabela-param { table-layout: fixed; width: 100%; min-width: 1350px; }
-        #tabela-param td.txt-bom { white-space: normal; }
+        /* texto longo (Description, Fornecedor, Projeto): 1 linha só, cortado com "..." — o completo aparece ao passar o mouse */
+        #tabela-param td { white-space: nowrap; }
+        #tabela-param td.txt-bom { white-space: nowrap; cursor: help; }
         #tabela-param th { text-align: left; }
         #tabela-param td, #tabela-param th { overflow: hidden; text-overflow: ellipsis; }
         #tabela-param th { white-space: normal; text-overflow: clip; }
@@ -611,7 +613,7 @@ if ($tabelaExiste) {
                         <?php foreach ($registros as $r): ?>
                             <tr>
                                 <td><span class="component-code"><?php echo h($r['codigo_componente']); ?></span></td>
-                                <td><?php echo h($descricoes[trim($r['codigo_componente'])] ?? '—'); ?></td>
+                                <td title="<?php echo h($descricoes[trim($r['codigo_componente'])] ?? ''); ?>"><?php echo h($descricoes[trim($r['codigo_componente'])] ?? '—'); ?></td>
                                 <?php $infoBom = $bomInfo[trim($r['codigo_componente'])] ?? ['fornecedores' => '', 'projetos' => '']; ?>
                                 <td class="txt-bom" title="<?php echo h($infoBom['fornecedores']); ?>"><?php echo h($infoBom['fornecedores'] !== '' ? $infoBom['fornecedores'] : '—'); ?></td>
                                 <td class="txt-bom" title="<?php echo h($infoBom['projetos']); ?>"><?php echo h($infoBom['projetos'] !== '' ? $infoBom['projetos'] : '—'); ?></td>
