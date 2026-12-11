@@ -1864,8 +1864,8 @@ if (!empty($codigosPagina)) {
         #tabela-processos .btn-remover-linha:hover {
             color: #a12727;
         }
-        /* Estoque = Não (2ª coluna): cinza escuro */
-        #tabela-processos tbody td:nth-child(2) .status-sem_demanda { background: #a0a7b0; color: #fff; }
+        /* Estoque = Não (2ª coluna): vermelho, igual ao Follow = Não */
+        #tabela-processos tbody td:nth-child(2) .status-sem_demanda { background: #fde2e2; color: #c53535; }
         /* Follow = Não (19ª coluna): vermelho */
         #tabela-processos tbody td:nth-child(19) .status-sem_demanda { background: #fde2e2; color: #c53535; }
     </style>
