@@ -1873,6 +1873,14 @@ if (!empty($codigosPagina)) {
         #tabela-processos .btn-remover-linha:hover {
             color: #a12727;
         }
+        /* Importar CSV / Siglas / Novo / Massa: botões lado a lado; o painel abre abaixo */
+        .painel-acao > details > summary { display: none; }
+        .painel-acao > details > :not(summary):first-of-type { margin-top: 0 !important; }
+        #barra-acoes-processos .btn-painel { background: #fff; }
+        #barra-acoes-processos .btn-painel.active { color: #fff; }
+        #barra-acoes-processos .btn-outline-primary.active { background: var(--bs-primary); }
+        #barra-acoes-processos .btn-outline-secondary.active { background: var(--bs-secondary); }
+        #barra-acoes-processos .btn-outline-warning.active { background: var(--bs-warning); color: #000; }
         /* Estoque = Não (2ª coluna): vermelho, igual ao Follow = Não */
         #tabela-processos tbody td:nth-child(2) .status-sem_demanda { background: #fde2e2; color: #c53535; }
         /* Follow = Não (19ª coluna): vermelho */
@@ -1922,8 +1930,16 @@ if (!empty($codigosPagina)) {
             <div class="alert alert-info py-2 small">🔒 Acesso Produção: aparecem só os processos com componentes em que você é o <strong>Comprador na BOM</strong><?php echo nomesCompradorBomUsuario() ? ' (' . h(implode(', ', nomesCompradorBomUsuario())) . ')' : ' — seu usuário ainda não tem esse nome configurado (peça a um Administrador em Usuários)'; ?>.</div>
         <?php endif; ?>
 
-        <section class="filter-panel mb-4">
-            <details>
+        <?php $abrirMassa = (($_POST['acao'] ?? '') === 'massa_processos'); ?>
+        <div class="d-flex flex-wrap gap-2 mb-3" id="barra-acoes-processos">
+            <button type="button" class="btn btn-sm btn-outline-primary btn-painel" data-painel="painel-importar">📤 Importar CSV</button>
+            <button type="button" class="btn btn-sm btn-outline-secondary btn-painel" data-painel="painel-siglas">🔤 Siglas (<?php echo count($siglasFornecedor); ?>)</button>
+            <button type="button" class="btn btn-sm btn-outline-secondary btn-painel" data-painel="painel-novo">➕ Novo processo / componente</button>
+            <button type="button" class="btn btn-sm btn-outline-warning btn-painel<?php echo $abrirMassa ? ' active' : ''; ?>" data-painel="painel-massa">⚡ Atualização em massa</button>
+        </div>
+
+        <section class="filter-panel mb-4 painel-acao" id="painel-importar" style="display:none">
+            <details open>
                 <summary class="fw-bold" style="cursor:pointer;">📤 Importar novo arquivo CSV</summary>
                 <form method="POST" enctype="multipart/form-data" class="row g-3 align-items-end mt-3"
                       onsubmit="const m = this.querySelector('input[name=modo_importacao]:checked'); return !m || m.value !== 'substituir' || confirm('ATENÇÃO: Excluir e substituir vai APAGAR todas as linhas NÃO finalizadas (abertas e canceladas) e deixar só o que está no arquivo. As finalizadas ficam. Continuar?');">
@@ -1962,8 +1978,8 @@ if (!empty($codigosPagina)) {
             </details>
         </section>
 
-        <section class="filter-panel mb-4">
-            <details>
+        <section class="filter-panel mb-4 painel-acao" id="painel-siglas" style="display:none">
+            <details open>
                 <summary class="fw-bold" style="cursor:pointer;">🔤 Siglas de fornecedor (Release) — <?php echo count($siglasFornecedor); ?> cadastrada(s)</summary>
                 <div class="mt-2">
                     <input type="search" id="busca-sigla" class="form-control form-control-sm mb-2" style="max-width:320px" placeholder="Buscar fornecedor ou sigla...">
@@ -1983,8 +1999,8 @@ if (!empty($codigosPagina)) {
             </details>
         </section>
 
-        <section class="filter-panel mb-4">
-            <details>
+        <section class="filter-panel mb-4 painel-acao" id="painel-novo" style="display:none">
+            <details open>
                 <summary class="fw-bold" style="cursor:pointer;">➕ Novo processo / incluir componente (cadastro manual)</summary>
                 <form method="POST" class="row g-3 mt-3">
                     <input type="hidden" name="acao" value="cadastro_manual">
@@ -2083,8 +2099,8 @@ if (!empty($codigosPagina)) {
             </details>
         </section>
 
-        <section class="filter-panel mb-4">
-            <details <?php echo (($_POST['acao'] ?? '') === 'massa_processos') ? 'open' : ''; ?>>
+        <section class="filter-panel mb-4 painel-acao" id="painel-massa" style="<?php echo $abrirMassa ? '' : 'display:none'; ?>">
+            <details open>
                 <summary class="fw-bold" style="cursor:pointer;">⚡ Atualização em massa (por Processo ou PO)</summary>
                 <form method="POST" class="row g-2 align-items-end mt-2" id="form-massa-processos">
                     <input type="hidden" name="acao" value="massa_processos">
@@ -2639,6 +2655,18 @@ if (!empty($codigosPagina)) {
                 window.scrollTo(0, parseInt(scrollSalvo, 10) || 0);
                 sessionStorage.removeItem('processos_scroll');
             }
+        });
+    </script>
+    <script>
+        // Botões Importar CSV / Siglas / Novo / Massa: abre um painel por vez (clicar de novo fecha)
+        document.querySelectorAll('#barra-acoes-processos .btn-painel').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const alvo = document.getElementById(btn.dataset.painel);
+                const abrir = alvo.style.display === 'none';
+                document.querySelectorAll('.painel-acao').forEach((p) => { p.style.display = 'none'; });
+                document.querySelectorAll('#barra-acoes-processos .btn-painel').forEach((b) => b.classList.remove('active'));
+                if (abrir) { alvo.style.display = ''; btn.classList.add('active'); }
+            });
         });
     </script>
     <script>
