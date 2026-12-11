@@ -59,6 +59,7 @@ try {
 
 // Parâmetros de compra de um componente, usados no modo "Release":
 //   lead_total   = Transit Time (transit_time_dias) → Pick up = ETA − Transit Time − 15 dias
+//                  (só no Formato internacional; no nacional, Pick up = ETA at YAPP)
 //                  (15 = folga de recebimento; o Lead Time / frozen zone NÃO entra no Pick up)
 //   congelamento = Frozen Zone (dias) → Status F (congelado) / P (pode alterar)
 function parametrosReleasePo(mysqli $conn, string $codigo): array
@@ -1237,7 +1238,12 @@ if (componentesLiberadosCompradorBom() !== null && !empty($processosProgramacao)
 
             const campoPickup = linha.querySelector('.f-pickup');
             if (campoPickup.dataset.manual !== '1' && !campoPickup.querySelector('input')) {
-                if (eta && lead !== null && !isNaN(lead)) {
+                if (eta && !formatoInternacional) {
+                    // Formato nacional (sem frete internacional): Pick up = a própria ETA at YAPP
+                    definirValorPull(campoPickup, escreverDataPo(eta));
+                    campoPickup.title = 'Formato nacional: Pick up = ETA at YAPP — duplo clique pra alterar';
+                } else if (eta && lead !== null && !isNaN(lead)) {
+                    // Formato internacional: Pick up = ETA − Transit Time − 15 dias
                     const pickup = new Date(eta);
                     pickup.setDate(pickup.getDate() - lead - FOLGA_PICKUP_DIAS);
                     definirValorPull(campoPickup, escreverDataPo(pickup));
