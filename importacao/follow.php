@@ -144,7 +144,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_ed
     // ETA e Prevista NÃO entram mais aqui — viraram sempre calculadas (mesma
     // fórmula do cadastro manual: ETA = ETD + Transit dias, Prevista = ETA +
     // 7 dias) e travadas contra edição direta por duplo clique.
-    $camposData = ['etd', 'efetiva'];
+    $camposData = ['pickup', 'etd', 'efetiva'];
     $camposNumero = ['ft_dias', 'transit_dias'];
 
     if ($id <= 0 || (!in_array($campo, $camposTexto, true) && !in_array($campo, $camposData, true) && !in_array($campo, $camposNumero, true))) {
@@ -603,14 +603,15 @@ while ($row = mysqli_fetch_assoc($result)) {
         .table-follow th:nth-child(8), .table-follow td:nth-child(8) { width: 140px; }
         .table-follow th:nth-child(9), .table-follow td:nth-child(9) { width: 90px; }
         .table-follow th:nth-child(10), .table-follow td:nth-child(10) { width: 90px; }
-        .table-follow th:nth-child(11), .table-follow td:nth-child(11) { width: 100px; }
+        .table-follow th:nth-child(11), .table-follow td:nth-child(11) { width: 100px; } /* Pickup */
         .table-follow th:nth-child(12), .table-follow td:nth-child(12) { width: 100px; }
         .table-follow th:nth-child(13), .table-follow td:nth-child(13) { width: 100px; }
         .table-follow th:nth-child(14), .table-follow td:nth-child(14) { width: 100px; }
-        .table-follow th:nth-child(15), .table-follow td:nth-child(15) { width: 160px; }
-        .table-follow th:nth-child(16), .table-follow td:nth-child(16) { width: 130px; }
-        .table-follow th:nth-child(17), .table-follow td:nth-child(17) { width: 220px; } /* OBS */
-        .table-follow th:nth-child(18), .table-follow td:nth-child(18) { width: 80px; }
+        .table-follow th:nth-child(15), .table-follow td:nth-child(15) { width: 100px; }
+        .table-follow th:nth-child(16), .table-follow td:nth-child(16) { width: 160px; }
+        .table-follow th:nth-child(17), .table-follow td:nth-child(17) { width: 130px; }
+        .table-follow th:nth-child(18), .table-follow td:nth-child(18) { width: 220px; } /* OBS */
+        .table-follow th:nth-child(19), .table-follow td:nth-child(19) { width: 80px; }
         .table-follow td.col-obs { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         /* tudo centralizado: conteúdo alinhado com o cabeçalho */
         .table-follow th, .table-follow td { text-align: center !important; vertical-align: middle; }
@@ -820,7 +821,7 @@ while ($row = mysqli_fetch_assoc($result)) {
                 </div>
             </div>
             <div class="table-responsive">
-                <table class="table mrp-table table-follow mb-0" style="min-width: 2130px;">
+                <table class="table mrp-table table-follow mb-0" style="min-width: 2230px;">
                     <thead>
                         <tr>
                             <th>Status</th>
@@ -833,6 +834,7 @@ while ($row = mysqli_fetch_assoc($result)) {
                             <th>Rastreio (TRK)</th>
                             <th>FT (dias)</th>
                             <th title="Transit time (dias)">TT</th>
+                            <th title="Data de coleta no fornecedor — duplo clique para editar">Pickup</th>
                             <th>ETD</th>
                             <th>ETA</th>
                             <th>Prevista</th>
@@ -845,7 +847,7 @@ while ($row = mysqli_fetch_assoc($result)) {
                     </thead>
                     <tbody>
                         <?php if (empty($rows)): ?>
-                            <tr><td colspan="18" class="empty-state">Nenhum embarque encontrado.</td></tr>
+                            <tr><td colspan="19" class="empty-state">Nenhum embarque encontrado.</td></tr>
                         <?php else: ?>
                             <?php foreach ($rows as $r): ?>
                                 <?php
@@ -901,6 +903,7 @@ while ($row = mysqli_fetch_assoc($result)) {
                                     <td class="celula-editavel" data-id="<?php echo $id; ?>" data-campo="trk" data-valor-bruto="<?php echo h($r['trk'] ?? ''); ?>"><?php echo h($r['trk'] ?: '—'); ?></td>
                                     <td class="celula-editavel text-end" data-id="<?php echo $id; ?>" data-campo="ft_dias" data-valor-bruto="<?php echo $r['ft_dias'] !== null ? h((string) $r['ft_dias']) : ''; ?>"><?php echo $r['ft_dias'] !== null ? h((string) $r['ft_dias']) : '—'; ?></td>
                                     <td class="celula-editavel text-end" data-id="<?php echo $id; ?>" data-campo="transit_dias" data-valor-bruto="<?php echo $r['transit_dias'] !== null ? h((string) $r['transit_dias']) : ''; ?>"><?php echo $r['transit_dias'] !== null ? h((string) $r['transit_dias']) : '—'; ?></td>
+                                    <td class="celula-editavel" data-id="<?php echo $id; ?>" data-campo="pickup" data-valor-bruto="<?php echo !empty($r['pickup']) ? h(dataBr($r['pickup'])) : ''; ?>"><?php echo dataBr($r['pickup'] ?? null); ?></td>
                                     <td class="celula-editavel" data-id="<?php echo $id; ?>" data-campo="etd" data-valor-bruto="<?php echo $r['etd'] ? h(dataBr($r['etd'])) : ''; ?>"><?php echo dataBr($r['etd']); ?></td>
                                     <td class="col-eta text-muted" title="Calculado automaticamente: ETD + TT (dias) — edite o ETD ou o TT pra mudar isso"><?php echo dataBr($r['eta']); ?></td>
                                     <td class="col-prevista text-muted" title="Calculado automaticamente: ETA + 7 dias — edite o ETD ou o TT pra mudar isso"><?php echo dataBr($r['prevista']); ?></td>
