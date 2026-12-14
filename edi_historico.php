@@ -58,7 +58,9 @@ if ($disponivel) {
 function rotuloVersao(array $v, string $momento): string
 {
     $data = horaBr($v['criado_em'], 'd/m/Y H:i');
-    return $momento === 'antes' ? "Antes de $data (com ajustes)" : $data;
+    if ($momento === 'antes') { return "Antes de $data (com ajustes)"; }
+    if ($momento === 'planilha') { return "$data — planilha como chegou"; }
+    return "$data (com ajustes manuais)";
 }
 
 function rotuloCurto(array $v, string $momento): string
@@ -118,9 +120,73 @@ function momentoSnapshot(string $mom): string
     return $mom === 'planilha' ? 'depois' : $mom;
 }
 
+// Versão "depois" de uma planilha = a planilha MAIS os ajustes manuais feitos
+// depois dela (o último lançamento vale). Por material, isso é a foto "antes" da
+// PRÓXIMA importação que trouxe esse material; se não houve importação depois,
+// é o EDI atual. Devolve material => id da próxima versão (0 = EDI atual).
+function proximasVersoesComAjustes(mysqli $conn, int $vid, ?string $material = null): array
+{
+    $filtroMat = $material !== null ? ' AND material = ?' : '';
+    $stmt = mysqli_prepare($conn, "
+        SELECT d.material, COALESCE(MIN(a.versao_id), 0) AS prox
+        FROM (SELECT DISTINCT material FROM edi_snapshot WHERE versao_id = ? AND momento = 'depois'$filtroMat) d
+        LEFT JOIN (SELECT DISTINCT versao_id, material FROM edi_snapshot WHERE momento = 'antes' AND versao_id > ?) a
+               ON a.material = d.material
+        GROUP BY d.material
+    ");
+    if ($material !== null) {
+        mysqli_stmt_bind_param($stmt, 'isi', $vid, $material, $vid);
+    } else {
+        mysqli_stmt_bind_param($stmt, 'ii', $vid, $vid);
+    }
+    mysqli_stmt_execute($stmt);
+    $r = [];
+    foreach (mysqli_fetch_all(mysqli_stmt_get_result($stmt), MYSQLI_ASSOC) as $l) {
+        $r[$l['material']] = (int) $l['prox'];
+    }
+    mysqli_stmt_close($stmt);
+    return $r;
+}
+
 function agregadoVersao(mysqli $conn, array $sel): array
 {
     [$vid, $mom] = $sel;
+    if ($mom === 'depois') {
+        // planilha + ajustes manuais feitos depois dela
+        $porProx = [];
+        foreach (proximasVersoesComAjustes($conn, (int) $vid) as $mat => $prox) {
+            $porProx[$prox][] = $mat;
+        }
+        $dados = [];
+        $info = [];
+        if (!empty($porProx[0])) {
+            [$vivoD, $vivoI] = agregadoVersao($conn, [0, 'agora']);
+            foreach ($porProx[0] as $mat) {
+                $dados[$mat] = $vivoD[$mat] ?? [];
+                if (isset($vivoI[$mat])) { $info[$mat] = $vivoI[$mat]; }
+            }
+        }
+        foreach ($porProx as $prox => $mats) {
+            if ($prox === 0) { continue; }
+            foreach (array_chunk($mats, 400) as $bloco) {
+                $ph = implode(',', array_fill(0, count($bloco), '?'));
+                $stmt = mysqli_prepare($conn, "
+                    SELECT material, DATE_FORMAT(data, '%Y-%m') AS mes, SUM(quantidade) AS q, MAX(projeto) AS projeto, MAX(modelo) AS modelo
+                    FROM edi_snapshot WHERE versao_id = ? AND momento = 'antes' AND data IS NOT NULL AND material IN ($ph)
+                    GROUP BY material, DATE_FORMAT(data, '%Y-%m')
+                ");
+                mysqli_stmt_bind_param($stmt, 'i' . str_repeat('s', count($bloco)), $prox, ...$bloco);
+                mysqli_stmt_execute($stmt);
+                foreach ($bloco as $mat) { $dados[$mat] = $dados[$mat] ?? []; }
+                foreach (mysqli_fetch_all(mysqli_stmt_get_result($stmt), MYSQLI_ASSOC) as $l) {
+                    $dados[$l['material']][$l['mes']] = (float) $l['q'];
+                    $info[$l['material']] = ['projeto' => $l['projeto'], 'modelo' => $l['modelo']];
+                }
+                mysqli_stmt_close($stmt);
+            }
+        }
+        return [$dados, $info];
+    }
     if ($mom === 'agora') {
         // EDI ao vivo (com os ajustes manuais de hoje)
         $res = mysqli_query($conn, "
@@ -489,6 +555,11 @@ $detMes = trim((string) ($_GET['det_mes'] ?? ''));
 if ($disponivel && $selA && $selB && $detMaterial !== '' && preg_match('/^\d{4}-\d{2}$/', $detMes)) {
     $porDia = function (array $sel) use ($conn, $detMaterial, $detMes): array {
         [$vid, $mom] = $sel;
+        if ($mom === 'depois') {
+            // planilha + ajustes manuais depois dela (foto "antes" da próxima importação, ou o EDI atual)
+            $prox = proximasVersoesComAjustes($conn, (int) $vid, $detMaterial)[$detMaterial] ?? 0;
+            [$vid, $mom] = $prox > 0 ? [$prox, 'antes'] : [0, 'agora'];
+        }
         if ($mom === 'agora') {
             $stmt = mysqli_prepare($conn, "
                 SELECT data_inicio AS data, SUM(CAST(quantidade AS DECIMAL(18,4))) AS q, MAX(COALESCE(atendido, 0)) AS atendido FROM edi
@@ -660,7 +731,7 @@ $valorQtd = function ($v) {
                 <button type="button" class="btn btn-outline-secondary btn-sm" onclick="window.print()">🖨️ PDF</button>
             </div>
         </form>
-        <small class="text-muted mt-2">"Antes da planilha" = como o EDI estava logo antes daquela importação, já com os ajustes manuais. O padrão compara isso com a planilha nova (o que eu tinha × o que chegou).</small>
+        <small class="text-muted mt-2">"Anterior" já considera os <strong>ajustes manuais</strong> feitos depois daquela planilha (o último lançamento vale — igual ao Exportar evolução). "Planilha como chegou" = sem os ajustes.</small>
     </div>
 
     <div class="row g-3 mb-4">
