@@ -440,7 +440,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                         // Data retroativa (antes de hoje) não entra — nem como linha nova,
                         // nem atualizando a data de uma linha que já existe.
                         $hojeImportacao = (new DateTimeImmutable('today', new DateTimeZone('America/Sao_Paulo')))->format('Y-m-d');
-                        if ($data < $hojeImportacao) {
+                        if ($data < $hojeImportacao && !ehAdministrador()) { // Administrador importa retroativo
                             $erros++;
                             $retroativas = ($retroativas ?? 0) + 1;
                             $mensagens[] = "⚠️ Linha $linhaNum ($codigoComponente): data " . (new DateTimeImmutable($data))->format('d/m/Y') . " é retroativa (antes de hoje) — não foi importada.";
@@ -723,9 +723,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_al
 
     $jaAtendido = (int) $itemProg['atendido'] === 1;
 
-    // Pedido finalizado (Atendido) não reabre: fica como está.
-    if ($jaAtendido) {
-        echo json_encode(['ok' => false, 'erro' => '🔒 Esta linha já está Atendida (finalizada) e não pode ser reaberta.']);
+    // Pedido finalizado (Atendido) não reabre — só o Administrador pode voltar para Pendente.
+    if ($jaAtendido && !ehAdministrador()) {
+        echo json_encode(['ok' => false, 'erro' => '🔒 Esta linha já está Atendida (finalizada) e não pode ser reaberta (só Administrador).']);
         exit;
     }
     if (($motivoProd = bloqueioProducaoLinha($conn, $idAlternar)) !== null) {
@@ -800,7 +800,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_al
         'texto' => $novoAtendido ? 'Atendido' : 'Pendente',
         'classe' => $novoAtendido ? 'is-atendido' : 'is-pendente',
         'title' => $novoAtendido
-            ? 'Atendido — finalizado, não pode ser reaberto'
+            ? (ehAdministrador() ? 'Atendido — clique para voltar para Pendente (Administrador: tira a entrada do estoque)' : 'Atendido — finalizado, não pode ser reaberto')
             : 'Pendente — clique para marcar como atendido (soma no estoque da planta)',
         'dataFormatada' => $itemProg['data'] ? (new DateTimeImmutable($itemProg['data']))->format('d/m/Y') : '',
         'quantidadeFormatada' => number_format((float) $itemProg['quantidade'], 2, ',', ''),
@@ -869,7 +869,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'alterna
         mysqli_stmt_close($stmtBuscaItem);
 
         // Pedido finalizado (Atendido) não reabre: fica como está.
-        if ($itemProg && (int) $itemProg['atendido'] === 1) {
+        if ($itemProg && (int) $itemProg['atendido'] === 1 && !ehAdministrador()) {
             header('Location: programacao.php?flash=erro_reabrir#linha-' . $idAlternar);
             exit;
         }
@@ -1072,10 +1072,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'situaca
     // "Assumir quantidade → Atendido": copia Quantidade → Quantidade Recebida e Data →
     // Data Recebida das linhas PENDENTES e marca Atendido (entra no estoque com essa quantidade).
     // Reabrir em lote foi desligado: linha Atendida (finalizada) fica como está.
-    if ($situacaoLote === 'pendente') {
+    // Administrador pode reabrir em lote (tira as entradas de estoque geradas).
+    if ($situacaoLote === 'pendente' && !ehAdministrador()) {
         $flashLote = 'erro_reabrir_lote';
     }
-    if ($chaveLote !== '' && in_array($situacaoLote, ['atendido', 'assumir_atendido'], true)) {
+    if ($chaveLote !== '' && (in_array($situacaoLote, ['atendido', 'assumir_atendido'], true) || ($situacaoLote === 'pendente' && ehAdministrador()))) {
         $assumirQuantidade = $situacaoLote === 'assumir_atendido';
         $marcarAtendido = $situacaoLote === 'atendido' || $assumirQuantidade;
         // Assumir: só as linhas da DATA informada (o mesmo pedido tem várias datas — as futuras não podem ser baixadas)
@@ -1636,7 +1637,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'inserir
     $poManual = $poManual !== '' ? $poManual : null;
     $dataManual = parseDataProgramacao(trim($_POST['data_manual'] ?? ''));
     // Data retroativa (antes de hoje) não entra
-    $dataManualRetroativa = $dataManual !== null
+    // (Administrador pode lançar pedido retroativo)
+    $dataManualRetroativa = $dataManual !== null && !ehAdministrador()
         && $dataManual < (new DateTimeImmutable('today', new DateTimeZone('America/Sao_Paulo')))->format('Y-m-d');
     $quantidadeManual = parseQuantidade(trim($_POST['quantidade_manual'] ?? ''));
     // Preço é opcional na entrada manual — Data Recebida/Quantidade Recebida não entram
@@ -2121,7 +2123,7 @@ $flashMap = [
     'erro_reabrir'  => ['warning', '🔒 Linha Atendida (finalizada) não pode ser reaberta — fica como está.'],
     'erro_comprador_bom' => ['warning', mensagemCompradorBom()],
     'somado'        => ['success', '➕ Já existia uma linha pendente desse componente na mesma data (mesmo Processo/PO e planta) — a quantidade foi SOMADA nela.'],
-    'erro_data_retroativa' => ['danger', '❌ Data retroativa: a data da programação não pode ser anterior a hoje. Nada foi incluído.'],
+    'erro_data_retroativa' => ['danger', '❌ Data retroativa: a data da programação não pode ser anterior a hoje (só Administrador pode lançar retroativo). Nada foi incluído.'],
     'erro_linha_existente' => ['warning', '⚠️ Já existe uma linha pendente desse componente com esse Processo/PO: <strong>' . htmlspecialchars((string) ($_GET['ja_txt'] ?? ''), ENT_QUOTES, 'UTF-8') . '</strong>. Nada foi incluído — edite a linha existente (duplo clique na quantidade ou na data). <a class="alert-link" href="programacao.php?filtro=&ids=' . (int) ($_GET['ja_id'] ?? 0) . '">Ver a linha</a>'],
     'erro_numero_existente' => ['danger', '❌ Pedido com número já existente: <strong>' . htmlspecialchars((string) ($_GET['num_rep'] ?? ''), ENT_QUOTES, 'UTF-8') . '</strong> já foi usado como PO/Processo e está finalizado (todas as linhas Atendidas). Use outro número — nada foi incluído.'],
     'erro_atendido' => ['warning', '🔒 Esse item já está Atendido (finalizado) e não pode ser editado.'],
@@ -2674,6 +2676,7 @@ $hojePeriodo = new DateTimeImmutable('today');
                     <select name="situacao_lote" class="form-select form-select-sm" onchange="document.getElementById('campo_data_lote').style.display = (this.value === 'data' || this.value === 'assumir_atendido') ? '' : 'none'; document.getElementById('rotulo_data_lote').textContent = this.value === 'assumir_atendido' ? 'Data do pedido a baixar' : 'Nova data';">
                         <option value="atendido">Situação → Atendido</option>
                         <option value="assumir_atendido">Assumir quantidade → Atendido</option>
+                        <?php if (ehAdministrador()): ?><option value="pendente">Situação → Pendente (reabrir — Administrador)</option><?php endif; ?>
                         <option value="data">Data (pendentes)</option>
                         <option value="liberado">Status → ✅ Liberado</option>
                         <option value="bloqueado">Status → ⛔ Bloqueado</option>
@@ -2905,8 +2908,8 @@ $hojePeriodo = new DateTimeImmutable('today');
                                             <input type="hidden" name="sync_atual" value="<?php echo h($syncFiltro); ?>">
                                             <button type="submit"
                                                     class="situacao-toggle <?php echo $estaAtendido ? 'is-atendido' : 'is-pendente'; ?>"
-                                                    <?php echo $estaAtendido ? 'disabled style="cursor: not-allowed;"' : ''; ?>
-                                                    title="<?php echo $estaAtendido ? 'Atendido — finalizado, não pode ser reaberto' : 'Pendente — clique para marcar como atendido (soma no estoque da planta)'; ?>">
+                                                    <?php echo ($estaAtendido && !ehAdministrador()) ? 'disabled style="cursor: not-allowed;"' : ''; ?>
+                                                    title="<?php echo $estaAtendido ? (ehAdministrador() ? 'Atendido — clique para voltar para Pendente (Administrador: tira a entrada do estoque)' : 'Atendido — finalizado, não pode ser reaberto') : 'Pendente — clique para marcar como atendido (soma no estoque da planta)'; ?>">
                                                 <span class="dot"></span>
                                                 <span class="visually-hidden"><?php echo $estaAtendido ? 'Atendido' : 'Pendente'; ?></span>
                                             </button>

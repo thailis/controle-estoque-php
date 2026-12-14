@@ -1182,7 +1182,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'inserir
 
     $flash = 'erro_dados';
     $hojeManualEdi = (new DateTimeImmutable('today', new DateTimeZone('America/Sao_Paulo')))->format('Y-m-d');
-    if ($dataManualObj !== null && $dataManualObj->format('Y-m-d') < $hojeManualEdi) {
+    // Administrador pode lançar evento retroativo
+    if ($dataManualObj !== null && $dataManualObj->format('Y-m-d') < $hojeManualEdi && !ehAdministrador()) {
         $flash = 'erro_retroativa';
         $materialManual = ''; // não inclui
     }
@@ -1727,7 +1728,7 @@ $flash = isset($_GET['flash']) ? trim($_GET['flash']) : '';
 $flashMap = [
     'inserido'   => ['success', '✅ Evento adicionado com sucesso.'],
     'editado'    => ['success', '✅ Registro atualizado.'],
-    'erro_retroativa' => ['danger', '❌ Data retroativa: a data do evento não pode ser anterior a hoje. Nada foi incluído.'],
+    'erro_retroativa' => ['danger', '❌ Data retroativa: a data do evento não pode ser anterior a hoje (só Administrador pode lançar retroativo). Nada foi incluído.'],
     'erro_dados' => ['danger', '❌ Confira material, evento, planta, semana (30-53/2026 ou 1-29/2027) e quantidade.'],
     'sync_bom'   => ['success', '🔄 Tipo, Projeto e Modelo atualizados pela BOM — ' . (int) ($_GET['sync_linhas'] ?? 0) . ' linha(s) de EDI alterada(s)' . ((int) ($_GET['sync_sem_bom'] ?? 0) > 0 ? '; ' . (int) $_GET['sync_sem_bom'] . ' material(is) sem dados na BOM (mantidos como estavam).' : '.')],
     'massa_erro' => ['danger', '❌ ' . (string) ($_GET['massa_msg'] ?? 'Não foi possível executar a ação em massa.')],
