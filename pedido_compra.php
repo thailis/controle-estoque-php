@@ -58,9 +58,9 @@ try {
 }
 
 // Parâmetros de compra de um componente, usados no modo "Release":
-//   lead_total   = Transit Time (transit_time_dias) → Pick up = ETA − Transit Time − 15 dias
+//   lead_total   = Transit Time (transit_time_dias) → Pick up = ETA − Transit Time − 10 dias
 //                  (só no Formato internacional; no nacional, Pick up = ETA at YAPP)
-//                  (15 = folga de recebimento; o Lead Time / frozen zone NÃO entra no Pick up)
+//                  (10 = folga de recebimento; o Lead Time / frozen zone NÃO entra no Pick up)
 //   congelamento = Frozen Zone (dias) → Status F (congelado) / P (pode alterar)
 function parametrosReleasePo(mysqli $conn, string $codigo): array
 {
@@ -584,7 +584,7 @@ if (componentesLiberadosCompradorBom() !== null && !empty($processosProgramacao)
         </div>
 
         <div class="po-material-titulo">
-            <label class="po-formato-intl po-release no-print" title="Release: troca Net Price/Total por Pick up (ETA − Transit Time − 15 dias), Week, UN, Order e Status (F = Frozen Zone / P = pode alterar / DELAYED = data retroativa)">
+            <label class="po-formato-intl po-release no-print" title="Release: troca Net Price/Total por Pick up (ETA − Transit Time − 10 dias), Week, UN, Order e Status (F = Frozen Zone / P = pode alterar / DELAYED = data retroativa)">
                 <input type="checkbox" id="modo_release" onchange="alternarRelease()">
                 Release
             </label>
@@ -1205,8 +1205,8 @@ if (componentesLiberadosCompradorBom() !== null && !empty($processosProgramacao)
             return formatoInternacional ? `${mm}/${dd}/${d.getFullYear()}` : `${dd}/${mm}/${d.getFullYear()}`;
         }
 
-        // Pick up = ETA − Transit Time − 15 dias (folga de recebimento)
-        const FOLGA_PICKUP_DIAS = 15;
+        // Pick up = ETA − Transit Time − 10 dias (folga de recebimento)
+        const FOLGA_PICKUP_DIAS = 10;
 
         // Semana ISO (segunda a domingo; semana 1 = a que tem a 1ª quinta-feira do ano)
         function semanaIsoPo(d) {
@@ -1243,7 +1243,7 @@ if (componentesLiberadosCompradorBom() !== null && !empty($processosProgramacao)
                     definirValorPull(campoPickup, escreverDataPo(eta));
                     campoPickup.title = 'Formato nacional: Pick up = ETA at YAPP — duplo clique pra alterar';
                 } else if (eta && lead !== null && !isNaN(lead)) {
-                    // Formato internacional: Pick up = ETA − Transit Time − 15 dias
+                    // Formato internacional: Pick up = ETA − Transit Time − 10 dias
                     const pickup = new Date(eta);
                     pickup.setDate(pickup.getDate() - lead - FOLGA_PICKUP_DIAS);
                     definirValorPull(campoPickup, escreverDataPo(pickup));
