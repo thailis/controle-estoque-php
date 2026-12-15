@@ -713,6 +713,82 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'massa_p
     }
 }
 
+// ---------- Trocar o código do Processo (duplo clique na coluna Processo) ----------
+// Renomeia o processo INTEIRO (todas as linhas) e leva junto Follow, Pagamento e
+// Comparativos — mesma regra da Atualização em massa "Trocar Processo".
+// Bloqueia: processo com linha finalizada, código novo que já existe e (Produção)
+// processo com linha de outra pessoa.
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_renomear_processo') {
+    header('Content-Type: application/json; charset=UTF-8');
+    $procAtual = trim((string) ($_POST['processo_atual'] ?? ''));
+    $procNovo = mb_strtoupper(trim((string) ($_POST['processo_novo'] ?? '')), 'UTF-8');
+    $atualUpper = mb_strtoupper($procAtual, 'UTF-8');
+    if ($procAtual === '' || $procNovo === '') {
+        echo json_encode(['ok' => false, 'erro' => 'Informe o novo código do processo.']);
+        exit;
+    }
+    if ($procNovo === $atualUpper) {
+        echo json_encode(['ok' => true, 'novo' => $procAtual, 'sem_mudanca' => true]);
+        exit;
+    }
+    $stmtR = mysqli_prepare($conn, "SELECT COUNT(*) AS n,
+            SUM(CASE WHEN LOWER(TRIM(COALESCE(status, ''))) = 'finalizado' THEN 1 ELSE 0 END) AS fin
+        FROM processos WHERE UPPER(TRIM(processo)) = ?");
+    mysqli_stmt_bind_param($stmtR, 's', $atualUpper);
+    mysqli_stmt_execute($stmtR);
+    $infoR = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtR));
+    mysqli_stmt_close($stmtR);
+    if ((int) ($infoR['n'] ?? 0) === 0) {
+        echo json_encode(['ok' => false, 'erro' => "Processo \"$procAtual\" não encontrado."]);
+        exit;
+    }
+    if ((int) ($infoR['fin'] ?? 0) > 0) {
+        echo json_encode(['ok' => false, 'erro' => "O processo $procAtual tem linha finalizada (entrega confirmada) — o código não pode mais ser trocado."]);
+        exit;
+    }
+    if ($condDonoProc !== '') {
+        $stmtDR = mysqli_prepare($conn, "SELECT COUNT(*) AS n FROM processos WHERE UPPER(TRIM(processo)) = ? AND NOT (1 = 1{$condDonoProc})");
+        mysqli_stmt_bind_param($stmtDR, 's', $atualUpper);
+        mysqli_stmt_execute($stmtDR);
+        $outrosR = (int) (mysqli_fetch_assoc(mysqli_stmt_get_result($stmtDR))['n'] ?? 0);
+        mysqli_stmt_close($stmtDR);
+        if ($outrosR > 0) {
+            echo json_encode(['ok' => false, 'erro' => "O processo $procAtual tem $outrosR linha(s) de outra pessoa — seu acesso é Produção: só pode trocar o código de processo que for todo seu."]);
+            exit;
+        }
+    }
+    $stmtEx = mysqli_prepare($conn, "SELECT COUNT(*) AS n FROM processos WHERE UPPER(TRIM(processo)) = ?");
+    mysqli_stmt_bind_param($stmtEx, 's', $procNovo);
+    mysqli_stmt_execute($stmtEx);
+    $jaExisteR = (int) (mysqli_fetch_assoc(mysqli_stmt_get_result($stmtEx))['n'] ?? 0) > 0;
+    mysqli_stmt_close($stmtEx);
+    if ($jaExisteR) {
+        echo json_encode(['ok' => false, 'erro' => "Já existe o processo $procNovo — pra não misturar Follow/Pagamento, a troca foi bloqueada. (Pra juntar linhas num processo existente, use Atualização em massa por PO.)"]);
+        exit;
+    }
+    mysqli_begin_transaction($conn);
+    try {
+        foreach (['processos', 'follow', 'pagamento', 'comparativos'] as $tabelaR) {
+            try {
+                $stmtUpR = mysqli_prepare($conn, "UPDATE `$tabelaR` SET processo = ? WHERE UPPER(TRIM(processo)) = ?");
+                mysqli_stmt_bind_param($stmtUpR, 'ss', $procNovo, $atualUpper);
+                mysqli_stmt_execute($stmtUpR);
+                mysqli_stmt_close($stmtUpR);
+            } catch (Throwable $erroTabR) {
+                if ($tabelaR === 'processos') { throw $erroTabR; }
+                error_log("Trocar processo em $tabelaR: " . $erroTabR->getMessage()); // tabela opcional
+            }
+        }
+        mysqli_commit($conn);
+    } catch (Throwable $erroR) {
+        mysqli_rollback($conn);
+        echo json_encode(['ok' => false, 'erro' => 'Erro ao trocar o processo: ' . $erroR->getMessage()]);
+        exit;
+    }
+    echo json_encode(['ok' => true, 'novo' => $procNovo]);
+    exit;
+}
+
 // Produção só compra componentes em que é a compradora na BOM (usuarios.comprador_bom).
 // Componente vazio ou N/A (frete, amostra, tooling sem código) continua liberado.
 function componenteBloqueadoCompradorBomProc(?string $comp): bool
@@ -1881,6 +1957,8 @@ if (!empty($codigosPagina)) {
         #barra-acoes-processos .btn-outline-primary.active { background: var(--bs-primary); }
         #barra-acoes-processos .btn-outline-secondary.active { background: var(--bs-secondary); }
         #barra-acoes-processos .btn-outline-warning.active { background: var(--bs-warning); color: #000; }
+        #tabela-processos td.celula-processo { cursor: cell; }
+        #tabela-processos td.celula-processo:hover { background: #eef4fb; box-shadow: inset 0 0 0 1px #b9d3ef; }
         /* Estoque = Não (2ª coluna): vermelho, igual ao Follow = Não */
         #tabela-processos tbody td:nth-child(2) .status-sem_demanda { background: #fde2e2; color: #c53535; }
         /* Follow = Não (19ª coluna): vermelho */
@@ -2337,7 +2415,7 @@ if (!empty($codigosPagina)) {
                                             </form>
                                         <?php endif; ?>
                                     </td>
-                                    <td><span class="component-code"><?php echo h($r['processo']); ?></span></td>
+                                    <td class="<?php echo $statusFinalizado ? '' : 'celula-processo'; ?>" title="<?php echo $statusFinalizado ? 'Processo finalizado — o código não pode mais ser trocado' : 'Duplo clique para trocar o código do processo (todas as linhas, Follow e Pagamento)'; ?>"><span class="component-code"><?php echo h($r['processo']); ?></span></td>
                                     <td class="celula-editavel" data-id="<?php echo $id; ?>" data-campo="solicitacao" data-valor-bruto="<?php echo $r['solicitacao'] ? h(dataBr($r['solicitacao'])) : ''; ?>"><?php echo dataBr($r['solicitacao']); ?></td>
                                     <td class="celula-editavel" data-id="<?php echo $id; ?>" data-campo="categoria" data-valor-bruto="<?php echo h($r['categoria'] ?? ''); ?>"><?php echo h($r['categoria'] ?: '—'); ?></td>
                                     <td class="celula-editavel" data-id="<?php echo $id; ?>" data-campo="planta" data-valor-bruto="<?php echo h($r['planta'] ?? ''); ?>"><?php echo h($r['planta'] ?: '—'); ?></td>
@@ -2390,7 +2468,7 @@ if (!empty($codigosPagina)) {
                                     // Tira o duplo clique, trava os botões e troca o ✕ por 🔒
                                     $tituloDonoRow = h('Linha de ' . trim((string) $r['criado_por']) . ' — você só pode alterar as suas');
                                     $htmlRow = ob_get_clean();
-                                    $htmlRow = str_replace(['celula-editavel', 'style="cursor:pointer;"'], ['', 'style="cursor:not-allowed;" disabled'], $htmlRow);
+                                    $htmlRow = str_replace(['celula-editavel', 'celula-processo', 'style="cursor:pointer;"'], ['', '', 'style="cursor:not-allowed;" disabled'], $htmlRow);
                                     $htmlRow = preg_replace('#<button type="submit" class="btn-remover-linha"[^>]*>✕</button>#u', '<span class="text-muted" title="' . $tituloDonoRow . '">🔒</span>', $htmlRow);
                                     $htmlRow = preg_replace('#<tr>#', '<tr title="' . $tituloDonoRow . '">', $htmlRow, 1);
                                     echo $htmlRow;
@@ -2666,6 +2744,60 @@ if (!empty($codigosPagina)) {
                 document.querySelectorAll('.painel-acao').forEach((p) => { p.style.display = 'none'; });
                 document.querySelectorAll('#barra-acoes-processos .btn-painel').forEach((b) => b.classList.remove('active'));
                 if (abrir) { alvo.style.display = ''; btn.classList.add('active'); }
+            });
+        });
+    </script>
+    <script>
+        // Duplo clique na coluna Processo: troca o código do processo inteiro
+        // (todas as linhas dele na tela, Follow, Pagamento e Comparativos).
+        document.addEventListener('dblclick', function (e) {
+            const celula = e.target.closest('#tabela-processos td.celula-processo');
+            if (!celula || celula.querySelector('input')) return;
+            const span = celula.querySelector('.component-code');
+            const antigo = (span ? span.textContent : '').trim();
+            if (!antigo) return;
+            const htmlOriginal = celula.innerHTML;
+            const input = document.createElement('input');
+            input.type = 'text';
+            input.value = antigo;
+            input.className = 'form-control form-control-sm';
+            input.style.minWidth = '130px';
+            celula.innerHTML = '';
+            celula.appendChild(input);
+            input.focus();
+            input.select();
+            let resolvido = false;
+            const voltar = () => { celula.innerHTML = htmlOriginal; };
+            const salvar = () => {
+                if (resolvido) return;
+                resolvido = true;
+                const novo = input.value.trim().toUpperCase();
+                if (!novo || novo === antigo.toUpperCase()) { voltar(); return; }
+                if (!confirm('Trocar o processo ' + antigo + ' para ' + novo + '?\n\nVale para TODAS as linhas desse processo e também para Follow, Pagamento e Comparativos.')) { voltar(); return; }
+                input.disabled = true;
+                fetch('processos.php', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                    body: new URLSearchParams({ acao: 'ajax_renomear_processo', processo_atual: antigo, processo_novo: novo }).toString(),
+                })
+                    .then((r) => r.json())
+                    .then((json) => {
+                        voltar();
+                        if (!json.ok) { alert(json.erro || 'Não foi possível trocar o processo.'); return; }
+                        document.querySelectorAll('#tabela-processos tbody tr').forEach((tr) => {
+                            const s = tr.querySelector('.component-code');
+                            if (s && s.textContent.trim().toUpperCase() === antigo.toUpperCase()) {
+                                s.textContent = json.novo;
+                                tr.querySelectorAll('input[name="processo"]').forEach((inp) => { inp.value = json.novo; });
+                            }
+                        });
+                    })
+                    .catch(() => { voltar(); alert('Erro de conexão. Tente de novo.'); });
+            };
+            input.addEventListener('blur', salvar);
+            input.addEventListener('keydown', (ev) => {
+                if (ev.key === 'Enter') { ev.preventDefault(); input.blur(); }
+                else if (ev.key === 'Escape') { ev.preventDefault(); resolvido = true; voltar(); }
             });
         });
     </script>

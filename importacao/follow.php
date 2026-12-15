@@ -224,6 +224,88 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_ed
     exit;
 }
 
+// ---------- Trocar o processo do embarque (duplo clique na coluna Processo) ----------
+//  - código que JÁ EXISTE em Processos: só este embarque passa pra esse processo
+//    (corrige embarque lançado no processo errado). Bloqueia se o processo de
+//    destino já tiver outro embarque em aberto (1 por processo).
+//  - código que NÃO existe: renomeia o processo inteiro — Processos, Follow,
+//    Pagamento e Comparativos (igual à troca em Processos). Bloqueia se o
+//    processo tiver linha finalizada.
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_trocar_processo') {
+    header('Content-Type: application/json; charset=UTF-8');
+    $idT = (int) ($_POST['id'] ?? 0);
+    $novoT = mb_strtoupper(trim((string) ($_POST['valor'] ?? '')), 'UTF-8');
+    $stmtT = mysqli_prepare($conn, "SELECT processo, status FROM follow WHERE id = ?");
+    mysqli_stmt_bind_param($stmtT, 'i', $idT);
+    mysqli_stmt_execute($stmtT);
+    $linhaT = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtT));
+    mysqli_stmt_close($stmtT);
+    if (!$linhaT) {
+        echo json_encode(['ok' => false, 'erro' => 'Embarque não encontrado.']);
+        exit;
+    }
+    $atualT = trim((string) $linhaT['processo']);
+    $atualUpT = mb_strtoupper($atualT, 'UTF-8');
+    if ($novoT === '' || $novoT === $atualUpT) {
+        echo json_encode(['ok' => true, 'sem_mudanca' => true, 'exibido' => $atualT]);
+        exit;
+    }
+    // O código novo já existe em Processos?
+    $stmtE = mysqli_prepare($conn, "SELECT TRIM(processo) AS processo FROM processos WHERE UPPER(TRIM(processo)) = ? LIMIT 1");
+    mysqli_stmt_bind_param($stmtE, 's', $novoT);
+    mysqli_stmt_execute($stmtE);
+    $existeT = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtE));
+    mysqli_stmt_close($stmtE);
+    try {
+        if ($existeT) {
+            $destinoT = (string) $existeT['processo'];
+            $stmtD = mysqli_prepare($conn, "SELECT COUNT(*) AS n FROM follow WHERE UPPER(TRIM(processo)) = ? AND COALESCE(status, 'aberto') <> 'fechado' AND id <> ?");
+            mysqli_stmt_bind_param($stmtD, 'si', $novoT, $idT);
+            mysqli_stmt_execute($stmtD);
+            $abertoD = (int) (mysqli_fetch_assoc(mysqli_stmt_get_result($stmtD))['n'] ?? 0);
+            mysqli_stmt_close($stmtD);
+            if ($abertoD > 0) {
+                echo json_encode(['ok' => false, 'erro' => "O processo $destinoT já tem um embarque em aberto no Follow (1 por processo)."]);
+                exit;
+            }
+            $stmtU = mysqli_prepare($conn, "UPDATE follow SET processo = ? WHERE id = ?");
+            mysqli_stmt_bind_param($stmtU, 'si', $destinoT, $idT);
+            mysqli_stmt_execute($stmtU);
+            mysqli_stmt_close($stmtU);
+            echo json_encode(['ok' => true, 'exibido' => $destinoT, 'msg' => "Embarque passou para o processo $destinoT."]);
+            exit;
+        }
+        // Não existe: renomeia o processo inteiro
+        $stmtF = mysqli_prepare($conn, "SELECT SUM(CASE WHEN LOWER(TRIM(COALESCE(status, ''))) = 'finalizado' THEN 1 ELSE 0 END) AS fin FROM processos WHERE UPPER(TRIM(processo)) = ?");
+        mysqli_stmt_bind_param($stmtF, 's', $atualUpT);
+        mysqli_stmt_execute($stmtF);
+        $finT = (int) (mysqli_fetch_assoc(mysqli_stmt_get_result($stmtF))['fin'] ?? 0);
+        mysqli_stmt_close($stmtF);
+        if ($finT > 0) {
+            echo json_encode(['ok' => false, 'erro' => "O processo $atualT tem linha finalizada em Processos — o código não pode mais ser trocado."]);
+            exit;
+        }
+        mysqli_begin_transaction($conn);
+        foreach (['processos', 'follow', 'pagamento', 'comparativos'] as $tabT) {
+            try {
+                $stmtR = mysqli_prepare($conn, "UPDATE `$tabT` SET processo = ? WHERE UPPER(TRIM(processo)) = ?");
+                mysqli_stmt_bind_param($stmtR, 'ss', $novoT, $atualUpT);
+                mysqli_stmt_execute($stmtR);
+                mysqli_stmt_close($stmtR);
+            } catch (Throwable $eTab) {
+                if (in_array($tabT, ['processos', 'follow'], true)) { throw $eTab; }
+                error_log("Trocar processo em $tabT: " . $eTab->getMessage()); // tabela opcional
+            }
+        }
+        mysqli_commit($conn);
+        echo json_encode(['ok' => true, 'exibido' => $novoT, 'msg' => "Processo $atualT renomeado para $novoT (Processos, Follow e Pagamento)."]);
+    } catch (Throwable $eT) {
+        @mysqli_rollback($conn);
+        echo json_encode(['ok' => false, 'erro' => 'Não foi possível trocar o processo: ' . $eT->getMessage()]);
+    }
+    exit;
+}
+
 // ---------- Exclusão via AJAX ----------
 // Mesma exclusão de baixo, só que sem reload — devolve JSON e o JS remove a
 // linha na hora, mantendo a posição de rolagem da página (não precisa de
@@ -612,6 +694,8 @@ while ($row = mysqli_fetch_assoc($result)) {
         .table-follow th:nth-child(17), .table-follow td:nth-child(17) { width: 130px; }
         .table-follow th:nth-child(18), .table-follow td:nth-child(18) { width: 220px; } /* OBS */
         .table-follow th:nth-child(19), .table-follow td:nth-child(19) { width: 80px; }
+        .table-follow td.celula-processo { cursor: cell; }
+        .table-follow td.celula-processo:hover { background: #eef4fb; box-shadow: inset 0 0 0 1px #b9d3ef; }
         .table-follow td.col-obs { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         /* tudo centralizado: conteúdo alinhado com o cabeçalho */
         .table-follow th, .table-follow td { text-align: center !important; vertical-align: middle; }
@@ -894,7 +978,7 @@ while ($row = mysqli_fetch_assoc($result)) {
                                     <td>
                                         <span class="status-badge <?php echo $statusClasseUnificada; ?>" title="<?php echo $statusProcessoValor === 'cancelado' ? 'Processo cancelado em Processos' : ($statusFollow === 'fechado' ? 'Fechado e integrado ao MRP em ' . h($r['integrado_em'] ?? '') : 'Fecha automaticamente ao confirmar a entrega'); ?>"><?php echo h($statusTexto); ?></span>
                                     </td>
-                                    <td><span class="component-code"><?php echo h($r['processo']); ?></span></td>
+                                    <td class="celula-processo" data-id="<?php echo $id; ?>" title="Duplo clique para trocar o processo"><span class="component-code"><?php echo h($r['processo']); ?></span></td>
                                     <td class="celula-editavel" data-id="<?php echo $id; ?>" data-campo="origem" data-valor-bruto="<?php echo h($r['origem'] ?? ''); ?>"><?php echo h($r['origem'] ?: '—'); ?></td>
                                     <td class="celula-editavel" data-id="<?php echo $id; ?>" data-campo="destino" data-valor-bruto="<?php echo h($r['destino'] ?? ''); ?>"><?php echo h($r['destino'] ?: '—'); ?></td>
                                     <td class="celula-editavel" data-id="<?php echo $id; ?>" data-campo="armador" data-valor-bruto="<?php echo h($r['armador'] ?? ''); ?>"><?php echo h($r['armador'] ?: '—'); ?></td>
@@ -1062,6 +1146,63 @@ while ($row = mysqli_fetch_assoc($result)) {
             const previstaData = new Date(etaData);
             previstaData.setDate(previstaData.getDate() + 7);
             celPrevista.textContent = formatarDataBrJs(previstaData.toISOString().slice(0, 10));
+        });
+    </script>
+    <script>
+        // Duplo clique na coluna Processo: troca o processo do embarque.
+        // Código que já existe em Processos = só este embarque muda de processo;
+        // código novo = renomeia o processo inteiro (Processos, Follow, Pagamento).
+        const PROCESSOS_EXISTENTES = new Set(Object.keys(PROCESSOS_FOLLOW));
+        document.addEventListener('dblclick', function (e) {
+            const celula = e.target.closest('.table-follow td.celula-processo');
+            if (!celula || celula.querySelector('input')) return;
+            const span = celula.querySelector('.component-code');
+            const antigo = (span ? span.textContent : '').trim();
+            const htmlOriginal = celula.innerHTML;
+            const input = document.createElement('input');
+            input.type = 'text';
+            input.value = antigo;
+            input.className = 'form-control form-control-sm';
+            input.setAttribute('list', 'lista-processos-follow');
+            celula.innerHTML = '';
+            celula.appendChild(input);
+            input.focus();
+            input.select();
+            let resolvido = false;
+            const voltar = () => { celula.innerHTML = htmlOriginal; };
+            const salvar = () => {
+                if (resolvido) return;
+                resolvido = true;
+                const novo = input.value.trim().toUpperCase();
+                if (!novo || novo === antigo.toUpperCase()) { voltar(); return; }
+                const msg = PROCESSOS_EXISTENTES.has(novo)
+                    ? 'Passar este embarque do processo ' + antigo + ' para o processo ' + novo + ' (que já existe em Processos)?'
+                    : 'O processo ' + novo + ' não existe — RENOMEAR o processo ' + antigo + ' para ' + novo + '?\n\nVale para Processos (todas as linhas), Follow e Pagamento.';
+                if (!confirm(msg)) { voltar(); return; }
+                input.disabled = true;
+                fetch('follow.php', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                    body: new URLSearchParams({ acao: 'ajax_trocar_processo', id: celula.dataset.id, valor: novo }).toString(),
+                })
+                    .then((r) => r.json())
+                    .then((json) => {
+                        if (!json.ok) { voltar(); alert(json.erro || 'Não foi possível trocar o processo.'); return; }
+                        // Agente, Tipo e Status vêm do processo: recarrega mantendo a posição
+                        sessionStorage.setItem('follow_scroll', String(window.scrollY));
+                        location.reload();
+                    })
+                    .catch(() => { voltar(); alert('Erro de conexão. Tente de novo.'); });
+            };
+            input.addEventListener('blur', salvar);
+            input.addEventListener('keydown', (ev) => {
+                if (ev.key === 'Enter') { ev.preventDefault(); input.blur(); }
+                else if (ev.key === 'Escape') { ev.preventDefault(); resolvido = true; voltar(); }
+            });
+        });
+        window.addEventListener('DOMContentLoaded', function () {
+            const s = sessionStorage.getItem('follow_scroll');
+            if (s !== null) { window.scrollTo(0, parseInt(s, 10) || 0); sessionStorage.removeItem('follow_scroll'); }
         });
     </script>
     <script>
