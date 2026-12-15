@@ -347,13 +347,14 @@ foreach (array_chunk($codigosTela, 400) as $blocoB) {
     $phB = implode(',', array_fill(0, count($blocoB), '?'));
     $stB = mysqli_prepare($conn, "SELECT TRIM(codigo_componente) AS c,
             GROUP_CONCAT(DISTINCT NULLIF(TRIM(comprador), '') ORDER BY TRIM(comprador) SEPARATOR ', ') AS comprador,
-            GROUP_CONCAT(DISTINCT NULLIF(TRIM(projeto), '') ORDER BY TRIM(projeto) SEPARATOR ', ') AS projeto
+            GROUP_CONCAT(DISTINCT NULLIF(TRIM(projeto), '') ORDER BY TRIM(projeto) SEPARATOR ', ') AS projeto,
+            GROUP_CONCAT(DISTINCT NULLIF(TRIM(fornecedor), '') ORDER BY TRIM(fornecedor) SEPARATOR ', ') AS fornecedor
         FROM bomnova WHERE TRIM(codigo_componente) IN ($phB) AND (mrp IS NULL OR UPPER(TRIM(mrp)) <> 'N')
         GROUP BY TRIM(codigo_componente)");
     mysqli_stmt_bind_param($stB, str_repeat('s', count($blocoB)), ...$blocoB);
     mysqli_stmt_execute($stB);
     foreach (mysqli_fetch_all(mysqli_stmt_get_result($stB), MYSQLI_ASSOC) as $lb) {
-        $infoBom[$lb['c']] = ['comprador' => (string) ($lb['comprador'] ?? ''), 'projeto' => (string) ($lb['projeto'] ?? '')];
+        $infoBom[$lb['c']] = ['comprador' => (string) ($lb['comprador'] ?? ''), 'projeto' => (string) ($lb['projeto'] ?? ''), 'fornecedor' => (string) ($lb['fornecedor'] ?? '')];
     }
     mysqli_stmt_close($stB);
 }
@@ -364,12 +365,12 @@ if (($_GET['exportar'] ?? '') === 'csv' && $temTabela && $lote !== '') {
     header('Content-Disposition: attachment; filename="conferencia-sap-' . $lote . ($classeFiltro !== '' ? '-' . $classeFiltro : '') . '.csv"');
     echo "\xEF\xBB\xBF";
     $out = fopen('php://output', 'w');
-    fputcsv($out, ['Componente', 'Descrição', 'Comprador', 'Projeto', 'Estoque MRP', 'Estoque SAP', 'Diferença (SAP − MRP)', '%', 'Classificação', 'Última entrada', 'Qtd da entrada', 'Última PO', 'Último processo', 'EDI pendente atrasado', 'Situação'], ';', '"', '');
+    fputcsv($out, ['Componente', 'Descrição', 'Fornecedor', 'Comprador', 'Projeto', 'Estoque MRP', 'Estoque SAP', 'Diferença (SAP − MRP)', '%', 'Classificação', 'Última entrada', 'Qtd da entrada', 'Última PO', 'Último processo', 'EDI pendente atrasado', 'Situação'], ';', '"', '');
     foreach ($linhas as $l) {
         $pe = partesUltimaEntrada($l['ultima_entrada_info'] ?? '');
-        $ib = $infoBom[(string) $l['codigo_componente']] ?? ['comprador' => '', 'projeto' => ''];
+        $ib = $infoBom[(string) $l['codigo_componente']] ?? ['comprador' => '', 'projeto' => '', 'fornecedor' => ''];
         fputcsv($out, [
-            $l['codigo_componente'], $l['descricao'], $ib['comprador'], $ib['projeto'], numBr($l['estoque_mrp'], 2), numBr($l['estoque_sap'], 2), numBr($l['diferenca'], 2),
+            $l['codigo_componente'], $l['descricao'], $ib['fornecedor'], $ib['comprador'], $ib['projeto'], numBr($l['estoque_mrp'], 2), numBr($l['estoque_sap'], 2), numBr($l['diferenca'], 2),
             numBr($l['pct'], 2) . '%', strip_tags($classes[$l['classe']][0] ?? $l['classe']),
             $l['ultima_entrada'] ? date('d/m/Y', strtotime($l['ultima_entrada'])) : '', $pe['qtd'], $pe['po'], $pe['processo'],
             numBr($l['edi_atrasado'], 2), $l['acao'] === 'ajustado' ? 'Ajustado por ' . $l['acao_por'] : '',
@@ -531,6 +532,7 @@ if (($_GET['exportar'] ?? '') === 'csv' && $temTabela && $lote !== '') {
                                 <th class="text-center"><input type="checkbox" id="marcar-todas" title="Marcar todas"></th>
                                 <th>Componente</th>
                                 <th>Descrição</th>
+                                <th title="Da BOM">Fornecedor</th>
                                 <th title="Da BOM">Comprador</th>
                                 <th title="Da BOM">Projeto</th>
                                 <th class="num">Estoque MRP</th>
@@ -546,7 +548,7 @@ if (($_GET['exportar'] ?? '') === 'csv' && $temTabela && $lote !== '') {
                         </thead>
                         <tbody>
                         <?php if (empty($linhas)): ?>
-                            <tr><td colspan="14" class="text-center text-muted py-4">Nenhum componente nesta classificação.</td></tr>
+                            <tr><td colspan="15" class="text-center text-muted py-4">Nenhum componente nesta classificação.</td></tr>
                         <?php endif; ?>
                         <?php foreach ($linhas as $l):
                             $jaAjustado = $l['acao'] === 'ajustado';
@@ -562,7 +564,8 @@ if (($_GET['exportar'] ?? '') === 'csv' && $temTabela && $lote !== '') {
                                 </td>
                                 <td><a href="detalhe_componente.php?codigo=<?php echo urlencode((string) $l['codigo_componente']); ?>"><strong><?php echo hs($l['codigo_componente']); ?></strong></a></td>
                                 <td class="desc" title="<?php echo hs($l['descricao']); ?>"><?php echo hs($l['descricao'] ?: '—'); ?></td>
-                                <?php $ib = $infoBom[(string) $l['codigo_componente']] ?? ['comprador' => '', 'projeto' => '']; ?>
+                                <?php $ib = $infoBom[(string) $l['codigo_componente']] ?? ['comprador' => '', 'projeto' => '', 'fornecedor' => '']; ?>
+                                <td title="<?php echo hs($ib['fornecedor']); ?>" style="cursor:help"><?php echo hs(resumoLista($ib['fornecedor'])); ?></td>
                                 <td title="<?php echo hs($ib['comprador']); ?>"><?php echo hs($ib['comprador'] !== '' ? $ib['comprador'] : '—'); ?></td>
                                 <td title="<?php echo hs($ib['projeto']); ?>" style="cursor:help"><?php echo hs(resumoLista($ib['projeto'])); ?></td>
                                 <td class="num"><?php echo numBr($l['estoque_mrp']); ?></td>
