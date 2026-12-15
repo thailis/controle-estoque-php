@@ -1168,14 +1168,17 @@ function calcularParcelasCompraPlanejamento(
         }
 
         // JANELA DE ENTREGA: com janelas cadastradas, a chegada vai pra última janela ATÉ a
-        // data de necessidade (mais cedo, nunca atrasado). O pedido pode ser feito em
-        // qualquer dia a partir de hoje (a revisão mensal é só a simulação), então a janela
-        // anterior vale se ainda der tempo: hoje + Lead Time + Transit Time. Se não der,
-        // usa a primeira janela possível.
+        // data de necessidade (mais cedo, nunca atrasado), desde que ainda dê tempo A PARTIR
+        // DA PRÓPRIA REVISÃO: revisão + Lead Time + Transit Time. Se não der, usa a primeira
+        // janela possível depois disso.
+        // CORREÇÃO: antes o mínimo era HOJE + lead, mesmo numa revisão futura — a janela
+        // podia cair antes da chegada mínima da revisão (ex.: hoje 01/01, revisão 01/02,
+        // lead 30 → podia escolher a janela de 31/01), jogando o pedido pra antes da própria
+        // revisão (até pra hoje) e gerando compra antecipada/"urgente" fantasma.
         $dataNecessidadeSemJanela = $dataNecessidade;
         $ajustadaJanela = false;
         if (!empty($janelasChegada)) {
-            $minimoChegada = $hoje->modify("+{$leadDias} days")->format('Y-m-d');
+            $minimoChegada = $checkpoint->modify("+{$leadDias} days")->format('Y-m-d');
             $janelaChegada = ajustarDataNaJanela($janelasChegada, $dataNecessidade->format('Y-m-d'), $minimoChegada);
             if (isset($indicePorData[$janelaChegada]) && $janelaChegada !== $dataNecessidade->format('Y-m-d')) {
                 $ajustadaJanela = true;
@@ -1183,6 +1186,15 @@ function calcularParcelasCompraPlanejamento(
                 $dataSugerida = $dataNecessidade->modify("-{$leadDias} days");
                 $iDisponibilidade = $indicePorData[$janelaChegada];
             }
+        }
+        // Proteção: o pedido nunca fica antes da própria revisão (não deveria acontecer com
+        // o mínimo acima; se acontecer, volta pra chegada mínima da revisão sem janela —
+        // $semJanelaPossivel abaixo avisa na tela que não é uma janela do fornecedor).
+        if ($dataSugerida < $checkpoint) {
+            $ajustadaJanela = false;
+            $dataSugerida = $checkpoint;
+            $dataNecessidade = $checkpoint->modify("+{$leadDias} days");
+            $iDisponibilidade = min($n - 1, $iCheckpoint + $leadDias);
         }
         // Fornecedor com janela, mas nenhuma janela possível até o fim do horizonte: a
         // chegada fica na data de necessidade e a tela avisa (não é uma janela do fornecedor).
@@ -1358,9 +1370,11 @@ function calcularParcelasCompraPlanejamento(
         //    exigia que a compra SOZINHA cobrisse os 30 dias, ignorando o estoque que já
         //    existia — inflava a compra (ex.: 12008619 precisava de ~92 e pedia 4.000).
         $ajustada30Dias = false;
-        $demanda30Dias = $prefixoDemanda[min($n, $iDisponibilidade + $diasCoberturaMinimaParcela)]
-            - $prefixoDemanda[$iDisponibilidade];
-        if ($diasCoberturaMinimaParcela > 0 && $quantidadeFinal + 0.0001 < $demanda30Dias) {
+        // CORREÇÃO: a conta roda SEMPRE (antes só rodava se compra < demanda dos 30 dias).
+        // Com saldo negativo na chegada, uma compra igual à demanda dos 30 dias (ex.: MOQ
+        // 100, demanda 100, saldo −10) passava direto e deixava faltar 10 no fim dos 30 dias.
+        // O que vale é estoque + programação + compra cobrirem os 30 dias.
+        if ($diasCoberturaMinimaParcela > 0) {
             // ("Adiar" não existe aqui: só chega neste ponto quem passou pelo "PRECISA
             // AGORA?" acima — ou seja, adiar já furaria o Estoque Mínimo antes da próxima
             // compra poder atender. Então a parcela é AUMENTADA pra cobrir 30 dias.)
