@@ -925,9 +925,15 @@ function calcularParcelasCompraPlanejamento(
     // dois) — assim a compra cobre a demanda conhecida E ainda deixa a folga de segurança
     // de pé depois que essa demanda for consumida (recomposição do mínimo, como no
     // exemplo de referência: Necessidade = Demanda + Estoque mínimo − Saldo).
+    // CORREÇÃO: o saldo do dia k JÁ desconta a demanda do próprio dia k, então o piso olha
+    // a demanda dos $minDias dias SEGUINTES (k+1 até k+$minDias). Antes somava também a
+    // demanda do dia k — ela pesava duas vezes (no saldo e no piso) e, no dia de uma
+    // demanda grande, o saldo parecia abaixo do mínimo e gerava compra "urgente" falsa
+    // (ex.: 12010952 — 70 un urgentes por 20 un "abaixo do piso" em 01/02).
     $pisoNoDia = function (int $indiceDia) use ($prefixoDemanda, $n, $minDias, $segurancaQtd): float {
-        $fim = min($n, $indiceDia + $minDias);
-        $minQtdNoDia = $prefixoDemanda[$fim] - $prefixoDemanda[$indiceDia];
+        $ini = min($n, $indiceDia + 1);
+        $fim = min($n, $indiceDia + 1 + $minDias);
+        $minQtdNoDia = $prefixoDemanda[$fim] - $prefixoDemanda[$ini];
         return $minQtdNoDia + $segurancaQtd;
     };
 
@@ -1260,8 +1266,10 @@ function calcularParcelasCompraPlanejamento(
         // nunca levava o saldo ao mínimo e toda revisão gerava mais uma compra pequena.
         // CORREÇÃO: Estoque Máximo = 0 significa "sem teto" (antes virava teto zero e a
         // compra só cobria saldo negativo, nunca o Estoque Mínimo).
+        // (mesma correção do piso: o saldo do dia da chegada já desconta a demanda desse dia,
+        // então o teto olha os $maxDias dias SEGUINTES)
         $maxQtdNoDia = $maxDias > 0
-            ? ($prefixoDemanda[min($n, $iDisponibilidade + $maxDias)] - $prefixoDemanda[$iDisponibilidade]) + $segurancaQtd
+            ? ($prefixoDemanda[min($n, $iDisponibilidade + 1 + $maxDias)] - $prefixoDemanda[min($n, $iDisponibilidade + 1)]) + $segurancaQtd
             : INF;
 
         // CORREÇÃO: os ajustes abaixo (baixa do atraso) são feitos numa CÓPIA do saldo e só
