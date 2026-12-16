@@ -590,12 +590,17 @@ if (!function_exists('condicaoFimProjetoSql')) {
             // Antigo: fim por nome de projeto (projeto_fim), se a tabela existir
             if (tabelaTemColunaMrp($conn, 'projeto_fim', 'data_fim') && tabelaTemColunaMrp($conn, 'projeto_fim', 'projeto')
                 && tabelaTemColunaMrp($conn, 'bomnova', 'projeto')) {
+                // Hierarquia única (igual a carregarFimProjetoComponentes): material com EOP em
+                // Projetos e volumes segue o EOP dele; o fim por projeto só vale pros materiais SEM EOP.
+                $matsComEop = array_map(fn($m) => "'" . mysqli_real_escape_string($conn, (string) $m) . "'", array_keys(carregarFimPorMaterialMrp($conn)));
+                $semEopMaterial = (!empty($matsComEop) && tabelaTemColunaMrp($conn, 'edi', 'material'))
+                    ? " AND TRIM({$aliasEdi}.material) NOT IN (" . implode(',', $matsComEop) . ")" : '';
                 $res = mysqli_query($conn, "SELECT TRIM(projeto) AS projeto, data_fim FROM projeto_fim WHERE projeto IS NOT NULL AND TRIM(projeto) <> '' AND data_fim IS NOT NULL");
                 while ($res && ($l = mysqli_fetch_assoc($res))) {
                     $proj = mysqli_real_escape_string($conn, mb_strtoupper((string) $l['projeto'], 'UTF-8'));
                     $fim = substr((string) $l['data_fim'], 0, 10);
                     if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $fim)) { continue; }
-                    $partes[] = "(UPPER(TRIM(COALESCE({$aliasBom}.projeto, ''))) = '{$proj}' AND {$aliasEdi}.data_inicio > '{$fim}')";
+                    $partes[] = "(UPPER(TRIM(COALESCE({$aliasBom}.projeto, ''))) = '{$proj}' AND {$aliasEdi}.data_inicio > '{$fim}'{$semEopMaterial})";
                 }
             }
             // Novo: fim por material (SAP PN + EOP da tabela projeto_volume), agrupado por data
@@ -866,6 +871,10 @@ function calcularParcelasCompraPlanejamento(
     array $janelasChegada = [], // ['Y-m-d', ...] janelas de entrega do fornecedor (chegada); [] = entrega livre
     float $minimoCompra = 0.0 // > 0 = pedido mínimo separado do múltiplo (MOQ com unit pack da importação)
 ): array {
+    // SETUP = só margem de segurança: entra no Estoque de Segurança (calcularEstoqueSegurancaQtd),
+    // NÃO aumenta a quantidade da compra. A perda não é lançada no estoque real — antes a compra
+    // levava +setup% e a simulação tratava essa sobra como estoque bom (o setup se anulava).
+    $setupPercentual = 0.0;
     sort($janelasChegada);
     // Fornecedor com janela: previsão mensal do EDI vira semanal (compra segue as janelas)
     if (!empty($janelasChegada)) {
@@ -1444,6 +1453,11 @@ function calcularParcelasCompraPlanejamento(
         $ultimaParcela = empty($parcelas) ? null : array_key_last($parcelas);
         if ($ultimaParcela !== null && !empty($janelasChegada)
             && $parcelas[$ultimaParcela]['data_necessidade']->format('Y-m-d') === $dataNecessidade->format('Y-m-d')) {
+            // Mesmo pedido: o pedido mínimo já foi atendido pela parcela anterior, então esta
+            // parte só arredonda pelo múltiplo (antes reaplicava o mínimo → ex.: 1.000 + 1.000 em vez de 1.100).
+            if (!$ajustadaFimProjeto) {
+                $quantidadeFinal = arredondarLoteMrp($quantidadeComSetup, $moq);
+            }
             $parcelas[$ultimaParcela]['quantidade'] += $quantidadeFinal;
             $parcelas[$ultimaParcela]['quantidade_base'] += $quantidadeBase;
             $parcelas[$ultimaParcela]['ajustada_30_dias'] = $parcelas[$ultimaParcela]['ajustada_30_dias'] || $ajustada30Dias;
