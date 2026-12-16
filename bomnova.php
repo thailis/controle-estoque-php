@@ -75,6 +75,23 @@ function ridLinhaBomnova(): int
     return (int) ($_POST['orig_rid'] ?? 0);
 }
 
+// Já existe OUTRA linha ATIVA (MRP ≠ N) com o mesmo Material + Componente + Planta?
+// $ridIgnorar = a própria linha (não conta como duplicata dela mesma).
+function existeDuplicataAtivaBomnova(mysqli $conn, string $material, string $componente, string $planta, int $ridIgnorar = 0): bool
+{
+    $sql = "SELECT 1 FROM bomnova WHERE UPPER(TRIM(COALESCE(material, ''))) = UPPER(?) AND UPPER(TRIM(COALESCE(codigo_componente, ''))) = UPPER(?) AND UPPER(TRIM(COALESCE(planta, ''))) = UPPER(?) AND (mrp IS NULL OR UPPER(TRIM(mrp)) <> 'N')"
+        . ($ridIgnorar > 0 ? ' AND _tidb_rowid <> ' . (int) $ridIgnorar : '') . ' LIMIT 1';
+    $stmt = mysqli_prepare($conn, $sql);
+    $m = trim($material);
+    $c = trim($componente);
+    $p = trim($planta);
+    mysqli_stmt_bind_param($stmt, 'sss', $m, $c, $p);
+    mysqli_stmt_execute($stmt);
+    $existe = mysqli_fetch_assoc(mysqli_stmt_get_result($stmt)) !== null;
+    mysqli_stmt_close($stmt);
+    return $existe;
+}
+
 // Lê MRP/Planejamento atuais de UMA linha (pela mesma condição usada no UPDATE).
 // Devolve [mrp, planejamento] já normalizados, ou null se a linha não existe.
 function lerEstadoMrpBomnova(mysqli $conn, array $condicoes, array $valores): ?array
@@ -208,6 +225,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_ed
     if (!in_array($campo, $camposEditaveis, true)) {
         echo json_encode(['ok' => false, 'erro' => 'Requisição inválida.']);
         exit;
+    }
+    // Planta é obrigatória na BOM: não deixa apagar
+    if ($campo === 'planta' && $novoValor === '') {
+        echo json_encode(['ok' => false, 'erro' => 'A planta é obrigatória na BOM (ex.: 2401, 2402).']);
+        exit;
+    }
+    // Trava de duplicata: mudar Planta, Material ou Componente não pode deixar a linha
+    // igual a OUTRA linha ativa (mesmo Material + Componente + Planta).
+    if (in_array($campo, ['planta', 'material', 'codigo_componente'], true) && ridLinhaBomnova() > 0) {
+        $stmtAtual = mysqli_prepare($conn, 'SELECT material, codigo_componente, planta, mrp FROM bomnova WHERE _tidb_rowid = ' . ridLinhaBomnova());
+        mysqli_stmt_execute($stmtAtual);
+        $linhaAtual = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtAtual));
+        mysqli_stmt_close($stmtAtual);
+        if ($linhaAtual && strtoupper(trim((string) ($linhaAtual['mrp'] ?? ''))) !== 'N') {
+            $linhaAtual[$campo] = $novoValor;
+            if (existeDuplicataAtivaBomnova($conn, (string) $linhaAtual['material'], (string) $linhaAtual['codigo_componente'], (string) $linhaAtual['planta'], ridLinhaBomnova())) {
+                echo json_encode(['ok' => false, 'erro' => 'Já existe outra linha ativa com esse Material + Componente + Planta. Ajuste o consumo nela em vez de duplicar.']);
+                exit;
+            }
+        }
     }
 
     // Net Price e os impostos (%) são numéricos — normaliza pra sempre gravar/
@@ -435,6 +472,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_to
     $mrpAtual = strtoupper(trim((string) ($_POST['mrp_atual'] ?? '')));
     $novoMrp = ($mrpAtual === 'N') ? 'S' : 'N';
     $novoPlanejamento = ($novoMrp === 'N') ? 'N' : 'S';
+    // Reativar (N → S) não pode criar duplicata de outra linha ativa
+    if ($novoMrp === 'S' && ridLinhaBomnova() > 0
+        && existeDuplicataAtivaBomnova($conn, (string) ($_POST['orig_material'] ?? ''), (string) ($_POST['orig_codigo_componente'] ?? ''), (string) ($_POST['orig_planta'] ?? ''), ridLinhaBomnova())) {
+        echo json_encode(['ok' => false, 'erro' => 'Não dá pra reativar: já existe outra linha ativa com esse Material + Componente + Planta. Ajuste o consumo nela.']);
+        exit;
+    }
 
     $condicoes = array_map(fn($campo) => "COALESCE($campo, '') = ?", $campos); if (ridLinhaBomnova() > 0) { $condicoes = ['_tidb_rowid = ' . ridLinhaBomnova()]; $valoresOriginais = []; }
     $sqlToggle = "UPDATE bomnova SET mrp = ?, planejamento = ? WHERE " . implode(' AND ', $condicoes) . " LIMIT 1";
@@ -597,6 +640,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'mudar_p
     $componentesPlanta = array_values(array_filter(array_map('trim', preg_split('/[;,\s]+/', (string) ($_POST['componentes_planta'] ?? '')))));
     $qtdPlanta = 0;
     $erroPlanta = '';
+    $listaDupPlanta = '';
     if ($plantaPara === '') {
         $erroPlanta = 'sem_nova';
     } elseif ($projetoPlanta === '' && empty($componentesPlanta)) {
@@ -616,13 +660,55 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'mudar_p
         } elseif ($plantaDe !== '') {
             $condPlanta[] = 'TRIM(planta) = ?'; $tiposPlanta .= 's'; $paramsPlanta[] = $plantaDe;
         }
-        $stmtPlanta = mysqli_prepare($conn, 'UPDATE bomnova SET planta = ? WHERE ' . implode(' AND ', $condPlanta));
-        mysqli_stmt_bind_param($stmtPlanta, $tiposPlanta, ...$paramsPlanta);
-        mysqli_stmt_execute($stmtPlanta);
-        $qtdPlanta = mysqli_stmt_affected_rows($stmtPlanta);
-        mysqli_stmt_close($stmtPlanta);
+        // Trava de duplicata: confere ANTES de gravar se a troca deixaria duas linhas
+        // ativas com o mesmo Material + Componente na planta nova (entre as escolhidas,
+        // ou com uma linha que já está lá). Se deixar, não muda nada.
+        $tiposFiltroPlanta = substr($tiposPlanta, 1);
+        $paramsFiltroPlanta = array_slice($paramsPlanta, 1);
+        $stmtAlvo = mysqli_prepare($conn, 'SELECT _tidb_rowid AS rid, TRIM(material) AS material, TRIM(codigo_componente) AS comp FROM bomnova WHERE ' . implode(' AND ', $condPlanta) . " AND (mrp IS NULL OR UPPER(TRIM(mrp)) <> 'N')");
+        mysqli_stmt_bind_param($stmtAlvo, $tiposFiltroPlanta, ...$paramsFiltroPlanta);
+        mysqli_stmt_execute($stmtAlvo);
+        $linhasAlvo = mysqli_fetch_all(mysqli_stmt_get_result($stmtAlvo), MYSQLI_ASSOC);
+        mysqli_stmt_close($stmtAlvo);
+        $ridsAlvo = [];
+        $chavesAlvo = [];
+        $duplicadasPlanta = [];
+        foreach ($linhasAlvo as $la) {
+            $ridsAlvo[(int) $la['rid']] = true;
+            $chaveAlvo = mb_strtoupper((string) $la['material'], 'UTF-8') . '|' . mb_strtoupper((string) $la['comp'], 'UTF-8');
+            if (isset($chavesAlvo[$chaveAlvo])) {
+                $duplicadasPlanta[$chaveAlvo] = $la['material'] . ' / ' . $la['comp'];
+            }
+            $chavesAlvo[$chaveAlvo] = $la['material'] . ' / ' . $la['comp'];
+        }
+        if (!empty($chavesAlvo)) {
+            $stmtNaNova = mysqli_prepare($conn, "SELECT _tidb_rowid AS rid, TRIM(material) AS material, TRIM(codigo_componente) AS comp FROM bomnova WHERE UPPER(TRIM(COALESCE(planta, ''))) = UPPER(?) AND (mrp IS NULL OR UPPER(TRIM(mrp)) <> 'N')");
+            mysqli_stmt_bind_param($stmtNaNova, 's', $plantaPara);
+            mysqli_stmt_execute($stmtNaNova);
+            foreach (mysqli_fetch_all(mysqli_stmt_get_result($stmtNaNova), MYSQLI_ASSOC) as $ln) {
+                if (isset($ridsAlvo[(int) $ln['rid']])) {
+                    continue; // faz parte da própria troca
+                }
+                $chaveNova = mb_strtoupper((string) $ln['material'], 'UTF-8') . '|' . mb_strtoupper((string) $ln['comp'], 'UTF-8');
+                if (isset($chavesAlvo[$chaveNova])) {
+                    $duplicadasPlanta[$chaveNova] = $chavesAlvo[$chaveNova];
+                }
+            }
+            mysqli_stmt_close($stmtNaNova);
+        }
+
+        if (!empty($duplicadasPlanta)) {
+            $erroPlanta = 'duplicada';
+            $listaDupPlanta = implode('; ', array_slice(array_values($duplicadasPlanta), 0, 10)) . (count($duplicadasPlanta) > 10 ? '; …' : '');
+        } else {
+            $stmtPlanta = mysqli_prepare($conn, 'UPDATE bomnova SET planta = ? WHERE ' . implode(' AND ', $condPlanta));
+            mysqli_stmt_bind_param($stmtPlanta, $tiposPlanta, ...$paramsPlanta);
+            mysqli_stmt_execute($stmtPlanta);
+            $qtdPlanta = mysqli_stmt_affected_rows($stmtPlanta);
+            mysqli_stmt_close($stmtPlanta);
+        }
     }
-    header('Location: bomnova.php?' . ($erroPlanta !== '' ? 'planta_erro=' . $erroPlanta : 'planta_alterada=' . (int) $qtdPlanta . '&planta_para=' . urlencode($plantaPara)));
+    header('Location: bomnova.php?' . ($erroPlanta !== '' ? 'planta_erro=' . $erroPlanta . ($erroPlanta === 'duplicada' ? '&planta_dup=' . urlencode($listaDupPlanta) : '') : 'planta_alterada=' . (int) $qtdPlanta . '&planta_para=' . urlencode($plantaPara)));
     exit;
 }
 
@@ -798,6 +884,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'inserir
     $planNovo = $mrpNovo === 'N' ? 'N' : (strtoupper((string) ($_POST['m_planejamento'] ?? 'S')) === 'N' ? 'N' : 'S');
 
     $flagInserir = 'inserir_erro=1';
+    $buscaVoltaNovo = (string) ($componenteNovo ?? '');
+    $plantaNovo = $txt('m_planta');
+    if ($componenteNovo !== null && $plantaNovo === null) {
+        // Planta obrigatória
+        $flagInserir = 'inserir_sem_planta=1';
+        $componenteNovo = null;
+    } elseif ($componenteNovo !== null && $mrpNovo !== 'N') {
+        // Trava: já existe linha ATIVA com o mesmo Material + Componente + Planta → não duplica
+        $materialDup = (string) ($txt('m_material') ?? '');
+        $stmtDup = mysqli_prepare($conn, "SELECT 1 FROM bomnova WHERE UPPER(TRIM(COALESCE(material, ''))) = UPPER(?) AND UPPER(TRIM(codigo_componente)) = UPPER(?) AND UPPER(TRIM(COALESCE(planta, ''))) = UPPER(?) AND (mrp IS NULL OR UPPER(TRIM(mrp)) <> 'N') LIMIT 1");
+        mysqli_stmt_bind_param($stmtDup, 'sss', $materialDup, $componenteNovo, $plantaNovo);
+        mysqli_stmt_execute($stmtDup);
+        $jaExisteDup = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtDup)) !== null;
+        mysqli_stmt_close($stmtDup);
+        if ($jaExisteDup) {
+            $flagInserir = 'inserir_duplicada=1';
+            $componenteNovo = null;
+        }
+    }
     if ($componenteNovo !== null && !$invalido) {
         $stmtNovo = mysqli_prepare($conn, "
             INSERT INTO bomnova (planta, projeto, material, tipo, fornecedor, codigo_componente, pn, modelo, descricao,
@@ -821,7 +926,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'inserir
     }
 
     // Volta filtrando pelo componente recém-incluído, pra conferir na hora
-    header('Location: bomnova.php?busca=' . urlencode((string) $componenteNovo) . '&' . $flagInserir);
+    header('Location: bomnova.php?busca=' . urlencode($buscaVoltaNovo) . '&' . $flagInserir);
     exit;
 }
 
@@ -860,6 +965,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                 $posDepoisCabecalho = ftell($handle);
                 $obrigatorios = [
                     'Material'   => ['material'],
+                    'Planta'     => ['planta'],
                     'Componente' => ['codigo_componente', 'componente', 'codigo do componente', 'codigo componente', 'part number'],
                     'Descrição'  => ['descricao', 'description'],
                     'Quantidade' => ['consumo', 'quantidade'],
@@ -902,7 +1008,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                     $mensagens[] = "❌ Importação bloqueada: o CSV não tem a(s) coluna(s) " . implode(', ', $colunasAusentes) . ". Nada foi importado.";
                 } elseif ($linhasComFalta) {
                     $csvBloqueado = true;
-                    $mensagens[] = "❌ Importação bloqueada: " . count($linhasComFalta) . " linha(s) sem Material, Componente, Descrição ou Quantidade. Corrija o arquivo e importe de novo — nada foi importado.";
+                    $mensagens[] = "❌ Importação bloqueada: " . count($linhasComFalta) . " linha(s) sem Material, Planta, Componente, Descrição ou Quantidade. Corrija o arquivo e importe de novo — nada foi importado.";
                     foreach (array_slice($linhasComFalta, 0, 15) as $msgFalta) {
                         $mensagens[] = "⚠️ " . $msgFalta;
                     }
@@ -953,6 +1059,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                 };
 
                 mysqli_autocommit($conn, false);
+
+                $agrupadas = [];      // chave material|componente|planta|mrp => valores da linha
+                $somadasArquivo = 0;  // linhas do arquivo somadas numa linha anterior
+                $jaNaBom = [];        // combinações que já estavam na BOM (não gravadas)
 
                 $linhaNum = 1;
                 while (($linha = fgetcsv($handle, 0, $separador, '"', '\\')) !== false) {
@@ -1039,8 +1149,44 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                         $planejamento = 'S';
                     }
 
-                    $lote[] = [$planta, $projeto, $material, $tipo, $fornecedor, $codigo_componente, $pn, $descricao, $consumo, $um, $netPrice, $ipi, $pis, $cofins, $icms, $moeda, $modelo, $mrp, $planejamento, $ncm, $comprador];
+                    // Mesmo Material + Componente + Planta repetido no arquivo: vira UMA linha
+                    // só, com o consumo SOMADO (ex.: consumo 1 + consumo 1 = 2). Os outros campos
+                    // vêm da 1ª linha (campo vazio é completado pelas linhas seguintes).
+                    $valoresLinha = [$planta, $projeto, $material, $tipo, $fornecedor, $codigo_componente, $pn, $descricao, $consumo, $um, $netPrice, $ipi, $pis, $cofins, $icms, $moeda, $modelo, $mrp, $planejamento, $ncm, $comprador];
+                    $chaveLinha = mb_strtoupper(trim((string) $material), 'UTF-8') . '|' . mb_strtoupper(trim((string) $codigo_componente), 'UTF-8') . '|' . mb_strtoupper(trim((string) $planta), 'UTF-8') . '|' . ($mrp === 'N' ? 'N' : 'S');
+                    if (!isset($agrupadas[$chaveLinha])) {
+                        $agrupadas[$chaveLinha] = $valoresLinha;
+                    } else {
+                        $agrupadas[$chaveLinha][8] = (float) $agrupadas[$chaveLinha][8] + (float) $consumo;
+                        foreach ($valoresLinha as $iCampo => $vCampo) {
+                            if ($iCampo !== 8 && ($agrupadas[$chaveLinha][$iCampo] === null || $agrupadas[$chaveLinha][$iCampo] === '') && $vCampo !== null && $vCampo !== '') {
+                                $agrupadas[$chaveLinha][$iCampo] = $vCampo;
+                            }
+                        }
+                        $somadasArquivo++;
+                    }
+                }
 
+                // Já existe na BOM (linha ATIVA com o mesmo Material + Componente + Planta):
+                // não grava de novo — senão a BOM ficaria com a linha duplicada.
+                $existentesBom = [];
+                $materiaisArquivoBom = array_values(array_unique(array_filter(array_map(fn($v) => trim((string) $v[2]), $agrupadas), fn($m) => $m !== '')));
+                foreach (array_chunk($materiaisArquivoBom, 400) as $blocoMat) {
+                    $phMat = implode(',', array_fill(0, count($blocoMat), '?'));
+                    $stmtExist = mysqli_prepare($conn, "SELECT UPPER(TRIM(material)) AS m, UPPER(TRIM(codigo_componente)) AS c, UPPER(TRIM(COALESCE(planta, ''))) AS p FROM bomnova WHERE TRIM(material) IN ($phMat) AND (mrp IS NULL OR UPPER(TRIM(mrp)) <> 'N')");
+                    mysqli_stmt_bind_param($stmtExist, str_repeat('s', count($blocoMat)), ...$blocoMat);
+                    mysqli_stmt_execute($stmtExist);
+                    foreach (mysqli_fetch_all(mysqli_stmt_get_result($stmtExist), MYSQLI_ASSOC) as $le) {
+                        $existentesBom[$le['m'] . '|' . $le['c'] . '|' . $le['p'] . '|S'] = true;
+                    }
+                    mysqli_stmt_close($stmtExist);
+                }
+                foreach ($agrupadas as $chaveLinha => $valoresLinha) {
+                    if (isset($existentesBom[$chaveLinha])) {
+                        $jaNaBom[] = trim((string) $valoresLinha[2]) . ' / ' . trim((string) $valoresLinha[5]) . (trim((string) $valoresLinha[0]) !== '' ? ' (' . trim((string) $valoresLinha[0]) . ')' : '');
+                        continue;
+                    }
+                    $lote[] = $valoresLinha;
                     if (count($lote) >= $tamanhoLote) {
                         $flushLote();
                     }
@@ -1051,6 +1197,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                 mysqli_autocommit($conn, true);
 
                 $mensagens[] = "✅ Importação concluída: $importados linha(s) importada(s), $erros erro(s).";
+                if ($somadasArquivo > 0) {
+                    $mensagens[] = "➕ $somadasArquivo linha(s) repetida(s) no arquivo (mesmo Material + Componente + Planta) foram juntadas numa linha só, com o consumo somado.";
+                }
+                if (!empty($jaNaBom)) {
+                    $mensagens[] = "ℹ️ " . count($jaNaBom) . " linha(s) já estavam na BOM e não foram gravadas de novo (pra mudar consumo ou outro campo, use duplo clique na tela): " . implode('; ', array_slice($jaNaBom, 0, 20)) . (count($jaNaBom) > 20 ? '; …' : '') . '.';
+                }
                 } // fim do if (!$csvBloqueado)
             }
             fclose($handle);
@@ -1470,7 +1622,16 @@ if ($codigosPaginaBom) {
             </div>
         <?php elseif (isset($_GET['planta_erro'])): ?>
             <div class="alert alert-warning alert-dismissible fade show" role="alert">
-                ⚠️ <?php echo ($_GET['planta_erro'] ?? '') === 'sem_nova' ? 'Informe a nova planta.' : 'Escolha um projeto e/ou informe os componentes — a planta não é trocada na BOM inteira.'; ?>
+                ⚠️ <?php
+                    $codErroPlanta = (string) ($_GET['planta_erro'] ?? '');
+                    if ($codErroPlanta === 'duplicada') {
+                        echo 'Nada foi alterado: a troca deixaria linhas ativas repetidas (mesmo Material + Componente na planta nova). Resolva antes (some o consumo numa linha e exclua ou inative a outra): ' . htmlspecialchars((string) ($_GET['planta_dup'] ?? ''));
+                    } elseif ($codErroPlanta === 'sem_nova') {
+                        echo 'Informe a nova planta.';
+                    } else {
+                        echo 'Escolha um projeto e/ou informe os componentes — a planta não é trocada na BOM inteira.';
+                    }
+                ?>
                 <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Fechar"></button>
             </div>
         <?php elseif (isset($_GET['projeto_excluir_erro'])): ?>
@@ -1488,6 +1649,16 @@ if ($codigosPaginaBom) {
                 ❌ Não foi possível incluir: o Componente é obrigatório e os campos numéricos (Consumo, Net Price, IPI, PIS, COFINS, ICMS) precisam ser números.
                 <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Fechar"></button>
             </div>
+        <?php elseif (isset($_GET['inserir_sem_planta'])): ?>
+            <div class="alert alert-danger alert-dismissible fade show" role="alert">
+                ❌ Planta obrigatória: informe a planta da linha (ex.: 2401, 2402). Nada foi incluído.
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Fechar"></button>
+            </div>
+        <?php elseif (isset($_GET['inserir_duplicada'])): ?>
+            <div class="alert alert-warning alert-dismissible fade show" role="alert">
+                ⚠️ Já existe uma linha ativa com esse Material + Componente + Planta (a lista abaixo está filtrada nela). Nada foi incluído — edite o consumo da linha existente com duplo clique.
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Fechar"></button>
+            </div>
         <?php elseif (isset($_GET['excluir_erro'])): ?>
             <div class="alert alert-warning alert-dismissible fade show" role="alert">
                 ⚠️ Não encontrei essa linha exata pra excluir (os dados podem ter mudado desde que a página carregou — recarregue e tente de novo).
@@ -1496,7 +1667,7 @@ if ($codigosPaginaBom) {
         <?php endif; ?>
 
         <!-- Barra de ações compacta: um botão abre cada painel logo abaixo (um de cada vez) -->
-        <div class="card p-2 mb-3 barra-acoes-bom" data-aberto="<?php echo isset($_GET['inserir_erro']) ? 'novo' : (!empty($mensagens) ? 'importar' : ((isset($_GET['projeto_excluido']) || isset($_GET['projeto_excluir_erro']) || isset($_GET['planta_alterada']) || isset($_GET['planta_erro'])) ? 'excluir' : '')); ?>">
+        <div class="card p-2 mb-3 barra-acoes-bom" data-aberto="<?php echo (isset($_GET['inserir_erro']) || isset($_GET['inserir_sem_planta'])) ? 'novo' : (!empty($mensagens) ? 'importar' : ((isset($_GET['projeto_excluido']) || isset($_GET['projeto_excluir_erro']) || isset($_GET['planta_alterada']) || isset($_GET['planta_erro'])) ? 'excluir' : '')); ?>">
             <div class="d-flex flex-wrap align-items-center gap-2">
                 <button type="button" class="btn btn-sm btn-outline-primary btn-painel" data-painel="importar">📥 Importar CSV</button>
                 <button type="button" class="btn btn-sm btn-outline-secondary btn-painel" data-painel="novo">➕ Nova linha</button>
@@ -1562,14 +1733,14 @@ if ($codigosPaginaBom) {
                     <hr>
                     <small class="text-muted">
                         <strong>Colunas do CSV</strong> (primeira linha = cabeçalho, qualquer ordem; maiúscula/minúscula, acento e espaço no nome não importam):<br>
-                        <strong>Obrigatórias</strong> (em todas as linhas — se faltar em alguma, nada é importado): <code>material</code>, <code>codigo_componente</code> (ou <code>componente</code> / <code>part number</code>), <code>descricao</code> (ou <code>description</code>) e <code>consumo</code> (ou <code>quantidade</code>).<br>
-                        <strong>Opcionais:</strong> <code>planta, projeto, tipo, fornecedor, pn, modelo, um</code> (ou <code>unidade</code>), <code>comprador</code> (ou <code>buyer</code>), <code>mrp, planejamento</code> (ou <code>plan</code>), <code>moeda, net_price, ipi, pis, cofins, icms</code>. Coluna sem nome no cabeçalho é ignorada.<br>
+                        <strong>Obrigatórias</strong> (em todas as linhas — se faltar em alguma, nada é importado): <code>material</code>, <code>planta</code>, <code>codigo_componente</code> (ou <code>componente</code> / <code>part number</code>), <code>descricao</code> (ou <code>description</code>) e <code>consumo</code> (ou <code>quantidade</code>).<br>
+                        <strong>Opcionais:</strong> <code>projeto, tipo, fornecedor, pn, modelo, um</code> (ou <code>unidade</code>), <code>comprador</code> (ou <code>buyer</code>), <code>mrp, planejamento</code> (ou <code>plan</code>), <code>moeda, net_price, ipi, pis, cofins, icms</code>. Coluna sem nome no cabeçalho é ignorada.<br>
                         • <code>comprador</code>: nome do comprador do componente (aparece também no Processos de Importação).<br>
                         • <code>mrp</code>: <code>S</code> = ativo (conta na demanda) ou <code>N</code> = só histórico. Sem a coluna, entra como ativo. <code>planejamento</code>: <code>S</code> ou <code>N</code> (sem a coluna = <code>S</code>; com <code>mrp</code> = <code>N</code>, vira <code>N</code> sempre).<br>
                         • <code>moeda</code>: sem ela (ou vazia), entra <strong>BRL</strong>.<br>
                         • <code>net_price</code> (ou <code>Net Price</code>), <code>ipi, pis, cofins, icms</code> (aceita <code>IPI %</code> etc.): se não vierem, ficam em branco (PIS/COFINS vazios usam 1,65% / 7,60%). O <strong>Preço</strong> é sempre calculado, nunca importado.<br>
                         • <code>Status</code> (Project/Handover) e <code>Substitui</code> não vêm do CSV — são ajustados na tela.<br>
-                        <strong>Atenção:</strong> a importação <strong>acrescenta</strong> linhas, não atualiza as que já existem. Pra corrigir uma coluna (ex.: comprador) em linhas que já estão na BOM, use duplo clique na tela — subir de novo linhas que já existem deixa a BOM duplicada.<br>
+                        <strong>Atenção:</strong> a importação <strong>acrescenta</strong> linhas, não atualiza as que já existem. Pra corrigir uma coluna (ex.: comprador) em linhas que já estão na BOM, use duplo clique na tela — linha que já existe na BOM (mesmo Material + Componente + Planta) não é gravada de novo. Linhas repetidas <strong>no próprio arquivo</strong> viram uma linha só, com o consumo somado.<br>
                         O CSV exportado por esta tela pode ser reimportado. Números aceitam "1,5" ou "1.5". Separador: vírgula ou ponto e vírgula (detectado automaticamente).
                     </small>
                 </div>
@@ -1580,7 +1751,7 @@ if ($codigosPaginaBom) {
                 <form method="POST" class="row g-2 align-items-end mt-3" id="form-inclusao-bom">
                     <input type="hidden" name="acao" value="inserir_manual_bomnova">
                     <div class="col-6 col-md-2"><label class="form-label small mb-1">Material</label><input type="text" name="m_material" id="m_material" list="lista_bom_materiais" class="form-control form-control-sm" autocomplete="off"></div>
-                    <div class="col-6 col-md-1"><label class="form-label small mb-1">Planta</label><input type="text" name="m_planta" id="m_planta" list="lista_bom_plantas" class="form-control form-control-sm" autocomplete="off"></div>
+                    <div class="col-6 col-md-1"><label class="form-label small mb-1">Planta *</label><input type="text" name="m_planta" id="m_planta" list="lista_bom_plantas" class="form-control form-control-sm" autocomplete="off" required></div>
                     <div class="col-6 col-md-2"><label class="form-label small mb-1">Projeto</label><input type="text" name="m_projeto" id="m_projeto" list="lista_bom_projetos" class="form-control form-control-sm" autocomplete="off"></div>
                     <div class="col-6 col-md-3"><label class="form-label small mb-1">Tipo</label><input type="text" name="m_tipo" id="m_tipo" list="lista_bom_tipos" class="form-control form-control-sm" autocomplete="off"></div>
                     <div class="col-6 col-md-2"><label class="form-label small mb-1">Modelo</label><input type="text" name="m_modelo" id="m_modelo" class="form-control form-control-sm"></div>
@@ -1604,7 +1775,7 @@ if ($codigosPaginaBom) {
                     <div class="col-4 col-md-1"><label class="form-label small mb-1">Plan</label><select name="m_planejamento" id="m_planejamento" class="form-select form-select-sm"><option value="S">S</option><option value="N">N</option></select></div>
                     <div class="col-12 col-md-2"><button type="submit" class="btn btn-primary btn-sm w-100">Incluir na BOM</button></div>
                 </form>
-                <small class="text-muted d-block mt-2">Só o Componente é obrigatório. Ao escolher um Material já existente, Planta, Projeto, Tipo e Modelo são sugeridos; ao digitar um Componente que já existe na BOM, Descrição e NCM são sugeridos (dá pra trocar). Moeda vazia = BRL; PIS/COFINS vazios seguem o padrão da tela. MRP = N força Plan = N.</small>
+                <small class="text-muted d-block mt-2">Componente e Planta são obrigatórios. Se já existir linha ativa com o mesmo Material + Componente + Planta, a inclusão é recusada (edite a existente). Ao escolher um Material já existente, Planta, Projeto, Tipo e Modelo são sugeridos; ao digitar um Componente que já existe na BOM, Descrição e NCM são sugeridos (dá pra trocar). Moeda vazia = BRL; PIS/COFINS vazios seguem o padrão da tela. MRP = N força Plan = N.</small>
                 <datalist id="lista_bom_componentes"><?php foreach (array_keys($dadosPorComponente) as $v): ?><option value="<?php echo htmlspecialchars((string) $v); ?>"><?php endforeach; ?></datalist>
                 <datalist id="lista_bom_materiais"><?php foreach (array_keys($dadosPorMaterial) as $v): ?><option value="<?php echo htmlspecialchars((string) $v); ?>"><?php endforeach; ?></datalist>
                 <datalist id="lista_bom_plantas"><?php foreach ($plantasDisponiveis as $v): ?><option value="<?php echo htmlspecialchars($v); ?>"><?php endforeach; ?></datalist>
@@ -1683,7 +1854,7 @@ if ($codigosPaginaBom) {
                         <button type="submit" class="btn btn-warning btn-sm">🏭 Mudar planta</button>
                     </div>
                     <div class="col-12">
-                        <small class="text-muted">Troca a planta de todas as linhas que batem com os filtros (projeto, componentes e planta atual). Precisa de pelo menos um projeto ou componente.</small>
+                        <small class="text-muted">Troca a planta de todas as linhas que batem com os filtros (projeto, componentes e planta atual). Precisa de pelo menos um projeto ou componente. Se a troca deixar linhas ativas repetidas (mesmo Material + Componente na planta nova), nada é alterado.</small>
                     </div>
                 </form>
                 <script>
