@@ -1207,6 +1207,11 @@ function calcularParcelasCompraPlanejamento(
         }
         // Fornecedor com janela, mas nenhuma janela possível até o fim do horizonte: a
         // chegada fica na data de necessidade e a tela avisa (não é uma janela do fornecedor).
+        // FIM DE PROJETO: compra que só chegaria DEPOIS do EOP não serve pra nada (o projeto
+        // acabou) — não sugere. A falta até o fim aparece como atraso (Atenção — fora do lead time).
+        if ($ateFimProjeto && $dataNecessidade > $horizonteFim) {
+            continue;
+        }
         $semJanelaPossivel = !empty($janelasChegada) && !in_array($dataNecessidade->format('Y-m-d'), $janelasChegada, true);
 
         // Direção da janela: 'antes' (chega mais cedo que a necessidade — normal) ou
@@ -1541,6 +1546,11 @@ function calcularParcelasCompraPlanejamento(
     }
 
     // Aviso na tela: o atraso baixado aparece na 1ª compra sugerida
+    // Fim de projeto sem nenhuma chegada possível antes do EOP: toda a falta até o fim vira
+    // "atraso" (nenhuma compra resolve) — pra tela mostrar em Atenção — fora do lead time.
+    if ($ateFimProjeto && $iPrimeiraChegadaPossivel === null) {
+        $atrasoInicial = max(0.0, -min($saldoPorDia));
+    }
     if ($atrasoInicial > 0 && !empty($parcelas)) {
         $parcelas[0]['atraso_nao_reposto'] += $atrasoInicial;
     }
