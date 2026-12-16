@@ -446,11 +446,26 @@ try {
     ];
     $parametros = [];
     $tipos = '';
+    // Busca LIVRE, sem diferenciar maiúscula/minúscula: componente, material, descrição,
+    // fornecedor, projeto, comprador, PN e planta (qualquer linha da BOM do componente).
+    // Vários termos separados por ; , ou quebra de linha (ex.: colar uma coluna do Excel)
+    // mostram o que bate com QUALQUER um. Espaço faz parte do termo (ex.: "CIE JARDIM").
+    // Filtra pelo componente inteiro (IN), pra não cortar fornecedores/projetos das outras linhas.
     if ($busca !== '') {
-        $condicoes[] = '(TRIM(b.codigo_componente) LIKE ? OR b.descricao LIKE ? OR b.fornecedor LIKE ? OR TRIM(b.material) LIKE ?)';
-        $termo = '%' . $busca . '%';
-        array_push($parametros, $termo, $termo, $termo, $termo);
-        $tipos .= 'ssss';
+        $termosBusca = array_values(array_unique(array_filter(array_map('trim', preg_split('/[;,\r\n\t]+/', $busca)), fn($t) => $t !== '')));
+        $colunasBusca = [];
+        foreach (['codigo_componente', 'material', 'descricao', 'fornecedor', 'projeto', 'comprador', 'pn', 'planta'] as $colBusca) {
+            if (tabelaTemColunaMrp($conn, 'bomnova', $colBusca)) { $colunasBusca[] = $colBusca; }
+        }
+        if ($termosBusca && $colunasBusca) {
+            $partesBusca = [];
+            foreach ($termosBusca as $termoBusca) {
+                $partesBusca[] = '(' . implode(' OR ', array_map(fn($c) => "UPPER(COALESCE(bs.$c, '')) LIKE ?", $colunasBusca)) . ')';
+                $termoLike = '%' . mb_strtoupper($termoBusca, 'UTF-8') . '%';
+                foreach ($colunasBusca as $_c) { $parametros[] = $termoLike; $tipos .= 's'; }
+            }
+            $condicoes[] = 'TRIM(b.codigo_componente) IN (SELECT TRIM(bs.codigo_componente) FROM bomnova bs WHERE ' . implode(' OR ', $partesBusca) . ')';
+        }
     }
     if ($fornecedor !== '') {
         $condicoes[] = 'TRIM(b.fornecedor) = ?';
@@ -1197,8 +1212,9 @@ switch ($_GET['sim'] ?? '') {
             </div>
             <form method="GET" class="row g-3 align-items-end">
                 <div class="col-12 col-lg-4">
-                    <label class="form-label" for="busca">Componente, material ou descrição</label>
-                    <input class="form-control" id="busca" name="busca" value="<?php echo h($busca); ?>" placeholder="Ex.: 12057429 ou clip">
+                    <label class="form-label" for="busca">Busca livre</label>
+                    <input class="form-control" id="busca" name="busca" value="<?php echo h($busca); ?>" placeholder="Ex.: 12057429 ou clip — vários: 12057429; 12058499"
+                        title="Procura em componente, material, descrição, fornecedor, projeto, comprador, PN e planta, sem diferenciar maiúscula/minúscula. Vários termos: separe por ; ou vírgula.">
                 </div>
                 <div class="col-6 col-md-3 col-lg-3">
                     <label class="form-label" for="fornecedor">Fornecedor</label>
