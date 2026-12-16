@@ -678,10 +678,21 @@ try {
                         $programacaoPorLinha[$codigoNovo][$ch][$dt] = ($programacaoPorLinha[$codigoNovo][$ch][$dt] ?? 0.0) + $qtd;
                     }
                 }
+                // Demanda: antigo e novo atendem o mesmo material na BOM — vale a MAIOR
+                // em cada data (somar contaria a mesma demanda duas vezes). Mesma regra do
+                // Dashboard, da Evolução geral e do Detalhe.
+                $demandaOrigem = [];
                 foreach ($demandaBruta[$codOrigem] ?? [] as $pl => $datas) {
                     $ch = $chavePlanta($codigoNovo, (string) $pl);
                     foreach ($datas as $dt => $qtd) {
-                        $demandaPorLinha[$codigoNovo][$ch][$dt] = ($demandaPorLinha[$codigoNovo][$ch][$dt] ?? 0.0) + $qtd;
+                        $demandaOrigem[$ch][$dt] = ($demandaOrigem[$ch][$dt] ?? 0.0) + $qtd;
+                    }
+                }
+                foreach ($demandaOrigem as $ch => $datas) {
+                    foreach ($datas as $dt => $qtd) {
+                        $demandaPorLinha[$codigoNovo][$ch][$dt] = (string) $codOrigem === $codigoNovo
+                            ? ($demandaPorLinha[$codigoNovo][$ch][$dt] ?? 0.0) + $qtd
+                            : max($demandaPorLinha[$codigoNovo][$ch][$dt] ?? 0.0, $qtd);
                     }
                 }
             }

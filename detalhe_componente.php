@@ -262,7 +262,7 @@ try {
         ? "COALESCE(NULLIF(TRIM(b.planta), ''), NULLIF(TRIM(e.planta), ''), '')"
         : (tabelaTemColunaMrp($conn, 'bomnova', 'planta') ? "COALESCE(NULLIF(TRIM(b.planta), ''), '')" : "''");
     $stmtDemanda = mysqli_prepare($conn, "
-        SELECT e.data_inicio AS data, $exprPlantaDem AS planta,
+        SELECT TRIM(b.codigo_componente) AS codigo, e.data_inicio AS data, $exprPlantaDem AS planta,
                SUM(
                    COALESCE(CAST(e.quantidade AS DECIMAL(18,4)), 0)
                    * COALESCE(CAST(NULLIF(REPLACE(TRIM(b.consumo), ',', '.'), '') AS DECIMAL(18,6)), 0)
@@ -271,17 +271,28 @@ try {
         JOIN edi e ON TRIM(b.material) = TRIM(e.material){$condPlantaEdi}{$condFimProjeto}
         WHERE TRIM(b.codigo_componente) IN ($phGrupo) AND (b.mrp IS NULL OR UPPER(TRIM(b.mrp)) <> 'N')
           AND (e.atendido = 0 OR e.atendido IS NULL)
-        GROUP BY e.data_inicio, $exprPlantaDem
+        GROUP BY TRIM(b.codigo_componente), e.data_inicio, $exprPlantaDem
     ");
     mysqli_stmt_bind_param($stmtDemanda, $tiposGrupo, ...$codigosGrupo);
     mysqli_stmt_execute($stmtDemanda);
     $resDemanda = mysqli_stmt_get_result($stmtDemanda);
     $demandaPorPlantaDet = [];
+    $demandaPorCodigoDet = [];
     while ($linha = mysqli_fetch_assoc($resDemanda)) {
         if (!$entraNaPlanta($linha['planta'])) { continue; }
-        $demandaPorData[$linha['data']] = ($demandaPorData[$linha['data']] ?? 0.0) + (float) $linha['quantidade'];
+        $codDem = mb_strtoupper((string) $linha['codigo'], 'UTF-8');
+        $demandaPorCodigoDet[$codDem][$linha['data']] = ($demandaPorCodigoDet[$codDem][$linha['data']] ?? 0.0) + (float) $linha['quantidade'];
         $plDet = normalizarPlantaMrp((string) $linha['planta']);
         if ($plDet !== '') { $demandaPorPlantaDet[$plDet] = ($demandaPorPlantaDet[$plDet] ?? 0.0) + (float) $linha['quantidade']; }
+    }
+    // Substituição: antigo e novo atendem o mesmo material na BOM — vale a MAIOR demanda
+    // em cada data (somar contaria a mesma demanda duas vezes). Igual ao Dashboard,
+    // à Evolução geral e ao Planejamento de Compras.
+    $demandaPorData = $demandaPorCodigoDet[mb_strtoupper($codigo, 'UTF-8')] ?? [];
+    foreach ($codigosAntigos as $antDem) {
+        foreach ($demandaPorCodigoDet[mb_strtoupper((string) $antDem, 'UTF-8')] ?? [] as $dDem => $qDem) {
+            $demandaPorData[$dDem] = max($demandaPorData[$dDem] ?? 0.0, $qDem);
+        }
     }
     ksort($demandaPorData);
     mysqli_stmt_close($stmtDemanda);
@@ -386,13 +397,14 @@ if ($erroDetalhe === null) {
         $hojeChaveInfo = $hoje->format('Y-m-d');
         $fimJanelaMinInfo = $hoje->modify('+' . (int) $parametrosCompra['estoque_min_dias'] . ' days')->format('Y-m-d');
         foreach ($demandaPorData as $dataMov => $qtd) {
-            if ($dataMov >= $hojeChaveInfo && $dataMov < $fimJanelaMinInfo) {
+            // Mesma janela do cálculo da compra: os N dias SEGUINTES a hoje (o saldo de hoje já desconta a demanda de hoje)
+            if ($dataMov > $hojeChaveInfo && $dataMov <= $fimJanelaMinInfo) {
                 $estoqueMinQtd += $qtd;
             }
         }
         $fimJanelaMaxInfo = $hoje->modify('+' . (int) $parametrosCompra['estoque_max_dias'] . ' days')->format('Y-m-d');
         foreach ($demandaPorData as $dataMov => $qtd) {
-            if ($dataMov >= $hojeChaveInfo && $dataMov < $fimJanelaMaxInfo) {
+            if ($dataMov > $hojeChaveInfo && $dataMov <= $fimJanelaMaxInfo) {
                 $estoqueMaxQtd += $qtd;
             }
         }

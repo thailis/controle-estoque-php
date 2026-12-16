@@ -1724,6 +1724,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'inserir
     $flash = 'erro_dados';
     if ($componenteManual !== '' && !componenteLiberadoCompradorBom($componenteManual)) {
         $flash = 'erro_comprador_bom';
+    } elseif ($plantaManual === null) {
+        $flash = 'erro_sem_planta_manual';
     } elseif ($dataManualRetroativa) {
         $flash = 'erro_data_retroativa';
     } elseif ($linhaSomar !== null && !empty($linhaSomar['bloqueada'])) {
@@ -2116,6 +2118,7 @@ $flashMap = [
     'inserido'      => ['success', '✅ Programação adicionada com sucesso.'],
     'editado'       => ['success', '✅ Registro atualizado.'],
     'erro_dados'    => ['danger', '❌ Componente, data ou quantidade inválidos.'],
+    'erro_sem_planta_manual' => ['danger', '❌ Planta obrigatória: informe onde o material vai ser recebido (ex.: 2401). Nada foi incluído.'],
     'erro_producao' => ['warning', '🔒 Seu acesso é Produção: só pode alterar linhas que você importou ou incluiu. Peça a um Comprador ou Administrador.'],
     'erro_producao_lote' => ['warning', '🔒 Seu acesso é Produção: esse Processo/PO tem ' . (int) ($_GET['lote_qtd'] ?? 0) . ' linha(s) de outro usuário (ou sem autor) — nada foi alterado. Peça a um Comprador ou Administrador.'],
     'erro_producao_sinc' => ['warning', '🔒 Seu acesso é Produção: a sincronização com Processos mexe em linhas de todos — só Comprador ou Administrador podem rodar.'],
@@ -2719,7 +2722,7 @@ $hojePeriodo = new DateTimeImmutable('today');
                 </div>
                 <div class="col-auto">
                     <label class="form-label small mb-1">Planta</label>
-                    <input type="text" name="planta_manual" class="form-control form-control-sm" placeholder="Ex.: 2401" style="width: 100px;">
+                    <input type="text" name="planta_manual" class="form-control form-control-sm" placeholder="Ex.: 2401" style="width: 100px;" required>
                 </div>
                 <div class="col-auto">
                     <label class="form-label small mb-1">Data</label>

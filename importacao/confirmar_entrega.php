@@ -180,6 +180,61 @@ function gravarComponenteNaProgramacao(mysqli $connMrp, string $codigoComponente
     $plantaGravar = $planta !== '' ? $planta : null; // onde o material é recebido (vem do processo)
 
     if ($existente) {
+        // Mesmo processo + PO + componente dividido em VÁRIAS linhas na Programação
+        // (ex.: 1.076 + 924): a quantidade recebida é repartida entre as linhas PENDENTES,
+        // na proporção da quantidade de cada uma (a última fica com o arredondamento).
+        // Antes o total ia só na 1ª linha e as outras continuavam como entrada pendente —
+        // a entrada aparecia em dobro no Planejamento, na Evolução e no Dashboard.
+        $linhasGrupo = [];
+        if ((int) $existente['prioridade'] === 1) {
+            $stmtGrupo = mysqli_prepare($connMrp, "
+                SELECT id, COALESCE(quantidade, 0) AS quantidade, quantidade_recebida, COALESCE(atendido, 0) AS atendido
+                FROM programacao
+                WHERE TRIM(codigo_componente) = ? AND TRIM(COALESCE(processo, '')) = ? AND TRIM(COALESCE(po, '')) = ?
+                ORDER BY data, id
+            ");
+            mysqli_stmt_bind_param($stmtGrupo, 'sss', $codigoComponente, $processo, $po);
+            mysqli_stmt_execute($stmtGrupo);
+            $linhasGrupo = mysqli_fetch_all(mysqli_stmt_get_result($stmtGrupo), MYSQLI_ASSOC);
+            mysqli_stmt_close($stmtGrupo);
+        }
+        $pendentesGrupo = array_values(array_filter($linhasGrupo, fn($l) => (int) $l['atendido'] === 0));
+        if (count($linhasGrupo) > 1 && !empty($pendentesGrupo)) {
+            // O que já foi baixado (linhas Atendidas do grupo) sai do total a repartir
+            $jaBaixado = 0.0;
+            foreach ($linhasGrupo as $l) {
+                if ((int) $l['atendido'] === 1) {
+                    $jaBaixado += (float) ($l['quantidade_recebida'] ?? 0);
+                }
+            }
+            $aRepartir = max(0.0, $quantidade - $jaBaixado);
+            $somaPendentes = 0.0;
+            foreach ($pendentesGrupo as $l) {
+                $somaPendentes += max(0.0, (float) $l['quantidade']);
+            }
+            $stmtParte = mysqli_prepare($connMrp, "
+                UPDATE programacao
+                SET importado = ?, quantidade_recebida = ?, data_recebida = ?, moeda = COALESCE(?, moeda, 'BRL'), planta = COALESCE(?, planta)
+                WHERE id = ? AND COALESCE(atendido, 0) = 0
+            ");
+            $ultima = count($pendentesGrupo) - 1;
+            $jaRepartido = 0.0;
+            foreach ($pendentesGrupo as $i => $l) {
+                if ($i === $ultima) {
+                    $parte = max(0.0, $aRepartir - $jaRepartido);
+                } elseif ($somaPendentes > 0) {
+                    $parte = round($aRepartir * max(0.0, (float) $l['quantidade']) / $somaPendentes, 4);
+                } else {
+                    $parte = $i === 0 ? $aRepartir : 0.0;
+                }
+                $jaRepartido += $parte;
+                $idParte = (int) $l['id'];
+                mysqli_stmt_bind_param($stmtParte, 'ddsssi', $parte, $parte, $dataEfetiva, $moedaGravar, $plantaGravar, $idParte);
+                mysqli_stmt_execute($stmtParte);
+            }
+            mysqli_stmt_close($stmtParte);
+            return 'atualizada';
+        }
         $stmtAtualiza = mysqli_prepare($connMrp, "
             UPDATE programacao
             SET importado = ?, quantidade_recebida = CASE WHEN COALESCE(atendido, 0) = 0 THEN ? ELSE quantidade_recebida END, data_recebida = ?, processo = ?, po = COALESCE(?, po), moeda = COALESCE(?, moeda, 'BRL'), planta = COALESCE(?, planta)

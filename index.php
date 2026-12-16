@@ -434,7 +434,7 @@ try {
             $programacaoPorComponenteMrp = [];
             // Recebido e ainda não Atendido: vale a quantidade/data RECEBIDAS
             $stmtProgMrp = mysqli_prepare($conn, "
-                SELECT TRIM(codigo_componente) AS codigo_componente, COALESCE(data_recebida, data) AS data, SUM(COALESCE(quantidade_recebida, quantidade)) AS quantidade
+                SELECT TRIM(codigo_componente) AS codigo_componente, COALESCE(data_recebida, data) AS data, SUM(CASE WHEN COALESCE(quantidade_recebida, 0) > 0 THEN quantidade_recebida ELSE quantidade END) AS quantidade
                 FROM programacao
                 WHERE TRIM(codigo_componente) IN ($placeholdersP)
                   AND (atendido = 0 OR atendido IS NULL)
