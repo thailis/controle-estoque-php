@@ -266,31 +266,7 @@ function ediSemBomNaPlanta(mysqli $conn, array $entradas): array
     return array_values($problemas);
 }
 
-function calcularPeriodoSemana(int $semana): ?array
-{
-    if ($semana >= 30 && $semana <= 53) {
-        $ano = 2026;
-    } elseif ($semana >= 1 && $semana <= 29) {
-        $ano = 2027;
-    } else {
-        return null;
-    }
-
-    $inicio = (new DateTimeImmutable('now', new DateTimeZone('UTC')))
-        ->setISODate($ano, $semana, 1);
-
-    return [
-        'ano' => $ano,
-        'data_inicio' => $inicio->format('Y-m-d'),
-        'data_fim' => $inicio->modify('+6 days')->format('Y-m-d'),
-    ];
-}
-
-// Caminho inverso do calcularPeriodoSemana() acima: em vez de digitar a semana
-// e o site calcular a data, agora digita-se a DATA e o site calcula a semana
-// (número ISO da semana) e o ano — usando a mesma convenção já existente
-// (semana 30–53 = "ano" 2026; semana 1–29 = "ano" 2027). Isso é só um rótulo
-// de safra, não precisa bater com o ano civil real da data digitada.
+// A partir da DATA, calcula a semana ISO e o ano dessa semana (sem regra fixa de safra).
 function calcularSemanaEAno(DateTimeImmutable $data): ?array
 {
     // Semana ISO e o ano da PRÓPRIA semana ISO, a partir da data real (sem regra fixa

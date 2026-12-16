@@ -1277,7 +1277,7 @@ if (componentesLiberadosCompradorBom() !== null && !empty($processosProgramacao)
             }
             // Mesma regra da Programação: F (firmado) a partir do início da produção = ETA − Transit Time − Lead Time
             const leadProd = linha.dataset.leadProducao !== undefined && linha.dataset.leadProducao !== '' ? parseInt(linha.dataset.leadProducao, 10) : null;
-            if (eta && leadProd !== null && !isNaN(leadProd)) {
+            if (eta && leadProd !== null && !isNaN(leadProd) && lead !== null && !isNaN(lead)) {
                 const hoje = new Date(); hoje.setHours(0, 0, 0, 0);
                 const tt = (lead !== null && !isNaN(lead)) ? lead : 0;
                 const limite = new Date(eta); limite.setDate(limite.getDate() - tt - leadProd); // começa a produzir
@@ -1287,7 +1287,7 @@ if (componentesLiberadosCompradorBom() !== null && !empty($processosProgramacao)
                 celStatus.title = (congelado ? 'Firmado' : 'Pode alterar') + ': começa a produzir em ' + escreverDataPo(limite) + ' (ETA − ' + tt + 'd Transit Time − ' + leadProd + 'd Lead Time) — mesma regra da Programação';
             } else {
                 definirValorPull(celStatus, '');
-                celStatus.title = 'Sem Lead Time cadastrado em Parâmetros ou sem ETA';
+                celStatus.title = 'Sem Lead Time / Transit Time cadastrado em Parâmetros ou sem ETA';
             }
         }
 

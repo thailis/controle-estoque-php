@@ -1,5 +1,6 @@
 <?php
 require_once 'conexao.php';
+require_once __DIR__ . '/mrp_calculo.php'; // normalizarPlantaMrp(): mesma tradução de planta do EDI
 
 require_once 'auth.php';
 exigirLogin();
@@ -226,7 +227,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_ed
         echo json_encode(['ok' => false, 'erro' => 'Requisição inválida.']);
         exit;
     }
-    // Planta é obrigatória na BOM: não deixa apagar
+    // Planta é obrigatória na BOM: não deixa apagar. Sigla vira código (GVT → 2401, AMC → 2403...).
+    if ($campo === 'planta') { $novoValor = normalizarPlantaMrp($novoValor); }
     if ($campo === 'planta' && $novoValor === '') {
         echo json_encode(['ok' => false, 'erro' => 'A planta é obrigatória na BOM (ex.: 2401, 2402).']);
         exit;
@@ -636,7 +638,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'mudar_p
     exigirComprador();
     $projetoPlanta = trim((string) ($_POST['projeto_planta'] ?? ''));
     $plantaDe = trim((string) ($_POST['planta_de'] ?? ''));
-    $plantaPara = trim((string) ($_POST['planta_para'] ?? ''));
+    $plantaPara = normalizarPlantaMrp((string) ($_POST['planta_para'] ?? ''));
     $componentesPlanta = array_values(array_filter(array_map('trim', preg_split('/[;,\s]+/', (string) ($_POST['componentes_planta'] ?? '')))));
     $qtdPlanta = 0;
     $erroPlanta = '';
@@ -728,6 +730,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'toggle_
     // por padrão — quem quiser desligar só o planejamento, faz isso depois,
     // com o botão de Planejamento).
     $novoPlanejamento = ($novoMrp === 'N') ? 'N' : 'S';
+    // Reativar (N → S) não pode criar duplicata de outra linha ativa (mesma trava do clique normal)
+    if ($novoMrp === 'S' && ridLinhaBomnova() > 0
+        && existeDuplicataAtivaBomnova($conn, (string) ($_POST['orig_material'] ?? ''), (string) ($_POST['orig_codigo_componente'] ?? ''), (string) ($_POST['orig_planta'] ?? ''), ridLinhaBomnova())) {
+        header('Location: bomnova.php?busca=' . urlencode((string) ($_POST['orig_codigo_componente'] ?? '')) . '&mrp_duplicada=1');
+        exit;
+    }
 
     $condicoes = array_map(fn($campo) => "COALESCE($campo, '') = ?", $campos); if (ridLinhaBomnova() > 0) { $condicoes = ['_tidb_rowid = ' . ridLinhaBomnova()]; $valoresOriginais = []; }
     $sqlToggle = "UPDATE bomnova SET mrp = ?, planejamento = ? WHERE " . implode(' AND ', $condicoes) . " LIMIT 1";
@@ -854,7 +862,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'sincron
 }
 
 // ---------- Inclusão manual de uma linha na BOM (além do CSV) ----------
-// Preenche todas as colunas da BOM pela tela. Só o Componente é obrigatório.
+// Preenche todas as colunas da BOM pela tela. Componente e Planta são obrigatórios.
 // Números aceitam "1,5" ou "1.5" (ponto sozinho = decimal). Moeda vazia = BRL.
 // MRP padrão S; MRP = N força Planejamento = N (mesma regra do resto da tela).
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'inserir_manual_bomnova') {
@@ -885,7 +893,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'inserir
 
     $flagInserir = 'inserir_erro=1';
     $buscaVoltaNovo = (string) ($componenteNovo ?? '');
-    $plantaNovo = $txt('m_planta');
+    $plantaNovo = $txt('m_planta') !== null ? normalizarPlantaMrp((string) $txt('m_planta')) : null;
     if ($componenteNovo !== null && $plantaNovo === null) {
         // Planta obrigatória
         $flagInserir = 'inserir_sem_planta=1';
@@ -910,7 +918,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'inserir
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ");
         $valoresNovo = [
-            $txt('m_planta'), $txt('m_projeto'), $txt('m_material'), $txt('m_tipo'), $txt('m_fornecedor'),
+            $plantaNovo, $txt('m_projeto'), $txt('m_material'), $txt('m_tipo'), $txt('m_fornecedor'),
             $componenteNovo, $txt('m_pn'), $txt('m_modelo'), $txt('m_descricao'),
             $consumoNovo, $txt('m_um'), $netNovo, $ipiNovo, $pisNovo, $cofinsNovo, $icmsNovo,
             $moedaNovo, $mrpNovo, $planNovo, $txt('m_ncm'), $txt('m_comprador'),
@@ -1096,7 +1104,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                         return null;
                     };
 
-                    $planta = $dados['planta'] ?? null;
+                    $planta = isset($dados['planta']) && trim((string) $dados['planta']) !== '' ? normalizarPlantaMrp((string) $dados['planta']) : null;
                     $projeto = $dados['projeto'] ?? null;
                     $material = $dados['material'] ?? null;
                     $tipo = $dados['tipo'] ?? null;
@@ -1583,6 +1591,11 @@ if ($codigosPaginaBom) {
         <?php if (isset($_GET['mrp_ok'])): ?>
             <div class="alert alert-success alert-dismissible fade show" role="alert">
                 ✅ MRP atualizado.
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Fechar"></button>
+            </div>
+        <?php elseif (isset($_GET['mrp_duplicada'])): ?>
+            <div class="alert alert-warning alert-dismissible fade show" role="alert">
+                ⚠️ Não dá pra reativar: já existe outra linha ativa com esse Material + Componente + Planta. Ajuste o consumo nela.
                 <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Fechar"></button>
             </div>
         <?php elseif (isset($_GET['mrp_erro'])): ?>
