@@ -66,7 +66,7 @@ function parametrosReleasePo(mysqli $conn, string $codigo): array
 {
     $stmt = mysqli_prepare($conn, "
         SELECT MAX(transit_time_dias) AS lead_total,
-               MAX(congelamento_dias) AS congelamento
+               MAX(congelamento_dias) AS congelamento, MAX(frozen_zone_dias) AS lead_producao
         FROM parametros_compra
         WHERE TRIM(codigo_componente) = ?
     ");
@@ -77,6 +77,7 @@ function parametrosReleasePo(mysqli $conn, string $codigo): array
     return [
         'lead_total' => isset($l['lead_total']) ? (int) $l['lead_total'] : null,
         'congelamento' => isset($l['congelamento']) ? (int) $l['congelamento'] : null,
+        'lead_producao' => isset($l['lead_producao']) ? (int) $l['lead_producao'] : null, // Lead Time de produção (coluna frozen_zone_dias)
     ];
 }
 
@@ -106,7 +107,7 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'buscar_descricao') {
         $umBom = $linhaDesc['um'] ?? null;
         mysqli_stmt_close($stmt);
     }
-    $paramsRelease = $codigo !== '' ? parametrosReleasePo($conn, $codigo) : ['lead_total' => null, 'congelamento' => null];
+    $paramsRelease = $codigo !== '' ? parametrosReleasePo($conn, $codigo) : ['lead_total' => null, 'congelamento' => null, 'lead_producao' => null];
     echo json_encode(['descricao' => $descricao, 'um' => $umBom ?? null] + $paramsRelease);
     exit;
 }
@@ -586,7 +587,7 @@ if (componentesLiberadosCompradorBom() !== null && !empty($processosProgramacao)
         </div>
 
         <div class="po-material-titulo">
-            <label class="po-formato-intl po-release no-print" title="Release: troca Net Price/Total por Pick up (ETA − Transit Time − 10 dias), Week, UN, Order e Status (F = Frozen Zone / P = pode alterar / DELAYED = data retroativa)">
+            <label class="po-formato-intl po-release no-print" title="Release: troca Net Price/Total por Pick up (ETA − Transit Time − 10 dias), Week, UN, Order e Status (F = firmado: já começou a produzir — ETA − Transit Time − Lead Time, igual à Programação / P = pode alterar / DELAYED = data retroativa)">
                 <input type="checkbox" id="modo_release" onchange="alternarRelease()">
                 Release
             </label>
@@ -611,7 +612,7 @@ if (componentesLiberadosCompradorBom() !== null && !empty($processosProgramacao)
                     <th class="w-preco col-normal">Net Price</th>
                     <th class="w-preco col-normal">Total</th>
                     <th class="w-order col-release">Order</th>
-                    <th class="w-status col-release" title="F = dentro do Frozen Zone (congelado) · P = fora (pode alterar) · DELAYED = Pick up (ou ETA) já passou">Status</th>
+                    <th class="w-status col-release" title="F = firmado: já começou a produzir (ETA − Transit Time − Lead Time, igual à Programação) · P = pode alterar · DELAYED = Pick up (ou ETA) já passou">Status</th>
                     <th class="col-acao no-print"></th>
                 </tr>
             </thead>
@@ -1192,6 +1193,7 @@ if (componentesLiberadosCompradorBom() !== null && !empty($processosProgramacao)
             if (!linha || !dados) return;
             if (dados.lead_total !== undefined) linha.dataset.leadTotal = dados.lead_total ?? '';
             if (dados.congelamento !== undefined) linha.dataset.congelamento = dados.congelamento ?? '';
+            if (dados.lead_producao !== undefined) linha.dataset.leadProducao = dados.lead_producao ?? '';
         }
 
         function lerDataPo(texto) {
@@ -1273,16 +1275,19 @@ if (componentesLiberadosCompradorBom() !== null && !empty($processosProgramacao)
                 celStatus.title = (pickupData ? 'Pick up ' : 'ETA ') + escreverDataPo(dataRef) + ' já passou (data retroativa)';
                 return;
             }
-            if (eta && cong !== null && !isNaN(cong)) {
+            // Mesma regra da Programação: F (firmado) a partir do início da produção = ETA − Transit Time − Lead Time
+            const leadProd = linha.dataset.leadProducao !== undefined && linha.dataset.leadProducao !== '' ? parseInt(linha.dataset.leadProducao, 10) : null;
+            if (eta && leadProd !== null && !isNaN(leadProd)) {
                 const hoje = new Date(); hoje.setHours(0, 0, 0, 0);
-                const limite = new Date(hoje); limite.setDate(limite.getDate() + cong);
-                const congelado = eta <= limite;
+                const tt = (lead !== null && !isNaN(lead)) ? lead : 0;
+                const limite = new Date(eta); limite.setDate(limite.getDate() - tt - leadProd); // começa a produzir
+                const congelado = hoje >= limite;
                 definirValorPull(celStatus, congelado ? 'F' : 'P');
                 celStatus.classList.add(congelado ? 'status-f' : 'status-p');
-                celStatus.title = (congelado ? 'Dentro' : 'Fora') + ' do Frozen Zone (' + cong + ' dias a partir de hoje: até ' + escreverDataPo(limite) + ')';
+                celStatus.title = (congelado ? 'Firmado' : 'Pode alterar') + ': começa a produzir em ' + escreverDataPo(limite) + ' (ETA − ' + tt + 'd Transit Time − ' + leadProd + 'd Lead Time) — mesma regra da Programação';
             } else {
                 definirValorPull(celStatus, '');
-                celStatus.title = 'Sem Frozen Zone cadastrado em Parâmetros ou sem ETA';
+                celStatus.title = 'Sem Lead Time cadastrado em Parâmetros ou sem ETA';
             }
         }
 

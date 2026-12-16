@@ -393,7 +393,7 @@ $nomePlanta = ['2401' => 'GVT', '2402' => 'GRU', '2403' => 'AMC', '2404' => 'CMC
                 </div>
                 <div class="col-12">
                     <small class="text-muted">
-                        Formato: <strong>1ª linha</strong> = planta de cada coluna (GVT = 2401, GRU/GUA = 2402);
+                        Formato: <strong>1ª linha</strong> = planta de cada coluna (GVT = 2401, GRU/GUA = 2402, AMC = 2403, CMC = 2404);
                         <strong>2ª linha</strong> = Semana | Data | nome do fornecedor (igual à BOM); depois uma linha por semana com
                         <strong>X</strong> nas semanas de entrega. Importar de novo substitui as janelas dos fornecedores/plantas do arquivo
                         (os outros ficam como estão). Depois da última data, o sistema repete o intervalo mais comum de cada fornecedor.

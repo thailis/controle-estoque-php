@@ -113,7 +113,7 @@ if (!function_exists('normalizarPlantaMrp')) {
         if (preg_match('/\b(24\d{2})\b/', $p, $m)) {
             return $m[1];
         }
-        $porSigla = ['GVT' => '2401', 'GUA' => '2402', 'GRU' => '2402'];
+        $porSigla = ['GVT' => '2401', 'GUA' => '2402', 'GRU' => '2402', 'AMC' => '2403', 'CMC' => '2404'];
         return $porSigla[$p] ?? trim((string) $planta);
     }
 }

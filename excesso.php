@@ -468,7 +468,7 @@ try {
     $res = mysqli_query($conn, "SELECT TRIM(codigo_componente) AS c, SUM(COALESCE(CAST(estoque AS DECIMAL(18,4)), 0)) AS q FROM estoque WHERE codigo_componente IS NOT NULL GROUP BY TRIM(codigo_componente)");
     while ($res && ($l = mysqli_fetch_assoc($res))) { $estoque[(string) $l['c']] = (float) $l['q']; }
     $prog = [];
-    $res = mysqli_query($conn, "SELECT TRIM(codigo_componente) AS c, SUM(COALESCE(quantidade_recebida, quantidade)) AS q FROM programacao WHERE (atendido = 0 OR atendido IS NULL) GROUP BY TRIM(codigo_componente)");
+    $res = mysqli_query($conn, "SELECT TRIM(codigo_componente) AS c, SUM(CASE WHEN COALESCE(quantidade_recebida, 0) > 0 THEN quantidade_recebida ELSE quantidade END) AS q FROM programacao WHERE (atendido = 0 OR atendido IS NULL) GROUP BY TRIM(codigo_componente)");
     while ($res && ($l = mysqli_fetch_assoc($res))) { $prog[(string) $l['c']] = (float) $l['q']; }
     $condPlanta = condicaoPlantaEdiBomSql($conn);
     $condFim = condicaoFimProjetoSql($conn);
