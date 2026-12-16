@@ -55,8 +55,11 @@ function numeroBr(string $v): ?float
 {
     $v = trim($v);
     if ($v === '') { return null; }
-    $v = str_contains($v, ',') ? str_replace(['.', ','], ['', '.'], $v) : str_replace('.', '', $v);
-    return is_numeric($v) ? (float) $v : null;
+    // Formato brasileiro: ponto = milhar, vírgula = decimal (ex.: 1.500,05). Ponto fora do
+    // padrão de milhar (ex.: "1.5") é recusado — antes virava 15.
+    $v = str_replace(' ', '', $v);
+    if (!preg_match('/^-?(\d+|\d{1,3}(\.\d{3})+)(,\d+)?$/', $v)) { return null; }
+    return (float) str_replace(['.', ','], ['', '.'], $v);
 }
 // 'AAAA-MM-01' → 'MM/AAAA'
 function mesAnoBr(?string $d): string
@@ -70,7 +73,7 @@ function volumesCalculados(array $l): array
     if (!empty($l['sop_mes']) && !empty($l['eop_mes'])) {
         [$sa, $sm] = array_map('intval', explode('-', substr((string) $l['sop_mes'], 0, 7)));
         [$ea, $em] = array_map('intval', explode('-', substr((string) $l['eop_mes'], 0, 7)));
-        $anos = (($ea * 12 + $em) - ($sa * 12 + $sm)) / 12;
+        $anos = (($ea * 12 + $em) - ($sa * 12 + $sm) + 1) / 12; // conta o mês do SOP e o do EOP (01 a 12/2026 = 12 meses)
     }
     $life = $l['lifecycle_volume'] !== null ? (float) $l['lifecycle_volume'] : null;
     $anual = ($anos !== null && $anos > 0 && $life !== null) ? $life / $anos : null;
@@ -130,7 +133,7 @@ function valorCampoVolume(string $campo, string $valor): array
     if ($campo === 'lifecycle_volume') {
         if ($valor === '') { return [null, null]; }
         $n = numeroBr($valor);
-        return ($n !== null && $n >= 0) ? [$n, null] : [null, 'Volume inválido.'];
+        return ($n !== null && $n >= 0) ? [$n, null] : [null, 'Volume inválido — use o formato 1.500,05 (vírgula para decimal).'];
     }
     if ($campo === 'sap_pn' && $valor === '') { return [null, 'SAP PN é obrigatório.']; }
     return [$valor === '' ? null : mb_substr($valor, 0, VOL_CAMPOS[$campo][1]), null];
@@ -208,8 +211,8 @@ if ($tabelaNotaOk && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ??
     $tipoNota = (string) ($_POST['tipo_nota'] ?? 'nota');
     if (!in_array($tipoNota, ['nota', 'defeito', 'parado'], true)) { $tipoNota = 'nota'; }
     $txtNota = mb_substr(trim((string) ($_POST['texto'] ?? '')), 0, 2000);
-    $qtdTxt = str_replace(['.', ','], ['', '.'], trim((string) ($_POST['quantidade'] ?? '')));
-    $qtdNota = $tipoNota === 'defeito' && is_numeric($qtdTxt) ? (float) $qtdTxt : null;
+    $qtdTxt = str_replace(' ', '', trim((string) ($_POST['quantidade'] ?? ''))); // formato brasileiro: 1.500,05
+    $qtdNota = $tipoNota === 'defeito' && preg_match('/^(\d+|\d{1,3}(\.\d{3})+)(,\d+)?$/', $qtdTxt) ? (float) str_replace(['.', ','], ['', '.'], $qtdTxt) : null; // "1.5" é recusado (antes virava 15)
     if ($codNota === '' || $txtNota === '' || ($tipoNota === 'defeito' && ($qtdNota === null || $qtdNota <= 0))) {
         header('Location: ' . $volta . (str_contains($volta, '?') ? '&' : '?') . 'nota=erro#c-' . rawurlencode($codNota));
         exit;
@@ -330,7 +333,7 @@ if ($tabelaNotaOk && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ??
         $exib = $valorN;
     } elseif ($campoN === 'nota_qtd') {
         $q = numeroBr($valorN);
-        if ($q === null || $q <= 0) { echo json_encode(['ok' => false, 'erro' => 'Quantidade inválida.']); exit; }
+        if ($q === null || $q <= 0) { echo json_encode(['ok' => false, 'erro' => 'Quantidade inválida — use o formato 1.500,05 (vírgula para decimal).']); exit; }
         $stmt = mysqli_prepare($conn, "UPDATE componente_nota SET quantidade = ? WHERE id = ? AND ativo = 1 AND tipo = 'defeito'");
         mysqli_stmt_bind_param($stmt, 'di', $q, $idN);
         $exib = nxq($q);
@@ -671,7 +674,7 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
         <?php if ($erro): ?><div class="alert alert-danger"><?php echo hx($erro); ?></div><?php endif; ?>
         <?php if (($_GET['nota'] ?? '') === 'fora_bom'): ?><div class="alert alert-danger py-2">❌ O componente <strong><?php echo hx($_GET['cod'] ?? ''); ?></strong> não está na BOM (ou está com MRP = N). A nota não foi salva.</div><?php endif; ?>
         <?php if (($_GET['nota'] ?? '') === 'sem_coluna'): ?><div class="alert alert-warning py-2">Falta a coluna <code>referencia</code> em <code>componente_nota</code> — rode o SQL e tente de novo.</div><?php endif; ?>
-        <?php if (($_GET['nota'] ?? '') === 'erro'): ?><div class="alert alert-danger py-2">Escreva a nota (e a quantidade, se for Defeito).</div><?php endif; ?>
+        <?php if (($_GET['nota'] ?? '') === 'erro'): ?><div class="alert alert-danger py-2">Escreva a nota (e a quantidade, se for Defeito, no formato 1.500,05 — vírgula para decimal).</div><?php endif; ?>
         <?php if (($_GET['vol'] ?? '') === 'ok'): ?><div class="alert alert-success py-2">✅ Linha salva — o fim (último dia do mês do EOP) já vale no Planejamento, Dashboard, Detalhe e Evolução.</div><?php endif; ?>
         <?php if (($_GET['vol'] ?? '') === 'erro'): ?><div class="alert alert-danger py-2"><?php echo hx($_GET['msg'] ?? 'Confira os campos.'); ?></div><?php endif; ?>
         <?php if (($_GET['vol'] ?? '') === 'excluido'): ?><div class="alert alert-secondary py-2">Linha excluída.</div><?php endif; ?>
@@ -891,7 +894,7 @@ unset($qsBase['vol'], $qsBase['msg'], $qsBase['nota'], $qsBase['cod']);
                 <table class="table table-sm tabela-exc tabela-vol mb-0" id="tabela-vol">
                     <thead><tr>
                         <th>OEM</th><th>Projeto</th><th>Modelo</th><th>Item</th><th>OEM PN</th><th>SAP PN</th><th title="Tipo da BOM pelo SAP PN (igual ao EDI)">Tipo</th>
-                        <th class="text-center">SOP</th><th class="text-center" title="Fim = último dia do mês do EOP">EOP</th><th class="text-center" title="(EOP − SOP em meses) ÷ 12">Anos de projeto</th>
+                        <th class="text-center">SOP</th><th class="text-center" title="Fim = último dia do mês do EOP">EOP</th><th class="text-center" title="(EOP − SOP em meses + 1) ÷ 12 — conta o mês do SOP e o do EOP">Anos de projeto</th>
                         <th class="text-end">Lifecycle Volume</th><th class="text-end" title="Lifecycle ÷ Anos">Annual Volume</th><th class="text-end" title="Annual ÷ 12">Monthly Volume</th>
                         <th class="text-end" title="Annual ÷ 48">Weekly Volume</th><th class="text-end" title="Monthly ÷ 24">Daily Volume</th><th>PM</th><th>Engenheiro</th><th></th>
                     </tr></thead>

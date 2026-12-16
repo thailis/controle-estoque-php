@@ -293,14 +293,10 @@ function calcularPeriodoSemana(int $semana): ?array
 // de safra, não precisa bater com o ano civil real da data digitada.
 function calcularSemanaEAno(DateTimeImmutable $data): ?array
 {
+    // Semana ISO e o ano da PRÓPRIA semana ISO, a partir da data real (sem regra fixa
+    // de safra). Ex.: 31/12/2026 = semana 53 de 2026; 04/01/2027 = semana 1 de 2027.
     $semana = (int) $data->format('W');
-    if ($semana >= 30 && $semana <= 53) {
-        $ano = 2026;
-    } elseif ($semana >= 1 && $semana <= 29) {
-        $ano = 2027;
-    } else {
-        return null;
-    }
+    $ano = (int) $data->format('o');
     return ['semana' => $semana, 'ano' => $ano];
 }
 
@@ -1729,7 +1725,7 @@ $flashMap = [
     'inserido'   => ['success', '✅ Evento adicionado com sucesso.'],
     'editado'    => ['success', '✅ Registro atualizado.'],
     'erro_retroativa' => ['danger', '❌ Data retroativa: a data do evento não pode ser anterior a hoje (só Administrador pode lançar retroativo). Nada foi incluído.'],
-    'erro_dados' => ['danger', '❌ Confira material, evento, planta, semana (30-53/2026 ou 1-29/2027) e quantidade.'],
+    'erro_dados' => ['danger', '❌ Confira material, evento, planta, data (dd/mm/aaaa) e quantidade.'],
     'sync_bom'   => ['success', '🔄 Tipo, Projeto e Modelo atualizados pela BOM — ' . (int) ($_GET['sync_linhas'] ?? 0) . ' linha(s) de EDI alterada(s)' . ((int) ($_GET['sync_sem_bom'] ?? 0) > 0 ? '; ' . (int) $_GET['sync_sem_bom'] . ' material(is) sem dados na BOM (mantidos como estavam).' : '.')],
     'massa_erro' => ['danger', '❌ ' . (string) ($_GET['massa_msg'] ?? 'Não foi possível executar a ação em massa.')],
     'massa_ok'   => ['success', '✅ ' . ([
@@ -2130,7 +2126,7 @@ aplicarNomesPorModeloEdi($conn, $rows);
                         <strong>Colunas</strong> (primeira linha = cabeçalho, qualquer ordem) — dá pra subir a planilha do cliente direto:<br>
                         <strong>Obrigatórias:</strong> <code>modelo</code> (ou <code>Item</code> / <code>material</code>), <code>quantidade</code> (ou <code>Qtde</code>), <code>data</code> (ou <code>Data Coleta</code>; se vier vazia, usa a <code>Data Entrega</code>), <code>evento</code> e <code>Planta</code> (ex.: 2401, 2402, 2403 — em todas as linhas). Se faltar alguma em qualquer linha, a importação é bloqueada inteira. Opcionais: <code>Geração</code>, <code>PN</code>.<br>
                         Linhas do mesmo modelo no mesmo dia (horários diferentes) viram uma só, com a quantidade somada. O <strong>Material</strong> é encontrado na BOM pelo Modelo <strong>+ Planta</strong> (mesmo modelo com material diferente em cada planta; espaços e zeros à esquerda são ignorados) — se o código não for um modelo da BOM, é aceito como código de material; Tipo, Projeto e PN também vêm da BOM. Arquivo antigo com a coluna <code>material</code> continua funcionando.<br>
-                        A coluna é <code>data</code> (formato dd/mm/aaaa), não mais "semana" — o site calcula sozinho o número da semana ISO e o "ano" (rótulo de safra: semanas 30–53 = 2026; semanas 1–29 = 2027) a partir da data digitada. Separador: vírgula ou ponto e vírgula.
+                        A coluna é <code>data</code> (formato dd/mm/aaaa), não mais "semana" — o site calcula sozinho o número da semana ISO e o ano (o da própria semana ISO) a partir da data digitada. Separador: vírgula ou ponto e vírgula.
                     </small>
                 </div>
             </div>
@@ -2251,7 +2247,7 @@ aplicarNomesPorModeloEdi($conn, $rows);
                         <button type="submit" class="btn btn-primary btn-sm">Adicionar</button>
                     </div>
                     <div class="col-12">
-                        <small class="text-muted">Semana e ano são calculados automaticamente a partir da data (rótulo de safra: semana 30–53 = 2026; 1–29 = 2027), igual ao CSV.</small>
+                        <small class="text-muted">Semana e ano são calculados automaticamente a partir da data (ano da própria semana ISO), igual ao CSV.</small>
                     </div>
                 </form>
             </div>

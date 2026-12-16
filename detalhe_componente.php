@@ -37,8 +37,8 @@ if ($temTabelaNota && $_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POST['
         $tipoNota = (string) ($_POST['tipo'] ?? 'nota');
         if (!in_array($tipoNota, ['nota', 'defeito', 'parado'], true)) { $tipoNota = 'nota'; }
         $txtNota = mb_substr(trim((string) ($_POST['texto'] ?? '')), 0, 2000);
-        $qtdTxt = str_replace(['.', ','], ['', '.'], trim((string) ($_POST['quantidade'] ?? '')));
-        $qtdNota = $tipoNota === 'defeito' && is_numeric($qtdTxt) ? (float) $qtdTxt : null;
+        $qtdTxt = str_replace(' ', '', trim((string) ($_POST['quantidade'] ?? ''))); // formato brasileiro: 1.500,05
+        $qtdNota = $tipoNota === 'defeito' && preg_match('/^(\d+|\d{1,3}(\.\d{3})+)(,\d+)?$/', $qtdTxt) ? (float) str_replace(['.', ','], ['', '.'], $qtdTxt) : null; // "1.5" é recusado (antes virava 15)
         $plNota = normalizarPlantaMrp((string) ($_POST['planta_nota'] ?? ''));
         $plNota = $plNota !== '' ? $plNota : null;
         $autor = mb_substr(trim(nomeUsuarioLogado()), 0, 100);
