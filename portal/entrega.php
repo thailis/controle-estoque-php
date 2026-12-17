@@ -381,7 +381,7 @@ if ($empresas) {
         const fmt = (v) => Number(v).toLocaleString('pt-BR', { maximumFractionDigits: 4 });
         let seq = 1000;
         const LINHAS = <?php echo json_encode(array_values(array_map(fn($l) => ['id' => (int) $l['id'], 'c' => $l['componente'], 's' => $l['saldo'] - $l['pendente'],
-            't' => 'PO ' . $l['po'] . ' · ' . ($l['planta'] ?: 's/ planta') . ' · saldo ' . pnum($l['saldo'] - $l['pendente']) . ($l['pendente'] > 0 ? ' (' . pnum($l['pendente']) . ' já informado)' : '') . ' · ' . pdata($l['data'])], $linhas)), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
+            't' => pnum($l['saldo'] - $l['pendente']) . ' un' . ($l['pendente'] > 0 ? ' (' . pnum($l['pendente']) . ' já informado)' : '') . ' · ' . pdata($l['data']) . ' · ' . $l['po']], $linhas)), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
         // Só as linhas do componente digitado (código exato; se não houver, as que começam com ele)
         function montarOpcoes(alo) {
             const comp = alo.querySelector('.js-comp').value.trim().toUpperCase();
@@ -396,7 +396,7 @@ if ($empresas) {
             sel.appendChild(ph);
             lista.forEach((l) => {
                 const o = document.createElement('option');
-                o.value = l.id; o.dataset.saldo = l.s; o.textContent = l.c + ' · ' + l.t;
+                o.value = l.id; o.dataset.saldo = l.s; o.textContent = l.t; // o componente já foi digitado ao lado
                 if (String(l.id) === String(atual)) { o.selected = true; }
                 sel.appendChild(o);
             });
