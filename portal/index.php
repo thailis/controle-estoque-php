@@ -106,8 +106,10 @@ $variasEmpresas = count($empresas) > 1;
         body { background: #f5f8fb; }
         .topo { background: #14213d; color: #fff; }
         .topo img { height: 34px; background: #fff; border-radius: 6px; padding: 2px 6px; }
-        .tabela td, .tabela th { white-space: nowrap; vertical-align: middle; font-size: .88rem; }
-        .tabela td.desc { white-space: normal; min-width: 180px; }
+        /* Larguras fixas por coluna (colgroup): espaço distribuído, sem vãos enormes */
+        .tabela { table-layout: fixed; width: 100%; }
+        .tabela td, .tabela th { white-space: nowrap; vertical-align: middle; font-size: .88rem; padding: .55rem .75rem; overflow: hidden; text-overflow: ellipsis; }
+        .tabela td.desc { white-space: normal; }
         .num { text-align: right; }
         .grupo { font-size: .72rem; color: #6c7a89; }
     </style>
@@ -156,6 +158,18 @@ $variasEmpresas = count($empresas) > 1;
         <div class="card border-0 shadow-sm">
             <div class="table-responsive">
                 <table class="table table-sm table-hover mb-0 tabela">
+                    <colgroup>
+                        <?php if ($variasEmpresas): ?><col style="width:11%"><?php endif; ?>
+                        <col style="width:13%"><!-- PO -->
+                        <col style="width:10%"><!-- Componente -->
+                        <col style="width:10%"><!-- PN -->
+                        <col style="width:27%"><!-- Descrição -->
+                        <col style="width:6%"><!-- Planta -->
+                        <col style="width:8%"><!-- Quantidade -->
+                        <col style="width:8%"><!-- Saldo / Recebido -->
+                        <col style="width:8%"><!-- Data -->
+                        <?php if ($aba === 'aberto'): ?><col style="width:10%"><!-- Aviso --><?php endif; ?>
+                    </colgroup>
                     <thead class="table-light">
                         <tr>
                             <?php if ($variasEmpresas): ?><th>Empresa</th><?php endif; ?>
