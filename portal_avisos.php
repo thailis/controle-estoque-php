@@ -57,6 +57,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!$aviso) {
             throw new RuntimeException('Aviso não encontrado ou já analisado.');
         }
+        if (ehProducao()) {
+            $st = mysqli_prepare($conn, "SELECT DISTINCT TRIM(p.codigo_componente) AS c FROM portal_aviso_item i
+                JOIN programacao p ON p.id = i.programacao_id WHERE i.aviso_id = ?");
+            mysqli_stmt_bind_param($st, 'i', $idA);
+            mysqli_stmt_execute($st);
+            foreach (mysqli_fetch_all(mysqli_stmt_get_result($st), MYSQLI_ASSOC) as $cProd) {
+                if (!componenteLiberadoCompradorBom((string) $cProd['c'])) {
+                    throw new RuntimeException(mensagemCompradorBom((string) $cProd['c']));
+                }
+            }
+            mysqli_stmt_close($st);
+        }
         if ($acao === 'recusar') {
             $motivo = mb_substr(trim((string) ($_POST['motivo'] ?? '')), 0, 255);
             if ($motivo === '') {
@@ -210,7 +222,13 @@ while ($res && ($c = mysqli_fetch_assoc($res))) { $contagem[$c['status']] = (int
         </div>
         <?php if (!$avisos): ?><p class="text-muted">Nenhum aviso <?php echo $filtro === 'pendente' ? 'aguardando' : $filtro; ?>.</p><?php endif; ?>
 
-        <?php foreach ($avisos as $a): $idA = (int) $a['id']; ?>
+        <?php foreach ($avisos as $a): $idA = (int) $a['id'];
+            $podeAgir = ehComprador();
+            if ($podeAgir && ehProducao()) {
+                foreach ($itens[$idA] ?? [] as $iChk) {
+                    if (!componenteLiberadoCompradorBom((string) ($iChk['codigo_componente'] ?? ''))) { $podeAgir = false; break; }
+                }
+            } ?>
             <section class="aviso">
                 <div class="d-flex flex-wrap justify-content-between gap-2 mb-2">
                     <div>
@@ -221,7 +239,10 @@ while ($res && ($c = mysqli_fetch_assoc($res))) { $contagem[$c['status']] = (int
                             <?php if ($a['analisado_por']): ?> · analisado por <?php echo ha($a['analisado_por']); ?> em <?php echo ha(date('d/m/Y H:i', strtotime($a['analisado_em']))); ?><?php endif; ?>
                             <?php if ($a['motivo_recusa']): ?> · motivo: <?php echo ha($a['motivo_recusa']); ?><?php endif; ?></div>
                     </div>
-                    <?php if ($filtro === 'pendente' && ehComprador()): ?>
+                    <?php if ($filtro === 'pendente' && ehComprador() && !$podeAgir): ?>
+                        <span class="badge bg-light text-dark border align-self-start" title="<?php echo ha(mensagemCompradorBom()); ?>">🔒 Só consulta: tem item de outro comprador</span>
+                    <?php endif; ?>
+                    <?php if ($filtro === 'pendente' && $podeAgir): ?>
                         <div class="d-flex flex-wrap gap-2 align-items-start">
                             <form method="POST" onsubmit="return confirm('Aprovar a NF <?php echo ha($a['nf_numero']); ?>? Preenche Quantidade e Data Recebida na Programação (e cria as linhas de restante).');">
                                 <input type="hidden" name="id" value="<?php echo $idA; ?>"><input type="hidden" name="acao" value="aprovar">
