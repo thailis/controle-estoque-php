@@ -17,7 +17,7 @@ $nf = null;
 $xml = '';
 $empresaSap = '';
 $linhas = [];
-$valores = ['alo' => [], 'ignorar' => [], 'data_entrega' => $hoje->format('Y-m-d')];
+$valores = ['alo' => [], 'ignorar' => [], 'data_entrega' => $hoje->format('Y-m-d'), 'prev_nf' => ''];
 
 $numeroPost = fn($v): float => (float) str_replace(',', '.', trim((string) $v));
 $dataValida = function (?string $d): ?string {
@@ -77,8 +77,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'alo' => (array) ($_POST['alo'] ?? []),
             'ignorar' => (array) ($_POST['ignorar'] ?? []),
             'data_entrega' => (string) ($_POST['data_entrega'] ?? ''),
+            'prev_nf' => (string) ($_POST['prev_nf'] ?? ''),
         ];
         $dataEntrega = $dataValida($valores['data_entrega']);
+        // Previsão do restante: UMA por NF (o restante da mesma NF vem junto)
+        $prevNf = $dataValida($valores['prev_nf']);
         if ($dataEntrega === null) {
             $erros[] = 'Informe a data de entrega.';
         }
@@ -86,8 +89,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $porLinha = [];    // programacao_id => ['qtd' => ..., 'rest' => ?, 'prev' => ?]
         foreach ($nf['itens'] as $it) {
             $n = (string) $it['n'];
-            if (!empty($valores['ignorar'][$n])) {
-                continue;
+            if ($it['sem_pedido']) {
+                continue; // vasilhame / retorno de material (CFOP): não é entrega de pedido
             }
             $soma = 0.0;
             $temLinha = false;
@@ -106,14 +109,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $temLinha = true;
                 $soma += $q;
                 $rest = isset($a['rest']) && $a['rest'] !== '' ? (int) $a['rest'] : null;
-                $prev = $dataValida($a['prev'] ?? '');
+                $prev = $prevNf;
                 $porLinha[$idL]['qtd'] = ($porLinha[$idL]['qtd'] ?? 0.0) + $q;
                 if ($rest !== null) { $porLinha[$idL]['rest'] = $rest; }
                 if ($prev !== null) { $porLinha[$idL]['prev'] = $prev; }
                 $gravar[] = ['linha' => $idL, 'item' => $it, 'qtd' => $q];
             }
             if (!$temLinha) {
-                $erros[] = 'Item ' . $n . ' (' . $it['descricao'] . '): ligue a uma linha do pedido ou marque "Não se refere a pedido".';
+                $erros[] = 'Item ' . $n . ' (' . $it['descricao'] . '): indique a linha do pedido.';
             } elseif (abs($soma - $it['quantidade']) > 0.0001) {
                 $erros[] = 'Item ' . $n . ': a soma ligada (' . pnum($soma, 2) . ') tem de ser igual à quantidade da NF (' . pnum($it['quantidade'], 2) . ').';
             }
@@ -132,9 +135,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (!isset($pl['rest'])) {
                     $erros[] = 'Linha ' . $l['componente'] . ' (PO ' . $l['po'] . '): responda se haverá entrega do restante (' . pnum($disp - $pl['qtd']) . ').';
                 } elseif ((int) $pl['rest'] === 1 && empty($pl['prev'])) {
-                    $erros[] = 'Linha ' . $l['componente'] . ' (PO ' . $l['po'] . '): informe a previsão de entrega do restante.';
+                    $erros[] = 'Informe a previsão de entrega do restante (campo no topo, ao lado da data de entrega).';
                 } elseif ((int) $pl['rest'] === 1 && $dataEntrega !== null && $pl['prev'] < $dataEntrega) {
-                    $erros[] = 'Linha ' . $l['componente'] . ': a previsão do restante não pode ser antes da data de entrega.';
+                    $erros[] = 'A previsão do restante não pode ser antes da data de entrega.';
                 }
                 $restPorLinha[$idL] = [(int) ($pl['rest'] ?? 0), (int) ($pl['rest'] ?? 0) === 1 ? ($pl['prev'] ?? null) : null];
             } else {
@@ -218,16 +221,6 @@ if ($empresas) {
     mysqli_stmt_close($st);
 }
 
-$opcoesLinhas = function (int $marcada) use ($linhas): string {
-    $html = '<option value="">— escolha a linha do pedido —</option>';
-    foreach ($linhas as $id => $l) {
-        $disp = $l['saldo'] - $l['pendente'];
-        $txt = $l['componente'] . ' · PO ' . $l['po'] . ' · ' . ($l['planta'] ?: 's/ planta') . ' · saldo ' . pnum($disp)
-            . ($l['pendente'] > 0 ? ' (' . pnum($l['pendente']) . ' já informado)' : '') . ' · ' . pdata($l['data']);
-        $html .= '<option value="' . $id . '" data-saldo="' . $disp . '"' . ($id === $marcada ? ' selected' : '') . '>' . ph($txt) . '</option>';
-    }
-    return $html;
-};
 ?>
 <!DOCTYPE html>
 <html lang="pt-BR">
@@ -272,7 +265,7 @@ $opcoesLinhas = function (int $marcada) use ($linhas): string {
                     <input type="file" name="xml" accept=".xml" class="form-control" style="max-width:420px" required>
                     <button class="btn btn-primary">Ler a NF</button>
                 </form>
-                <p class="ref mt-2 mb-0">O portal lê os itens da NF. Depois você indica, item por item, a qual linha do pedido ele se refere. NF de vasilhame ou retorno de material não precisa ser enviada.</p>
+                <p class="ref mt-2 mb-0">O portal lê os itens da NF. Depois você indica, item por item, a qual pedido e componente ele se refere (todos os itens precisam de um pedido). NF só de vasilhame ou retorno de material não precisa ser enviada.</p>
             </section>
         <?php elseif ($empresaSap === ''): ?>
             <section class="item-nf">
@@ -307,17 +300,20 @@ $opcoesLinhas = function (int $marcada) use ($linhas): string {
                             <label class="ref d-block" for="data_entrega">Data de entrega na Yapp *</label>
                             <input type="date" class="form-control form-control-sm" id="data_entrega" name="data_entrega" value="<?php echo ph($valores['data_entrega']); ?>" required>
                         </div>
+                        <div id="campo-prev-nf" style="display:none">
+                            <label class="ref d-block" for="prev_nf">Previsão de entrega do restante *</label>
+                            <input type="date" class="form-control form-control-sm" id="prev_nf" name="prev_nf" value="<?php echo ph($valores['prev_nf']); ?>">
+                        </div>
                     </div>
                 </section>
                 <?php if (!$linhas): ?><div class="alert alert-warning">Esta empresa não tem nenhuma linha de pedido em aberto.</div><?php endif; ?>
 
                 <?php foreach ($nf['itens'] as $it):
                     $n = (string) $it['n'];
-                    $enviouForm = $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'enviar';
-                    $ignorar = $enviouForm ? !empty($valores['ignorar'][$n]) : $it['sem_pedido'];
+                    $ignorar = $it['sem_pedido'];
                     $alos = array_values((array) ($valores['alo'][$n] ?? []));
-                    if (!$alos) { $alos = [['linha' => '', 'qtd' => $it['quantidade'], 'rest' => '', 'prev' => '']]; } ?>
-                    <div class="item-nf <?php echo $ignorar ? 'ignorado' : ''; ?>" data-item="<?php echo ph($n); ?>" data-qtd="<?php echo $it['quantidade']; ?>">
+                    if (!$alos) { $alos = [['linha' => '', 'comp' => '', 'qtd' => $it['quantidade'], 'rest' => '']]; } ?>
+                    <div class="item-nf <?php echo $ignorar ? 'ignorado' : ''; ?>" <?php echo $ignorar ? '' : 'data-item="' . ph($n) . '"'; ?> data-qtd="<?php echo $it['quantidade']; ?>">
                         <div class="d-flex flex-wrap justify-content-between gap-2">
                             <div>
                                 <strong>Item <?php echo ph($n); ?> · <?php echo ph($it['descricao']); ?></strong>
@@ -325,21 +321,20 @@ $opcoesLinhas = function (int $marcada) use ($linhas): string {
                                     <?php if ($it['xped'] !== ''): ?> · pedido na NF: <?php echo ph($it['xped']); ?><?php endif; ?>
                                     <?php if ($it['inf_ad'] !== ''): ?><br>Obs. do item: <?php echo ph($it['inf_ad']); ?><?php endif; ?></div>
                             </div>
-                            <div class="form-check">
-                                <input class="form-check-input js-ignorar" type="checkbox" name="ignorar[<?php echo ph($n); ?>]" value="1" id="ign<?php echo ph($n); ?>" <?php echo $ignorar ? 'checked' : ''; ?>>
-                                <label class="form-check-label small" for="ign<?php echo ph($n); ?>">Não se refere a pedido</label>
-                            </div>
+                            <?php if ($ignorar): ?><span class="badge bg-secondary-subtle text-dark border align-self-start">Vasilhame / retorno (CFOP <?php echo ph($it['cfop']); ?>) — não entra</span><?php endif; ?>
                         </div>
+                        <?php if (!$ignorar): ?>
                         <div class="js-alos mt-2">
                             <?php foreach ($alos as $k => $a): ?>
                                 <div class="alo d-flex flex-wrap gap-2 align-items-center mb-1">
-                                    <select class="form-select form-select-sm js-linha" name="alo[<?php echo ph($n); ?>][<?php echo (int) $k; ?>][linha]"><?php echo $opcoesLinhas((int) ($a['linha'] ?? 0)); ?></select>
+                                    <?php $idSel = (int) ($a['linha'] ?? 0); $compAlo = trim((string) ($a['comp'] ?? '')) ?: ($linhas[$idSel]['componente'] ?? ''); ?>
+                                    <input type="text" class="form-control form-control-sm js-comp" style="width:170px" name="alo[<?php echo ph($n); ?>][<?php echo (int) $k; ?>][comp]" value="<?php echo ph($compAlo); ?>" placeholder="Código do componente" autocomplete="off" title="Digite o código Yapp do componente">
+                                    <select class="form-select form-select-sm js-linha" name="alo[<?php echo ph($n); ?>][<?php echo (int) $k; ?>][linha]" data-sel="<?php echo $idSel; ?>"></select>
                                     <input type="number" step="any" min="0" class="form-control form-control-sm qtd js-qtd" name="alo[<?php echo ph($n); ?>][<?php echo (int) $k; ?>][qtd]" value="<?php echo ph($a['qtd'] ?? ''); ?>" title="Quantidade deste item para esta linha">
-                                    <span class="js-rest small" style="display:none">
+                                    <span class="js-rest small" style="display:none" title="A previsão é uma só para a NF (campo no topo)">
                                         Haverá entrega do restante?
                                         <label class="ms-1"><input type="radio" class="js-rest-sim" name="alo[<?php echo ph($n); ?>][<?php echo (int) $k; ?>][rest]" value="1" <?php echo ($a['rest'] ?? '') === '1' ? 'checked' : ''; ?>> Sim</label>
                                         <label class="ms-1"><input type="radio" name="alo[<?php echo ph($n); ?>][<?php echo (int) $k; ?>][rest]" value="0" <?php echo ($a['rest'] ?? '') === '0' ? 'checked' : ''; ?>> Não</label>
-                                        <span class="js-prev ms-2" style="display:none">previsão <input type="date" class="form-control form-control-sm d-inline-block" style="width:auto" name="alo[<?php echo ph($n); ?>][<?php echo (int) $k; ?>][prev]" value="<?php echo ph($a['prev'] ?? ''); ?>"></span>
                                     </span>
                                     <button type="button" class="btn btn-sm btn-link text-danger js-remover" title="Remover esta divisão">✕</button>
                                 </div>
@@ -349,6 +344,7 @@ $opcoesLinhas = function (int $marcada) use ($linhas): string {
                             <button type="button" class="btn btn-sm btn-outline-secondary js-dividir">➗ Dividir entre outra linha</button>
                             <span class="small js-soma"></span>
                         </div>
+                        <?php endif; ?>
                     </div>
                 <?php endforeach; ?>
                 <button class="btn btn-success btn-lg">Enviar para a Yapp</button>
@@ -384,10 +380,39 @@ $opcoesLinhas = function (int $marcada) use ($linhas): string {
         if (!form) return;
         const fmt = (v) => Number(v).toLocaleString('pt-BR', { maximumFractionDigits: 4 });
         let seq = 1000;
+        const LINHAS = <?php echo json_encode(array_values(array_map(fn($l) => ['id' => (int) $l['id'], 'c' => $l['componente'], 's' => $l['saldo'] - $l['pendente'],
+            't' => 'PO ' . $l['po'] . ' · ' . ($l['planta'] ?: 's/ planta') . ' · saldo ' . pnum($l['saldo'] - $l['pendente']) . ($l['pendente'] > 0 ? ' (' . pnum($l['pendente']) . ' já informado)' : '') . ' · ' . pdata($l['data'])], $linhas)), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
+        // Só as linhas do componente digitado (código exato; se não houver, as que começam com ele)
+        function montarOpcoes(alo) {
+            const comp = alo.querySelector('.js-comp').value.trim().toUpperCase();
+            const sel = alo.querySelector('.js-linha');
+            const atual = sel.value || sel.dataset.sel || '';
+            let lista = comp === '' ? [] : LINHAS.filter((l) => l.c.toUpperCase() === comp);
+            if (comp !== '' && !lista.length) { lista = LINHAS.filter((l) => l.c.toUpperCase().startsWith(comp)); }
+            sel.innerHTML = '';
+            const ph = document.createElement('option');
+            ph.value = '';
+            ph.textContent = comp === '' ? '← digite o componente' : (lista.length ? '— escolha o pedido (' + lista.length + ') —' : 'nenhum pedido em aberto para este componente');
+            sel.appendChild(ph);
+            lista.forEach((l) => {
+                const o = document.createElement('option');
+                o.value = l.id; o.dataset.saldo = l.s; o.textContent = l.c + ' · ' + l.t;
+                if (String(l.id) === String(atual)) { o.selected = true; }
+                sel.appendChild(o);
+            });
+            if (lista.length === 1 && !sel.value) { sel.selectedIndex = 1; }
+            sel.dataset.sel = '';
+        }
+        function atualizarPrevNf() {
+            let algumSim = false;
+            form.querySelectorAll('.js-rest').forEach((r) => {
+                if (r.style.display !== 'none' && r.querySelector('.js-rest-sim').checked) { algumSim = true; }
+            });
+            document.getElementById('campo-prev-nf').style.display = algumSim ? '' : 'none';
+            document.getElementById('prev_nf').required = algumSim;
+        }
         function atualizar(bloco) {
-            const ignorado = bloco.querySelector('.js-ignorar').checked;
-            bloco.classList.toggle('ignorado', ignorado);
-            bloco.querySelectorAll('.alo select, .alo input').forEach((c) => { c.disabled = ignorado; });
+            const ignorado = false;
             const total = parseFloat(bloco.dataset.qtd);
             let soma = 0;
             bloco.querySelectorAll('.alo').forEach((alo) => {
@@ -398,9 +423,8 @@ $opcoesLinhas = function (int $marcada) use ($linhas): string {
                 const saldo = opt && opt.dataset.saldo !== undefined ? parseFloat(opt.dataset.saldo) : null;
                 const parcial = !ignorado && saldo !== null && qtd > 0 && qtd < saldo - 0.0001;
                 alo.querySelector('.js-rest').style.display = parcial ? '' : 'none';
-                const sim = alo.querySelector('.js-rest-sim').checked;
-                alo.querySelector('.js-prev').style.display = parcial && sim ? '' : 'none';
             });
+            atualizarPrevNf();
             const s = bloco.querySelector('.js-soma');
             if (ignorado) { s.textContent = ''; return; }
             const ok = Math.abs(soma - total) < 0.0001;
@@ -408,17 +432,22 @@ $opcoesLinhas = function (int $marcada) use ($linhas): string {
             s.className = 'small js-soma ' + (ok ? 'text-success' : 'text-danger');
         }
         form.querySelectorAll('.item-nf[data-item]').forEach((bloco) => {
-            bloco.addEventListener('input', () => atualizar(bloco));
+            bloco.querySelectorAll('.alo').forEach((alo) => montarOpcoes(alo));
+            bloco.addEventListener('input', (ev) => {
+                if (ev.target.classList.contains('js-comp')) { montarOpcoes(ev.target.closest('.alo')); }
+                atualizar(bloco);
+            });
             bloco.addEventListener('change', () => atualizar(bloco));
             bloco.querySelector('.js-dividir').addEventListener('click', () => {
                 const base = bloco.querySelector('.alo');
                 const novo = base.cloneNode(true);
                 const k = seq++;
                 novo.querySelectorAll('[name]').forEach((c) => { c.name = c.name.replace(/\]\[\d+\]\[/, '][' + k + ']['); });
-                novo.querySelector('.js-linha').selectedIndex = 0;
+                novo.querySelector('.js-comp').value = '';
+                novo.querySelector('.js-linha').dataset.sel = '';
                 novo.querySelector('.js-qtd').value = '';
                 novo.querySelectorAll('input[type=radio]').forEach((r) => { r.checked = false; });
-                novo.querySelector('.js-prev input').value = '';
+                montarOpcoes(novo);
                 bloco.querySelector('.js-alos').appendChild(novo);
                 atualizar(bloco);
             });
