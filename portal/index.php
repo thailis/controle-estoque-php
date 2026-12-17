@@ -111,6 +111,9 @@ $variasEmpresas = count($empresas) > 1;
         .tabela td, .tabela th { white-space: nowrap; vertical-align: middle; font-size: .88rem; padding: .55rem .75rem; overflow: hidden; text-overflow: ellipsis; }
         .tabela td.desc { white-space: normal; }
         .num { text-align: right; }
+        /* Cabeçalho e conteúdo centralizados na coluna (Descrição fica à esquerda) */
+        .tabela th, .tabela td, .tabela .num { text-align: center; }
+        .tabela th.th-desc, .tabela td.desc { text-align: left; }
         .grupo { font-size: .72rem; color: #6c7a89; }
     </style>
 </head>
@@ -176,7 +179,7 @@ $variasEmpresas = count($empresas) > 1;
                             <th>PO</th>
                             <th>Componente Yapp</th>
                             <th>PN</th>
-                            <th>Descrição</th>
+                            <th class="th-desc">Descrição</th>
                             <th class="text-center">Planta</th>
                             <th class="num" title="Quantidade do pedido original">Quantidade</th>
                             <?php if ($aba === 'aberto'): ?>
