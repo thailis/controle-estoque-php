@@ -17,7 +17,7 @@ $nf = null;
 $xml = '';
 $empresaSap = '';
 $linhas = [];
-$valores = ['alo' => [], 'ignorar' => [], 'data_entrega' => $hoje->format('Y-m-d'), 'prev_nf' => ''];
+$valores = ['alo' => [], 'ignorar' => [], 'data_entrega' => $hoje->format('Y-m-d')];
 
 $numeroPost = fn($v): float => (float) str_replace(',', '.', trim((string) $v));
 $dataValida = function (?string $d): ?string {
@@ -77,11 +77,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'alo' => (array) ($_POST['alo'] ?? []),
             'ignorar' => (array) ($_POST['ignorar'] ?? []),
             'data_entrega' => (string) ($_POST['data_entrega'] ?? ''),
-            'prev_nf' => (string) ($_POST['prev_nf'] ?? ''),
         ];
         $dataEntrega = $dataValida($valores['data_entrega']);
-        // Previsão do restante: UMA por NF (o restante da mesma NF vem junto)
-        $prevNf = $dataValida($valores['prev_nf']);
         if ($dataEntrega === null) {
             $erros[] = 'Informe a data de entrega.';
         }
@@ -109,7 +106,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $temLinha = true;
                 $soma += $q;
                 $rest = isset($a['rest']) && $a['rest'] !== '' ? (int) $a['rest'] : null;
-                $prev = $prevNf;
+                $prev = $dataValida($a['prev'] ?? ''); // previsão do restante por componente/linha
                 $porLinha[$idL]['qtd'] = ($porLinha[$idL]['qtd'] ?? 0.0) + $q;
                 if ($rest !== null) { $porLinha[$idL]['rest'] = $rest; }
                 if ($prev !== null) { $porLinha[$idL]['prev'] = $prev; }
@@ -135,9 +132,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (!isset($pl['rest'])) {
                     $erros[] = 'Linha ' . $l['componente'] . ' (PO ' . $l['po'] . '): responda se haverá entrega do restante (' . pnum($disp - $pl['qtd']) . ').';
                 } elseif ((int) $pl['rest'] === 1 && empty($pl['prev'])) {
-                    $erros[] = 'Informe a previsão de entrega do restante (campo no topo, ao lado da data de entrega).';
+                    $erros[] = 'Linha ' . $l['componente'] . ' (PO ' . $l['po'] . '): informe a previsão de entrega do restante.';
                 } elseif ((int) $pl['rest'] === 1 && $dataEntrega !== null && $pl['prev'] < $dataEntrega) {
-                    $erros[] = 'A previsão do restante não pode ser antes da data de entrega.';
+                    $erros[] = 'Linha ' . $l['componente'] . ': a previsão do restante não pode ser antes da data de entrega.';
                 }
                 $restPorLinha[$idL] = [(int) ($pl['rest'] ?? 0), (int) ($pl['rest'] ?? 0) === 1 ? ($pl['prev'] ?? null) : null];
             } else {
@@ -330,10 +327,6 @@ if ($empresas) {
                             <label class="ref d-block" for="data_entrega">Data de entrega na Yapp *</label>
                             <input type="date" class="form-control form-control-sm" id="data_entrega" name="data_entrega" value="<?php echo ph($valores['data_entrega']); ?>" required>
                         </div>
-                        <div id="campo-prev-nf" style="display:none">
-                            <label class="ref d-block" for="prev_nf">Previsão de entrega do restante *</label>
-                            <input type="date" class="form-control form-control-sm" id="prev_nf" name="prev_nf" value="<?php echo ph($valores['prev_nf']); ?>">
-                        </div>
                     </div>
                 </section>
                 <?php if (!$linhas): ?><div class="alert alert-warning">Esta empresa não tem nenhuma linha de pedido em aberto.</div><?php endif; ?>
@@ -363,10 +356,11 @@ if ($empresas) {
                                     <input type="text" class="form-control form-control-sm js-comp" style="width:170px;<?php echo $k > 0 ? 'visibility:hidden' : ''; ?>" name="alo[<?php echo ph($n); ?>][<?php echo (int) $k; ?>][comp]" value="<?php echo ph($compAlo); ?>" placeholder="Código do componente" autocomplete="off" title="Digite o código Yapp do componente">
                                     <select class="form-select form-select-sm js-linha" name="alo[<?php echo ph($n); ?>][<?php echo (int) $k; ?>][linha]" data-sel="<?php echo $idSel; ?>"></select>
                                     <input type="number" step="any" min="0" class="form-control form-control-sm qtd js-qtd" name="alo[<?php echo ph($n); ?>][<?php echo (int) $k; ?>][qtd]" value="<?php echo ph($a['qtd'] ?? ''); ?>" title="Quantidade deste item para esta linha">
-                                    <span class="js-rest small" style="display:none" title="A previsão é uma só para a NF (campo no topo)">
+                                    <span class="js-rest small" style="display:none">
                                         Haverá entrega do restante?
                                         <label class="ms-1"><input type="radio" class="js-rest-sim" name="alo[<?php echo ph($n); ?>][<?php echo (int) $k; ?>][rest]" value="1" <?php echo ($a['rest'] ?? '') === '1' ? 'checked' : ''; ?>> Sim</label>
                                         <label class="ms-1"><input type="radio" name="alo[<?php echo ph($n); ?>][<?php echo (int) $k; ?>][rest]" value="0" <?php echo ($a['rest'] ?? '') === '0' ? 'checked' : ''; ?>> Não</label>
+                                        <span class="js-prev ms-2" style="display:none">previsão <input type="date" class="form-control form-control-sm d-inline-block" style="width:auto" name="alo[<?php echo ph($n); ?>][<?php echo (int) $k; ?>][prev]" value="<?php echo ph($a['prev'] ?? ''); ?>"></span>
                                     </span>
                                     <button type="button" class="btn btn-sm btn-link text-danger js-remover" title="Remover esta divisão">✕</button>
                                 </div>
@@ -435,14 +429,6 @@ if ($empresas) {
             if (lista.length === 1 && !sel.value) { sel.selectedIndex = 1; }
             sel.dataset.sel = '';
         }
-        function atualizarPrevNf() {
-            let algumSim = false;
-            form.querySelectorAll('.js-rest').forEach((r) => {
-                if (r.style.display !== 'none' && r.querySelector('.js-rest-sim').checked) { algumSim = true; }
-            });
-            document.getElementById('campo-prev-nf').style.display = algumSim ? '' : 'none';
-            document.getElementById('prev_nf').required = algumSim;
-        }
         function atualizar(bloco) {
             const ignorado = false;
             const total = parseFloat(bloco.dataset.qtd);
@@ -455,8 +441,10 @@ if ($empresas) {
                 const saldo = opt && opt.dataset.saldo !== undefined ? parseFloat(opt.dataset.saldo) : null;
                 const parcial = !ignorado && saldo !== null && qtd > 0 && qtd < saldo - 0.0001;
                 alo.querySelector('.js-rest').style.display = parcial ? '' : 'none';
+                const mostrarPrev = parcial && alo.querySelector('.js-rest-sim').checked;
+                alo.querySelector('.js-prev').style.display = mostrarPrev ? '' : 'none';
+                alo.querySelector('.js-prev input').required = mostrarPrev;
             });
-            atualizarPrevNf();
             const s = bloco.querySelector('.js-soma');
             if (ignorado) { s.textContent = ''; return; }
             const ok = Math.abs(soma - total) < 0.0001;
@@ -487,6 +475,7 @@ if ($empresas) {
                 novo.querySelector('.js-linha').dataset.sel = '';
                 novo.querySelector('.js-qtd').value = '';
                 novo.querySelectorAll('input[type=radio]').forEach((r) => { r.checked = false; });
+                novo.querySelector('.js-prev input').value = '';
                 montarOpcoes(novo);
                 bloco.querySelector('.js-alos').appendChild(novo);
                 atualizar(bloco);
