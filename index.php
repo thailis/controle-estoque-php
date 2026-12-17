@@ -856,6 +856,17 @@ function cabecalhoOrdenavel(string $rotulo, string $coluna, string $ordenacaoAtu
                 <a class="btn btn-light btn-sm" href="edi.php">EDI</a>
                 <a class="btn btn-light btn-sm" href="bomnova.php">BOM</a>
                 <a class="btn btn-light btn-sm" href="programacao.php">Programação</a>
+                <?php
+                // 🔔 Avisos de entrega do Portal do Fornecedor aguardando aprovação
+                $nAvisosPortal = 0;
+                try {
+                    $rAvisosPortal = mysqli_query($conn, "SELECT COUNT(*) AS n FROM portal_aviso WHERE status = 'pendente'");
+                    $nAvisosPortal = (int) (mysqli_fetch_assoc($rAvisosPortal)['n'] ?? 0);
+                } catch (Throwable $e) {
+                    $nAvisosPortal = 0;
+                }
+                ?>
+                <a class="btn btn-sm <?php echo $nAvisosPortal > 0 ? 'btn-warning fw-bold' : 'btn-outline-light'; ?>" href="portal_avisos.php" title="Avisos de entrega do Portal do Fornecedor">🔔 Portal<?php echo $nAvisosPortal > 0 ? ' (' . $nAvisosPortal . ')' : ''; ?></a>
                 <a class="btn btn-light btn-sm" href="parametros_compra.php">Parâmetros</a>
                 <a class="btn btn-outline-light btn-sm" href="evolucao_geral.php">Evolução geral</a>
                 <a class="btn btn-outline-light btn-sm" href="planejamento_compras.php">Planejamento de compras</a>

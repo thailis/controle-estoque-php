@@ -1,0 +1,437 @@
+<?php
+// portal/entrega.php — o fornecedor informa uma entrega: sobe o XML da NF-e, liga cada item
+// da NF a uma linha do pedido (pode Dividir um item entre linhas), informa a data de entrega e,
+// se entregar menos que o saldo, se haverá entrega do restante (com a previsão).
+// Fica PENDENTE até o comprador aprovar (portal_avisos.php) — nada muda na Programação aqui.
+require_once __DIR__ . '/auth_portal.php';
+require_once __DIR__ . '/nfe_lib.php';
+require_once __DIR__ . '/linhas_lib.php';
+$csrf = portalCsrf(); // antes do portalExigirLogin (ele fecha a sessão)
+$sessao = portalExigirLogin($conn);
+$usuario = $sessao['usuario'];
+$empresas = $sessao['empresas'];
+$hoje = new DateTimeImmutable('today', new DateTimeZone('America/Sao_Paulo'));
+
+$erros = [];
+$nf = null;
+$xml = '';
+$empresaSap = '';
+$linhas = [];
+$valores = ['alo' => [], 'ignorar' => [], 'data_entrega' => $hoje->format('Y-m-d')];
+
+$numeroPost = fn($v): float => (float) str_replace(',', '.', trim((string) $v));
+$dataValida = function (?string $d): ?string {
+    $o = DateTimeImmutable::createFromFormat('!Y-m-d', (string) $d);
+    return $o ? $o->format('Y-m-d') : null;
+};
+
+// Empresa da NF: a do CNPJ emitente entre as do login; com uma empresa só, ela.
+$empresaDaNf = function (array $nf, string $escolhida) use ($empresas): string {
+    if ($escolhida !== '' && isset($empresas[$escolhida])) {
+        return $escolhida;
+    }
+    foreach ($empresas as $sap => $e) {
+        if (portalSoDigitos($e['tax_id'] ?? '') !== '' && portalSoDigitos($e['tax_id']) === $nf['emit_cnpj']) {
+            return (string) $sap;
+        }
+    }
+    return count($empresas) === 1 ? (string) array_key_first($empresas) : '';
+};
+
+$nfJaEnviada = function (string $chave) use ($conn): ?array {
+    if ($chave === '') { return null; }
+    $st = mysqli_prepare($conn, "SELECT id, status FROM portal_aviso WHERE nf_chave = ? AND status IN ('pendente', 'aprovado') LIMIT 1");
+    mysqli_stmt_bind_param($st, 's', $chave);
+    mysqli_stmt_execute($st);
+    $r = mysqli_fetch_assoc(mysqli_stmt_get_result($st)) ?: null;
+    mysqli_stmt_close($st);
+    return $r;
+};
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    portalConferirCsrf();
+    $acao = (string) ($_POST['acao'] ?? '');
+    if (!empty($_FILES['xml']['tmp_name']) && is_uploaded_file($_FILES['xml']['tmp_name'])) {
+        $xml = (string) file_get_contents($_FILES['xml']['tmp_name']);
+    } else {
+        $xml = (string) base64_decode((string) ($_POST['xml_b64'] ?? ''), true);
+    }
+    $nf = lerNfePortal($xml);
+    if (isset($nf['erro'])) {
+        $erros[] = $nf['erro'];
+        $nf = null;
+    } else {
+        $empresaSap = $empresaDaNf($nf, (string) ($_POST['empresa'] ?? ''));
+        $ja = $nfJaEnviada($nf['chave']);
+        if ($ja) {
+            $erros[] = 'Esta NF (' . $nf['numero'] . ') já foi enviada e está ' . ($ja['status'] === 'pendente' ? 'aguardando a Yapp' : 'aprovada') . '.';
+            $nf = null;
+        }
+    }
+    if ($nf && $empresaSap !== '') {
+        $linhas = portalLinhasAbertas($conn, $empresaSap);
+    }
+
+    if ($nf && $empresaSap !== '' && $acao === 'enviar') {
+        $valores = [
+            'alo' => (array) ($_POST['alo'] ?? []),
+            'ignorar' => (array) ($_POST['ignorar'] ?? []),
+            'data_entrega' => (string) ($_POST['data_entrega'] ?? ''),
+        ];
+        $dataEntrega = $dataValida($valores['data_entrega']);
+        if ($dataEntrega === null) {
+            $erros[] = 'Informe a data de entrega.';
+        }
+        $gravar = [];      // linhas a gravar em portal_aviso_item
+        $porLinha = [];    // programacao_id => ['qtd' => ..., 'rest' => ?, 'prev' => ?]
+        foreach ($nf['itens'] as $it) {
+            $n = (string) $it['n'];
+            if (!empty($valores['ignorar'][$n])) {
+                continue;
+            }
+            $soma = 0.0;
+            $temLinha = false;
+            foreach ((array) ($valores['alo'][$n] ?? []) as $a) {
+                $idL = (int) ($a['linha'] ?? 0);
+                $q = $numeroPost($a['qtd'] ?? '');
+                if ($idL <= 0 && $q <= 0) { continue; }
+                if ($idL <= 0 || !isset($linhas[$idL])) {
+                    $erros[] = 'Item ' . $n . ': escolha a linha do pedido.';
+                    continue;
+                }
+                if ($q <= 0) {
+                    $erros[] = 'Item ' . $n . ': informe a quantidade.';
+                    continue;
+                }
+                $temLinha = true;
+                $soma += $q;
+                $rest = isset($a['rest']) && $a['rest'] !== '' ? (int) $a['rest'] : null;
+                $prev = $dataValida($a['prev'] ?? '');
+                $porLinha[$idL]['qtd'] = ($porLinha[$idL]['qtd'] ?? 0.0) + $q;
+                if ($rest !== null) { $porLinha[$idL]['rest'] = $rest; }
+                if ($prev !== null) { $porLinha[$idL]['prev'] = $prev; }
+                $gravar[] = ['linha' => $idL, 'item' => $it, 'qtd' => $q];
+            }
+            if (!$temLinha) {
+                $erros[] = 'Item ' . $n . ' (' . $it['descricao'] . '): ligue a uma linha do pedido ou marque "Não se refere a pedido".';
+            } elseif (abs($soma - $it['quantidade']) > 0.0001) {
+                $erros[] = 'Item ' . $n . ': a soma ligada (' . pnum($soma, 2) . ') tem de ser igual à quantidade da NF (' . pnum($it['quantidade'], 2) . ').';
+            }
+        }
+        if (!$gravar && !$erros) {
+            $erros[] = 'Nenhum item desta NF é entrega de pedido — ela não precisa ser enviada.';
+        }
+
+        // Restante e avisos por linha
+        $alertas = [];
+        $restPorLinha = [];
+        foreach ($porLinha as $idL => $pl) {
+            $l = $linhas[$idL];
+            $disp = $l['saldo'] - $l['pendente'];
+            if ($pl['qtd'] < $disp - 0.0001) {
+                if (!isset($pl['rest'])) {
+                    $erros[] = 'Linha ' . $l['componente'] . ' (PO ' . $l['po'] . '): responda se haverá entrega do restante (' . pnum($disp - $pl['qtd']) . ').';
+                } elseif ((int) $pl['rest'] === 1 && empty($pl['prev'])) {
+                    $erros[] = 'Linha ' . $l['componente'] . ' (PO ' . $l['po'] . '): informe a previsão de entrega do restante.';
+                } elseif ((int) $pl['rest'] === 1 && $dataEntrega !== null && $pl['prev'] < $dataEntrega) {
+                    $erros[] = 'Linha ' . $l['componente'] . ': a previsão do restante não pode ser antes da data de entrega.';
+                }
+                $restPorLinha[$idL] = [(int) ($pl['rest'] ?? 0), (int) ($pl['rest'] ?? 0) === 1 ? ($pl['prev'] ?? null) : null];
+            } else {
+                $restPorLinha[$idL] = [null, null];
+                if ($pl['qtd'] > $disp + 0.0001) {
+                    $alertas[] = $l['componente'] . ' acima do saldo (' . pnum($pl['qtd']) . ' para ' . pnum($disp) . ')';
+                }
+            }
+            $plantaNf = PORTAL_CNPJ_PLANTA[$nf['dest_cnpj']] ?? '';
+            if ($plantaNf !== '' && $l['planta'] !== '' && $plantaNf !== $l['planta']) {
+                $alertas[] = $l['componente'] . ': NF para ' . $plantaNf . ', linha da ' . $l['planta'];
+            }
+        }
+        foreach ($gravar as $g) {
+            $l = $linhas[$g['linha']];
+            if ($l['preco'] !== null && (float) $l['preco'] > 0 && strtoupper((string) $l['moeda']) === 'BRL'
+                && abs($g['item']['valor_unitario'] - (float) $l['preco']) / (float) $l['preco'] > 0.005) {
+                $alertas[] = $l['componente'] . ': preço NF ' . pnum($g['item']['valor_unitario'], 4) . ' × pedido ' . pnum($l['preco'], 4);
+            }
+        }
+        $taxId = portalSoDigitos($empresas[$empresaSap]['tax_id'] ?? '');
+        if ($taxId !== '' && $taxId !== $nf['emit_cnpj']) {
+            $alertas[] = 'CNPJ emitente ' . $nf['emit_cnpj'] . ' diferente do cadastro (' . $taxId . ')';
+        }
+        if ($nf['cstat'] !== '' && $nf['cstat'] !== '100') {
+            $alertas[] = 'NF com situação ' . $nf['cstat'] . ' (não é "autorizada")';
+        }
+
+        if (!$erros) {
+            $agora = (new DateTimeImmutable('now', new DateTimeZone('America/Sao_Paulo')))->format('Y-m-d H:i:s');
+            $alertasTxt = $alertas ? mb_substr(implode(' | ', array_unique($alertas)), 0, 500) : null;
+            $idU = (int) $usuario['id'];
+            $emissao = $dataValida($nf['emissao']);
+            mysqli_begin_transaction($conn);
+            try {
+                $st = mysqli_prepare($conn, "INSERT INTO portal_aviso (fornecedor_sap, usuario_id, nf_numero, nf_serie, nf_chave, nf_emissao,
+                    cnpj_emitente, cnpj_destinatario, xml, data_entrega, status, alertas, enviado_em) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pendente', ?, ?)");
+                $chave = $nf['chave'] !== '' ? $nf['chave'] : null;
+                mysqli_stmt_bind_param($st, 'sissssssssss', $empresaSap, $idU, $nf['numero'], $nf['serie'], $chave, $emissao,
+                    $nf['emit_cnpj'], $nf['dest_cnpj'], $xml, $dataEntrega, $alertasTxt, $agora);
+                mysqli_stmt_execute($st);
+                $avisoId = (int) mysqli_stmt_insert_id($st);
+                mysqli_stmt_close($st);
+                $st = mysqli_prepare($conn, "INSERT INTO portal_aviso_item (aviso_id, programacao_id, nf_item, codigo_nf, descricao_nf, quantidade,
+                    unidade, valor_unitario, xped, havera_restante, previsao_restante) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                foreach ($gravar as $g) {
+                    $it = $g['item'];
+                    [$rest, $prev] = $restPorLinha[$g['linha']];
+                    $xpedItem = mb_substr($it['xped'] !== '' ? $it['xped'] : $nf['xped'], 0, 30);
+                    $codigo = mb_substr($it['codigo'], 0, 60);
+                    $desc = mb_substr($it['descricao'], 0, 255);
+                    $un = mb_substr($it['unidade'], 0, 10);
+                    mysqli_stmt_bind_param($st, 'iiissdsdsis', $avisoId, $g['linha'], $it['n'], $codigo, $desc, $g['qtd'],
+                        $un, $it['valor_unitario'], $xpedItem, $rest, $prev);
+                    mysqli_stmt_execute($st);
+                }
+                mysqli_stmt_close($st);
+                mysqli_commit($conn);
+                header('Location: entrega.php?enviado=' . urlencode($nf['numero']));
+                exit;
+            } catch (Throwable $e) {
+                mysqli_rollback($conn);
+                error_log('Portal entrega: ' . $e->getMessage());
+                $erros[] = 'Não foi possível gravar. Tente de novo.';
+            }
+        }
+    }
+}
+
+// Últimos envios (todas as empresas do login)
+$envios = [];
+if ($empresas) {
+    $saps = array_map('strval', array_keys($empresas));
+    $ph = implode(',', array_fill(0, count($saps), '?'));
+    $st = mysqli_prepare($conn, "SELECT a.id, a.fornecedor_sap, a.nf_numero, a.nf_emissao, a.data_entrega, a.status, a.motivo_recusa, a.enviado_em,
+            (SELECT SUM(quantidade) FROM portal_aviso_item WHERE aviso_id = a.id) AS q
+        FROM portal_aviso a WHERE a.fornecedor_sap IN ($ph) ORDER BY a.id DESC LIMIT 20");
+    mysqli_stmt_bind_param($st, str_repeat('s', count($saps)), ...$saps);
+    mysqli_stmt_execute($st);
+    $envios = mysqli_fetch_all(mysqli_stmt_get_result($st), MYSQLI_ASSOC);
+    mysqli_stmt_close($st);
+}
+
+$opcoesLinhas = function (int $marcada) use ($linhas): string {
+    $html = '<option value="">— escolha a linha do pedido —</option>';
+    foreach ($linhas as $id => $l) {
+        $disp = $l['saldo'] - $l['pendente'];
+        $txt = $l['componente'] . ' · PO ' . $l['po'] . ' · ' . ($l['planta'] ?: 's/ planta') . ' · saldo ' . pnum($disp)
+            . ($l['pendente'] > 0 ? ' (' . pnum($l['pendente']) . ' já informado)' : '') . ' · ' . pdata($l['data']);
+        $html .= '<option value="' . $id . '" data-saldo="' . $disp . '"' . ($id === $marcada ? ' selected' : '') . '>' . ph($txt) . '</option>';
+    }
+    return $html;
+};
+?>
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Informar entrega | Portal do Fornecedor</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        body { background: #f5f8fb; }
+        .topo { background: #14213d; color: #fff; }
+        .topo img { height: 34px; background: #fff; border-radius: 6px; padding: 2px 6px; }
+        .item-nf { background: #fff; border: 1px solid #dfe6ee; border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; }
+        .item-nf.ignorado { opacity: .55; }
+        .ref { font-size: .78rem; color: #6c7a89; }
+        .alo select { min-width: 420px; }
+        .alo .qtd { width: 120px; }
+    </style>
+</head>
+<body>
+    <header class="topo py-3 mb-4">
+        <div class="container-fluid px-4 d-flex flex-wrap align-items-center justify-content-between gap-2">
+            <div class="d-flex align-items-center gap-3">
+                <img src="/assets/logo_yapp.jpeg" alt="Yapp">
+                <div><div class="small text-white-50 text-uppercase">Portal do Fornecedor</div><div class="fw-bold">Informar entrega</div></div>
+            </div>
+            <div class="small"><a class="link-light" href="index.php">← Pedidos</a> · <?php echo ph($usuario['nome']); ?> · <a class="link-light" href="logout.php">Sair</a></div>
+        </div>
+    </header>
+    <main class="container-fluid px-4 pb-5">
+        <?php if (isset($_GET['enviado'])): ?>
+            <div class="alert alert-success">✅ NF <?php echo ph($_GET['enviado']); ?> enviada. Ela fica <strong>aguardando a confirmação da Yapp</strong> (⏳ na lista de pedidos).</div>
+        <?php endif; ?>
+        <?php foreach ($erros as $e): ?><div class="alert alert-danger py-2"><?php echo ph($e); ?></div><?php endforeach; ?>
+
+        <?php if (!$nf): ?>
+            <section class="item-nf">
+                <h2 class="h6">1. Envie o XML da NF-e</h2>
+                <form method="POST" enctype="multipart/form-data" class="d-flex flex-wrap gap-2 align-items-end">
+                    <input type="hidden" name="csrf" value="<?php echo ph($csrf); ?>">
+                    <input type="hidden" name="acao" value="ler">
+                    <input type="file" name="xml" accept=".xml" class="form-control" style="max-width:420px" required>
+                    <button class="btn btn-primary">Ler a NF</button>
+                </form>
+                <p class="ref mt-2 mb-0">O portal lê os itens da NF. Depois você indica, item por item, a qual linha do pedido ele se refere. NF de vasilhame ou retorno de material não precisa ser enviada.</p>
+            </section>
+        <?php elseif ($empresaSap === ''): ?>
+            <section class="item-nf">
+                <h2 class="h6">NF <?php echo ph($nf['numero']); ?> · emitente <?php echo ph($nf['emit_nome']); ?></h2>
+                <p class="small">O CNPJ desta NF não está no cadastro das suas empresas. De qual empresa é a entrega?</p>
+                <form method="POST" class="d-flex gap-2">
+                    <input type="hidden" name="csrf" value="<?php echo ph($csrf); ?>">
+                    <input type="hidden" name="acao" value="ler">
+                    <input type="hidden" name="xml_b64" value="<?php echo ph(base64_encode($xml)); ?>">
+                    <select name="empresa" class="form-select" style="max-width:360px" required>
+                        <option value="">— escolha —</option>
+                        <?php foreach ($empresas as $sap => $e): ?><option value="<?php echo ph($sap); ?>"><?php echo ph($e['company']); ?></option><?php endforeach; ?>
+                    </select>
+                    <button class="btn btn-primary">Continuar</button>
+                </form>
+            </section>
+        <?php else: ?>
+            <?php $plantaNf = PORTAL_CNPJ_PLANTA[$nf['dest_cnpj']] ?? ''; ?>
+            <form method="POST" id="form-entrega">
+                <input type="hidden" name="csrf" value="<?php echo ph($csrf); ?>">
+                <input type="hidden" name="acao" value="enviar">
+                <input type="hidden" name="empresa" value="<?php echo ph($empresaSap); ?>">
+                <input type="hidden" name="xml_b64" value="<?php echo ph(base64_encode($xml)); ?>">
+                <section class="item-nf">
+                    <div class="d-flex flex-wrap gap-4 align-items-end">
+                        <div><div class="ref">NF</div><strong><?php echo ph($nf['numero'] . '/' . $nf['serie']); ?></strong></div>
+                        <div><div class="ref">Emissão</div><?php echo pdata($nf['emissao']); ?></div>
+                        <div><div class="ref">Emitente</div><?php echo ph($nf['emit_nome']); ?> <span class="ref">(<?php echo ph($empresas[$empresaSap]['company']); ?>)</span></div>
+                        <div><div class="ref">Destino</div><?php echo ph($plantaNf !== '' ? 'Yapp ' . $plantaNf : $nf['dest_nome']); ?></div>
+                        <div><div class="ref">Natureza</div><?php echo ph($nf['natureza']); ?></div>
+                        <div>
+                            <label class="ref d-block" for="data_entrega">Data de entrega na Yapp *</label>
+                            <input type="date" class="form-control form-control-sm" id="data_entrega" name="data_entrega" value="<?php echo ph($valores['data_entrega']); ?>" required>
+                        </div>
+                    </div>
+                </section>
+                <?php if (!$linhas): ?><div class="alert alert-warning">Esta empresa não tem nenhuma linha de pedido em aberto.</div><?php endif; ?>
+
+                <?php foreach ($nf['itens'] as $it):
+                    $n = (string) $it['n'];
+                    $enviouForm = $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'enviar';
+                    $ignorar = $enviouForm ? !empty($valores['ignorar'][$n]) : $it['sem_pedido'];
+                    $alos = array_values((array) ($valores['alo'][$n] ?? []));
+                    if (!$alos) { $alos = [['linha' => '', 'qtd' => $it['quantidade'], 'rest' => '', 'prev' => '']]; } ?>
+                    <div class="item-nf <?php echo $ignorar ? 'ignorado' : ''; ?>" data-item="<?php echo ph($n); ?>" data-qtd="<?php echo $it['quantidade']; ?>">
+                        <div class="d-flex flex-wrap justify-content-between gap-2">
+                            <div>
+                                <strong>Item <?php echo ph($n); ?> · <?php echo ph($it['descricao']); ?></strong>
+                                <div class="ref">Código <?php echo ph($it['codigo']); ?> · CFOP <?php echo ph($it['cfop']); ?> · <?php echo pnum($it['quantidade'], 2) . ' ' . ph($it['unidade']); ?> × <?php echo pnum($it['valor_unitario'], 4); ?>
+                                    <?php if ($it['xped'] !== ''): ?> · pedido na NF: <?php echo ph($it['xped']); ?><?php endif; ?>
+                                    <?php if ($it['inf_ad'] !== ''): ?><br>Obs. do item: <?php echo ph($it['inf_ad']); ?><?php endif; ?></div>
+                            </div>
+                            <div class="form-check">
+                                <input class="form-check-input js-ignorar" type="checkbox" name="ignorar[<?php echo ph($n); ?>]" value="1" id="ign<?php echo ph($n); ?>" <?php echo $ignorar ? 'checked' : ''; ?>>
+                                <label class="form-check-label small" for="ign<?php echo ph($n); ?>">Não se refere a pedido</label>
+                            </div>
+                        </div>
+                        <div class="js-alos mt-2">
+                            <?php foreach ($alos as $k => $a): ?>
+                                <div class="alo d-flex flex-wrap gap-2 align-items-center mb-1">
+                                    <select class="form-select form-select-sm js-linha" name="alo[<?php echo ph($n); ?>][<?php echo (int) $k; ?>][linha]"><?php echo $opcoesLinhas((int) ($a['linha'] ?? 0)); ?></select>
+                                    <input type="number" step="any" min="0" class="form-control form-control-sm qtd js-qtd" name="alo[<?php echo ph($n); ?>][<?php echo (int) $k; ?>][qtd]" value="<?php echo ph($a['qtd'] ?? ''); ?>" title="Quantidade deste item para esta linha">
+                                    <span class="js-rest small" style="display:none">
+                                        Haverá entrega do restante?
+                                        <label class="ms-1"><input type="radio" class="js-rest-sim" name="alo[<?php echo ph($n); ?>][<?php echo (int) $k; ?>][rest]" value="1" <?php echo ($a['rest'] ?? '') === '1' ? 'checked' : ''; ?>> Sim</label>
+                                        <label class="ms-1"><input type="radio" name="alo[<?php echo ph($n); ?>][<?php echo (int) $k; ?>][rest]" value="0" <?php echo ($a['rest'] ?? '') === '0' ? 'checked' : ''; ?>> Não</label>
+                                        <span class="js-prev ms-2" style="display:none">previsão <input type="date" class="form-control form-control-sm d-inline-block" style="width:auto" name="alo[<?php echo ph($n); ?>][<?php echo (int) $k; ?>][prev]" value="<?php echo ph($a['prev'] ?? ''); ?>"></span>
+                                    </span>
+                                    <button type="button" class="btn btn-sm btn-link text-danger js-remover" title="Remover esta divisão">✕</button>
+                                </div>
+                            <?php endforeach; ?>
+                        </div>
+                        <div class="d-flex gap-3 align-items-center">
+                            <button type="button" class="btn btn-sm btn-outline-secondary js-dividir">➗ Dividir entre outra linha</button>
+                            <span class="small js-soma"></span>
+                        </div>
+                    </div>
+                <?php endforeach; ?>
+                <button class="btn btn-success btn-lg">Enviar para a Yapp</button>
+                <a class="btn btn-link" href="entrega.php">Cancelar</a>
+            </form>
+        <?php endif; ?>
+
+        <?php if ($envios && !$nf): ?>
+            <h2 class="h6 mt-4">Seus últimos envios</h2>
+            <div class="table-responsive">
+                <table class="table table-sm bg-white">
+                    <thead><tr><th>NF</th><th>Emissão</th><th>Entrega</th><th class="text-end">Quantidade</th><th>Situação</th><th>Enviado em</th></tr></thead>
+                    <tbody>
+                    <?php foreach ($envios as $e): ?>
+                        <tr>
+                            <td><?php echo ph($e['nf_numero']); ?><?php echo count($empresas) > 1 ? ' <span class="ref">' . ph($empresas[$e['fornecedor_sap']]['company'] ?? '') . '</span>' : ''; ?></td>
+                            <td><?php echo pdata($e['nf_emissao']); ?></td>
+                            <td><?php echo pdata($e['data_entrega']); ?></td>
+                            <td class="text-end"><?php echo pnum($e['q']); ?></td>
+                            <td><?php echo ['pendente' => '⏳ Aguardando Yapp', 'aprovado' => '✅ Confirmado', 'recusado' => '❌ Recusado'][$e['status']] ?? ph($e['status']); ?>
+                                <?php if ($e['status'] === 'recusado' && $e['motivo_recusa']): ?><div class="ref">Motivo: <?php echo ph($e['motivo_recusa']); ?></div><?php endif; ?></td>
+                            <td class="small"><?php echo ph(date('d/m/Y H:i', strtotime($e['enviado_em']))); ?></td>
+                        </tr>
+                    <?php endforeach; ?>
+                    </tbody>
+                </table>
+            </div>
+        <?php endif; ?>
+    </main>
+    <script>
+    (function () {
+        const form = document.getElementById('form-entrega');
+        if (!form) return;
+        const fmt = (v) => Number(v).toLocaleString('pt-BR', { maximumFractionDigits: 4 });
+        let seq = 1000;
+        function atualizar(bloco) {
+            const ignorado = bloco.querySelector('.js-ignorar').checked;
+            bloco.classList.toggle('ignorado', ignorado);
+            bloco.querySelectorAll('.alo select, .alo input').forEach((c) => { c.disabled = ignorado; });
+            const total = parseFloat(bloco.dataset.qtd);
+            let soma = 0;
+            bloco.querySelectorAll('.alo').forEach((alo) => {
+                const sel = alo.querySelector('.js-linha');
+                const qtd = parseFloat(alo.querySelector('.js-qtd').value || '0');
+                soma += qtd;
+                const opt = sel.options[sel.selectedIndex];
+                const saldo = opt && opt.dataset.saldo !== undefined ? parseFloat(opt.dataset.saldo) : null;
+                const parcial = !ignorado && saldo !== null && qtd > 0 && qtd < saldo - 0.0001;
+                alo.querySelector('.js-rest').style.display = parcial ? '' : 'none';
+                const sim = alo.querySelector('.js-rest-sim').checked;
+                alo.querySelector('.js-prev').style.display = parcial && sim ? '' : 'none';
+            });
+            const s = bloco.querySelector('.js-soma');
+            if (ignorado) { s.textContent = ''; return; }
+            const ok = Math.abs(soma - total) < 0.0001;
+            s.textContent = 'Ligado ' + fmt(soma) + ' de ' + fmt(total) + (ok ? ' ✔' : '');
+            s.className = 'small js-soma ' + (ok ? 'text-success' : 'text-danger');
+        }
+        form.querySelectorAll('.item-nf[data-item]').forEach((bloco) => {
+            bloco.addEventListener('input', () => atualizar(bloco));
+            bloco.addEventListener('change', () => atualizar(bloco));
+            bloco.querySelector('.js-dividir').addEventListener('click', () => {
+                const base = bloco.querySelector('.alo');
+                const novo = base.cloneNode(true);
+                const k = seq++;
+                novo.querySelectorAll('[name]').forEach((c) => { c.name = c.name.replace(/\]\[\d+\]\[/, '][' + k + ']['); });
+                novo.querySelector('.js-linha').selectedIndex = 0;
+                novo.querySelector('.js-qtd').value = '';
+                novo.querySelectorAll('input[type=radio]').forEach((r) => { r.checked = false; });
+                novo.querySelector('.js-prev input').value = '';
+                bloco.querySelector('.js-alos').appendChild(novo);
+                atualizar(bloco);
+            });
+            bloco.querySelector('.js-alos').addEventListener('click', (ev) => {
+                if (!ev.target.classList.contains('js-remover')) return;
+                if (bloco.querySelectorAll('.alo').length > 1) { ev.target.closest('.alo').remove(); atualizar(bloco); }
+            });
+            atualizar(bloco);
+        });
+        form.addEventListener('submit', (ev) => {
+            if (!confirm('Enviar esta NF para a Yapp? Ela fica aguardando confirmação.')) ev.preventDefault();
+        });
+    })();
+    </script>
+</body>
+</html>
