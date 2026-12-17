@@ -354,13 +354,13 @@ if ($empresas) {
                             <?php if ($ignorar): ?><span class="badge bg-secondary-subtle text-dark border align-self-start">Vasilhame / retorno (CFOP <?php echo ph($it['cfop']); ?>) — não entra</span><?php endif; ?>
                         </div>
                         <?php if (!$ignorar): ?>
-                        <?php if (isset($sugestoes[$n])): ?><div class="sugestao mt-1">💡 Componente sugerido: <strong><?php echo ph($sugestoes[$n][0]); ?></strong> (<?php echo ph($sugestoes[$n][1]); ?>) — confira e digite no campo abaixo</div><?php endif; ?>
+                        <?php if (isset($sugestoes[$n])): ?><div class="sugestao mt-1">💡 Componente sugerido: <strong><?php echo ph($sugestoes[$n][0]); ?></strong> (<?php echo ph($sugestoes[$n][1]); ?>) — já preenchido abaixo; confira e troque se não for este</div><?php endif; ?>
                         <div class="js-alos mt-2">
                             <?php foreach ($alos as $k => $a): ?>
                                 <div class="alo d-flex flex-wrap gap-2 align-items-center mb-1">
-                                    <?php $idSel = (int) ($a['linha'] ?? 0); $compAlo = trim((string) ($a['comp'] ?? '')) ?: ($linhas[$idSel]['componente'] ?? ''); ?>
+                                    <?php $idSel = (int) ($a['linha'] ?? 0); $compAlo = trim((string) ($a['comp'] ?? '')) ?: ($linhas[$idSel]['componente'] ?? '') ?: ($sugestoes[$n][0] ?? ''); // já vem com a sugestão ?>
                                     <?php $sug = $sugestoes[$n][0] ?? ''; ?>
-                                    <input type="text" class="form-control form-control-sm js-comp" style="width:170px;<?php echo $k > 0 ? 'display:none' : ''; ?>" name="alo[<?php echo ph($n); ?>][<?php echo (int) $k; ?>][comp]" value="<?php echo ph($compAlo); ?>" placeholder="<?php echo ph($sug !== '' ? 'Sugestão: ' . $sug : 'Código do componente'); ?>" autocomplete="off" title="Digite o código Yapp do componente">
+                                    <input type="text" class="form-control form-control-sm js-comp" style="width:170px;<?php echo $k > 0 ? 'visibility:hidden' : ''; ?>" name="alo[<?php echo ph($n); ?>][<?php echo (int) $k; ?>][comp]" value="<?php echo ph($compAlo); ?>" placeholder="Código do componente" autocomplete="off" title="Digite o código Yapp do componente">
                                     <select class="form-select form-select-sm js-linha" name="alo[<?php echo ph($n); ?>][<?php echo (int) $k; ?>][linha]" data-sel="<?php echo $idSel; ?>"></select>
                                     <input type="number" step="any" min="0" class="form-control form-control-sm qtd js-qtd" name="alo[<?php echo ph($n); ?>][<?php echo (int) $k; ?>][qtd]" value="<?php echo ph($a['qtd'] ?? ''); ?>" title="Quantidade deste item para esta linha">
                                     <span class="js-rest small" style="display:none" title="A previsão é uma só para a NF (campo no topo)">
@@ -482,7 +482,8 @@ if ($empresas) {
                 const k = seq++;
                 novo.querySelectorAll('[name]').forEach((c) => { c.name = c.name.replace(/\]\[\d+\]\[/, '][' + k + ']['); });
                 novo.querySelector('.js-comp').value = base.querySelector('.js-comp').value; // mesmo componente
-                novo.querySelector('.js-comp').style.display = 'none';
+                novo.querySelector('.js-comp').style.visibility = 'hidden'; // ocupa o espaço: alinha com a linha de cima
+                novo.querySelector('.js-linha').innerHTML = ''; // a nova divisão começa sem pedido escolhido
                 novo.querySelector('.js-linha').dataset.sel = '';
                 novo.querySelector('.js-qtd').value = '';
                 novo.querySelectorAll('input[type=radio]').forEach((r) => { r.checked = false; });
