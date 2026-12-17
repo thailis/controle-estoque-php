@@ -23,6 +23,14 @@ while ($res && ($f = mysqli_fetch_assoc($res))) {
     $fornecedores[(string) $f['sap']] = $f;
 }
 
+// Nomes de fornecedor da BOM (quantos componentes cada um tem) — pra conferir o "Nome na BOM"
+$nomesBom = [];
+$res = mysqli_query($conn, "SELECT UPPER(TRIM(fornecedor)) AS f, MAX(TRIM(fornecedor)) AS nome, COUNT(DISTINCT TRIM(codigo_componente)) AS n
+    FROM bomnova WHERE fornecedor IS NOT NULL AND TRIM(fornecedor) <> '' GROUP BY UPPER(TRIM(fornecedor)) ORDER BY f");
+while ($res && ($nb = mysqli_fetch_assoc($res))) {
+    $nomesBom[(string) $nb['f']] = ['nome' => (string) $nb['nome'], 'n' => (int) $nb['n']];
+}
+
 $gravarEmpresas = function (int $idU, array $saps) use ($conn, $fornecedores): void {
     $st = mysqli_prepare($conn, "DELETE FROM portal_usuario_fornecedor WHERE usuario_id = ?");
     mysqli_stmt_bind_param($st, 'i', $idU);
@@ -64,6 +72,19 @@ if ($temTabela && $_SERVER['REQUEST_METHOD'] === 'POST') {
                 mysqli_stmt_close($st);
                 $gravarEmpresas($novoId, $saps);
                 $msg = 'Login criado para ' . $email . '. Envie o endereço /portal/ e a senha ao fornecedor.';
+            }
+        } elseif ($acao === 'nome_bom') {
+            $sapNb = trim((string) ($_POST['sap'] ?? ''));
+            $nomeNb = mb_substr(trim(preg_replace('/\s+/', ' ', (string) ($_POST['nome_bom'] ?? ''))), 0, 100);
+            if (!isset($fornecedores[$sapNb])) {
+                $erro = 'Fornecedor não encontrado.';
+            } else {
+                $st = mysqli_prepare($conn, "UPDATE fornecedores SET nome_bom = NULLIF(?, '') WHERE TRIM(sap) = ?");
+                mysqli_stmt_bind_param($st, 'ss', $nomeNb, $sapNb);
+                mysqli_stmt_execute($st);
+                mysqli_stmt_close($st);
+                $achadoNb = $nomeNb !== '' && isset($nomesBom[mb_strtoupper($nomeNb, 'UTF-8')]);
+                $msg = 'Nome na BOM de ' . $fornecedores[$sapNb]['company'] . ': ' . ($nomeNb !== '' ? '"' . $nomeNb . '"' . ($achadoNb ? '' : ' — atenção: esse nome não aparece na BOM') : '(vazio)') . '.';
             }
         } elseif ($acao === 'empresas' && $idU > 0) {
             if (!$saps) {
@@ -183,6 +204,38 @@ $caixasEmpresas = function (array $marcadas, string $prefixo) use ($fornecedores
                 <div class="col-12"><button class="btn btn-primary">Criar login</button></div>
             </form>
         </section>
+
+        <details class="filter-panel mb-4" <?php echo isset($_GET['nb']) ? 'open' : ''; ?>>
+            <summary class="fw-bold" style="cursor:pointer">📝 Nome na BOM dos fornecedores</summary>
+            <p class="small text-muted mt-2">O "Nome na BOM" tem de ser <strong>igual</strong> ao nome do fornecedor na coluna Fornecedor da BOM (maiúscula/minúscula não importa). É por ele que o portal sabe quais pedidos são de cada fornecedor. Trocou o nome na BOM? Troque aqui também.</p>
+            <datalist id="nomes-bom"><?php foreach ($nomesBom as $nb): ?><option value="<?php echo hu($nb['nome']); ?>"><?php endforeach; ?></datalist>
+            <div class="table-responsive">
+                <table class="table table-sm align-middle mb-0">
+                    <thead><tr><th>SAP</th><th>Fornecedor</th><th>Nome na BOM</th><th>Na BOM</th></tr></thead>
+                    <tbody>
+                    <?php foreach ($fornecedores as $sapF => $f):
+                        $chaveNb = mb_strtoupper(trim((string) $f['nome_bom']), 'UTF-8'); ?>
+                        <tr>
+                            <td><?php echo hu($sapF); ?></td>
+                            <td><?php echo hu($f['company']); ?></td>
+                            <td>
+                                <form method="POST" action="portal_usuarios.php?nb=1" class="d-flex gap-1">
+                                    <input type="hidden" name="acao" value="nome_bom"><input type="hidden" name="sap" value="<?php echo hu($sapF); ?>">
+                                    <input name="nome_bom" list="nomes-bom" class="form-control form-control-sm" style="max-width:260px" value="<?php echo hu($f['nome_bom']); ?>" placeholder="como está na BOM">
+                                    <button class="btn btn-sm btn-outline-primary">Salvar</button>
+                                </form>
+                            </td>
+                            <td class="small">
+                                <?php if ($chaveNb === ''): ?><span class="text-muted">—</span>
+                                <?php elseif (isset($nomesBom[$chaveNb])): ?><span class="text-success">✔ <?php echo (int) $nomesBom[$chaveNb]['n']; ?> componente(s)</span>
+                                <?php else: ?><span class="text-danger">✖ não existe na BOM</span><?php endif; ?>
+                            </td>
+                        </tr>
+                    <?php endforeach; ?>
+                    </tbody>
+                </table>
+            </div>
+        </details>
 
         <section class="table-card">
             <div class="table-responsive">
