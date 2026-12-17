@@ -856,6 +856,12 @@ function cabecalhoOrdenavel(string $rotulo, string $coluna, string $ordenacaoAtu
                 <a class="btn btn-light btn-sm" href="edi.php">EDI</a>
                 <a class="btn btn-light btn-sm" href="bomnova.php">BOM</a>
                 <a class="btn btn-light btn-sm" href="programacao.php">Programação</a>
+                <a class="btn btn-light btn-sm" href="parametros_compra.php">Parâmetros</a>
+                <a class="btn btn-outline-light btn-sm" href="evolucao_geral.php">Evolução geral</a>
+                <a class="btn btn-outline-light btn-sm" href="planejamento_compras.php">Planejamento de compras</a>
+                <a class="btn btn-outline-light btn-sm" href="pedido_compra.php">📄 Pedido de Compra</a>
+                <a class="btn btn-outline-light btn-sm" href="excesso.php">📦 Controle</a>
+                <a class="btn btn-outline-light btn-sm" href="https://controle-estoque-php.onrender.com/importacao/follow.php" target="_blank">🚢 Importação</a>
                 <?php
                 // 🔔 Avisos de entrega do Portal do Fornecedor aguardando aprovação
                 $nAvisosPortal = 0;
@@ -867,12 +873,6 @@ function cabecalhoOrdenavel(string $rotulo, string $coluna, string $ordenacaoAtu
                 }
                 ?>
                 <a class="btn btn-sm <?php echo $nAvisosPortal > 0 ? 'btn-warning fw-bold' : 'btn-outline-light'; ?>" href="portal_avisos.php" title="Avisos de entrega do Portal do Fornecedor">🔔 Portal<?php echo $nAvisosPortal > 0 ? ' (' . $nAvisosPortal . ')' : ''; ?></a>
-                <a class="btn btn-light btn-sm" href="parametros_compra.php">Parâmetros</a>
-                <a class="btn btn-outline-light btn-sm" href="evolucao_geral.php">Evolução geral</a>
-                <a class="btn btn-outline-light btn-sm" href="planejamento_compras.php">Planejamento de compras</a>
-                <a class="btn btn-outline-light btn-sm" href="pedido_compra.php">📄 Pedido de Compra</a>
-                <a class="btn btn-outline-light btn-sm" href="excesso.php">📦 Controle</a>
-                <a class="btn btn-outline-light btn-sm" href="https://controle-estoque-php.onrender.com/importacao/follow.php" target="_blank">🚢 Importação</a>
             </nav>
         </div>
     </header>
