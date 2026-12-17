@@ -164,17 +164,14 @@ $variasEmpresas = count($empresas) > 1;
                             <th>PN</th>
                             <th>Descrição</th>
                             <th class="text-center">Planta</th>
-                            <th class="num">Quantidade</th>
+                            <th class="num" title="Quantidade do pedido original">Quantidade</th>
                             <?php if ($aba === 'aberto'): ?>
-                                <th class="num">Saldo</th>
+                                <th class="num" title="Quanto falta entregar do pedido">Saldo</th>
                                 <th class="text-center">Data</th>
                             <?php else: ?>
                                 <th class="num">Recebido</th>
                                 <th class="text-center">Recebido em</th>
                             <?php endif; ?>
-                            <th class="text-center" title="Data e quantidade do pedido original (não mudam com entregas parciais)">Pedido original</th>
-                            <th class="num">Preço</th>
-                            <th>Comprador</th>
                             <?php if ($aba === 'aberto'): ?><th>Aviso enviado</th><?php endif; ?>
                         </tr>
                     </thead>
@@ -185,7 +182,8 @@ $variasEmpresas = count($empresas) > 1;
                     <?php foreach ($linhas as $l):
                         $g = $grupos[(int) $l['pedido_original']] ?? ['n' => 1, 'entregue' => 0];
                         $recebido = (float) ($l['quantidade_recebida'] ?? 0);
-                        $saldo = (float) $l['quantidade'] - $recebido;
+                        // Quantidade = pedido original; Saldo = quanto falta do pedido (original − já entregue no grupo)
+                        $saldo = max(0.0, (float) $l['quantidade_pedida'] - (float) $g['entregue']);
                         $atrasada = $aba === 'aberto' && $l['data'] < $hoje->format('Y-m-d'); ?>
                         <tr>
                             <?php if ($variasEmpresas): ?><td><?php echo ph($empresas[(string) $l['sap_linha']]['company'] ?? $l['sap_linha']); ?></td><?php endif; ?>
@@ -194,20 +192,14 @@ $variasEmpresas = count($empresas) > 1;
                             <td><?php echo ph($l['pn'] ?: '—'); ?></td>
                             <td class="desc"><?php echo ph($l['descricao'] ?: '—'); ?></td>
                             <td class="text-center"><?php echo ph($l['planta'] ?: '—'); ?></td>
-                            <td class="num"><?php echo pnum($l['quantidade']); ?></td>
+                            <td class="num"><?php echo pnum($l['quantidade_pedida']); ?></td>
                             <?php if ($aba === 'aberto'): ?>
-                                <td class="num fw-bold"><?php echo pnum($saldo); ?><?php if ($recebido > 0): ?><div class="grupo">recebido <?php echo pnum($recebido); ?></div><?php endif; ?></td>
+                                <td class="num fw-bold"><?php echo pnum($saldo); ?><?php if ((int) $g['n'] > 1 || $recebido > 0): ?><div class="grupo">entregue <?php echo pnum($g['entregue']); ?></div><?php endif; ?></td>
                                 <td class="text-center <?php echo $atrasada ? 'text-danger fw-bold' : ''; ?>"><?php echo pdata($l['data']); ?><?php if ($atrasada): ?><div class="grupo text-danger">atrasada</div><?php endif; ?></td>
                             <?php else: ?>
                                 <td class="num"><?php echo pnum($recebido > 0 ? $recebido : $l['quantidade']); ?></td>
                                 <td class="text-center"><?php echo pdata($l['data_recebida'] ?: $l['data']); ?></td>
                             <?php endif; ?>
-                            <td class="text-center">
-                                <?php echo pnum($l['quantidade_pedida']); ?> p/ <?php echo pdata($l['data_pedida']); ?>
-                                <?php if ((int) $g['n'] > 1): ?><div class="grupo"><?php echo (int) $g['n']; ?> entregas · entregue <?php echo pnum($g['entregue']); ?></div><?php endif; ?>
-                            </td>
-                            <td class="num"><?php echo $l['preco'] !== null ? pnum($l['preco'], 4) . ' ' . ph($l['moeda'] ?: '') : '—'; ?></td>
-                            <td><?php echo ph($l['comprador'] ?: '—'); ?></td>
                             <?php if ($aba === 'aberto'): ?>
                                 <td class="small"><?php echo !empty($avisosPendentes[(int) $l['id']]) ? '<span class="badge bg-warning-subtle text-dark border">⏳ ' . ph(implode(' | ', $avisosPendentes[(int) $l['id']])) . '</span>' : ''; ?></td>
                             <?php endif; ?>
