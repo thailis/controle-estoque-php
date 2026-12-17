@@ -113,18 +113,19 @@ if ($temTabela && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? ''
                 return null;
             })();
             $cMat = $col(['material']);
-            $cLivre = $col(['utilizacao livre']);
-            $cQc = $col(['em ctrl qualidade', 'em controle de qualidade']);
-            $cEsp = $col(['estoque especial']);
-            $cTexto = $col(['texto breve de material', 'texto breve material']);
+            // Export do SAP em português OU inglês (depende do idioma do usuário no SAP)
+            $cLivre = $col(['utilizacao livre', 'unrestricted', 'unrestricted use']);
+            $cQc = $col(['em ctrl qualidade', 'em controle de qualidade', 'in quality insp', 'in quality inspection', 'quality inspection']);
+            $cEsp = $col(['estoque especial', 'special stock']);
+            $cTexto = $col(['texto breve de material', 'texto breve material', 'material description']);
             if ($cMat === null || $cLivre === null) {
-                $erro = 'Não achei as colunas "Material" e "Utilização livre" no arquivo — confira se é o export de estoque do SAP.';
+                $erro = 'Não achei as colunas "Material" e "Utilização livre" (ou "Unrestricted", no SAP em inglês) no arquivo — confira se é o export de estoque do SAP.';
             } else {
                 // Soma por material: livre + controle de qualidade, todas as plantas e depósitos
                 $sapTotal = [];
                 $sapTexto = [];
                 $sapPorCentro = [];
-                $cCentro = $col(['centro']);
+                $cCentro = $col(['centro', 'plant']);
                 $especiaisFora = 0;
                 foreach ($lido['linhas'] as $l) {
                     $mat = mb_strtoupper(trim((string) ($l[$cMat] ?? '')), 'UTF-8');
