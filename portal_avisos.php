@@ -210,7 +210,7 @@ while ($res && ($c = mysqli_fetch_assoc($res))) { $contagem[$c['status']] = (int
                 <a class="btn btn-outline-light btn-sm" href="programacao.php">Programação</a>
                 <?php if (ehAdministrador()): ?><a class="btn btn-outline-light btn-sm" href="portal_usuarios.php">Logins do portal</a><?php endif; ?>
                 <?php $nAvisosPortal = (int) ($contagem['pendente'] ?? 0); ?>
-                <a class="btn btn-sm <?php echo $nAvisosPortal > 0 ? 'btn-warning fw-bold' : 'btn-outline-light'; ?>" href="portal_avisos.php" title="Avisos de entrega aguardando aprovação">🔔 Portal<?php echo $nAvisosPortal > 0 ? ' (' . $nAvisosPortal . ')' : ''; ?></a>
+                <a class="btn btn-sm <?php echo $nAvisosPortal > 0 ? 'btn-warning fw-bold' : 'btn-outline-light'; ?>" href="/portal/" target="_blank" title="Abrir o Portal do Fornecedor (nova aba)">🔔 Portal<?php echo $nAvisosPortal > 0 ? ' (' . $nAvisosPortal . ')' : ''; ?></a>
             </nav>
         </div>
     </header>
