@@ -207,6 +207,35 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
+
+// Sugestão de componente para cada item (só sugestão — o fornecedor digita): código Yapp que
+// aparece na NF (ex.: "ITEM CLIENTE: 12010954") ou PN da BOM na descrição (ex.: 7461-3601-00).
+// Prioriza os componentes com pedido em aberto da empresa.
+$sugestoes = [];
+if ($nf && $linhas) {
+    $abertos = array_flip(array_map(fn($l) => mb_strtoupper($l['componente'], 'UTF-8'), $linhas));
+    $pnParaComp = [];
+    $resPn = mysqli_query($conn, "SELECT DISTINCT TRIM(codigo_componente) AS c, TRIM(pn) AS pn FROM bomnova
+        WHERE pn IS NOT NULL AND TRIM(pn) <> '' AND codigo_componente IS NOT NULL AND TRIM(codigo_componente) <> ''");
+    while ($resPn && ($lp = mysqli_fetch_assoc($resPn))) {
+        $chavePn = preg_replace('/[^A-Z0-9]/', '', mb_strtoupper((string) $lp['pn'], 'UTF-8'));
+        if (strlen($chavePn) >= 6) { $pnParaComp[$chavePn][mb_strtoupper((string) $lp['c'], 'UTF-8')] = true; }
+    }
+    foreach ($nf['itens'] as $it) {
+        $texto = mb_strtoupper($it['descricao'] . ' ' . $it['inf_ad'] . ' ' . $it['codigo'], 'UTF-8');
+        $achados = [];
+        if (preg_match_all('/(?<!\d)(\d{8})(?!\d)/', $texto, $m)) {
+            foreach ($m[1] as $cod) { if (isset($abertos[$cod])) { $achados[$cod] = 'código na NF'; } }
+        }
+        $textoLimpo = preg_replace('/[^A-Z0-9]/', '', $texto);
+        foreach ($pnParaComp as $chavePn => $comps) {
+            if (str_contains($textoLimpo, $chavePn)) {
+                foreach (array_keys($comps) as $cod) { if (isset($abertos[$cod]) && !isset($achados[$cod])) { $achados[$cod] = 'PN ' . $chavePn . ' na BOM'; } }
+            }
+        }
+        if (count($achados) === 1) { $sugestoes[(string) $it['n']] = [array_key_first($achados), reset($achados)]; }
+    }
+}
 // Últimos envios (todas as empresas do login)
 $envios = [];
 if ($empresas) {
@@ -236,7 +265,8 @@ if ($empresas) {
         .item-nf { background: #fff; border: 1px solid #dfe6ee; border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; }
         .item-nf.ignorado { opacity: .55; }
         .ref { font-size: .78rem; color: #6c7a89; }
-        .alo select { min-width: 420px; }
+        .alo .js-linha { width: auto; min-width: 300px; max-width: 480px; }
+        .sugestao { font-size: .78rem; color: #0a58ca; }
         .alo .qtd { width: 120px; }
     </style>
 </head>
@@ -324,11 +354,13 @@ if ($empresas) {
                             <?php if ($ignorar): ?><span class="badge bg-secondary-subtle text-dark border align-self-start">Vasilhame / retorno (CFOP <?php echo ph($it['cfop']); ?>) — não entra</span><?php endif; ?>
                         </div>
                         <?php if (!$ignorar): ?>
+                        <?php if (isset($sugestoes[$n])): ?><div class="sugestao mt-1">💡 Componente sugerido: <strong><?php echo ph($sugestoes[$n][0]); ?></strong> (<?php echo ph($sugestoes[$n][1]); ?>) — confira e digite no campo abaixo</div><?php endif; ?>
                         <div class="js-alos mt-2">
                             <?php foreach ($alos as $k => $a): ?>
                                 <div class="alo d-flex flex-wrap gap-2 align-items-center mb-1">
                                     <?php $idSel = (int) ($a['linha'] ?? 0); $compAlo = trim((string) ($a['comp'] ?? '')) ?: ($linhas[$idSel]['componente'] ?? ''); ?>
-                                    <input type="text" class="form-control form-control-sm js-comp" style="width:170px" name="alo[<?php echo ph($n); ?>][<?php echo (int) $k; ?>][comp]" value="<?php echo ph($compAlo); ?>" placeholder="Código do componente" autocomplete="off" title="Digite o código Yapp do componente">
+                                    <?php $sug = $sugestoes[$n][0] ?? ''; ?>
+                                    <input type="text" class="form-control form-control-sm js-comp" style="width:170px;<?php echo $k > 0 ? 'display:none' : ''; ?>" name="alo[<?php echo ph($n); ?>][<?php echo (int) $k; ?>][comp]" value="<?php echo ph($compAlo); ?>" placeholder="<?php echo ph($sug !== '' ? 'Sugestão: ' . $sug : 'Código do componente'); ?>" autocomplete="off" title="Digite o código Yapp do componente">
                                     <select class="form-select form-select-sm js-linha" name="alo[<?php echo ph($n); ?>][<?php echo (int) $k; ?>][linha]" data-sel="<?php echo $idSel; ?>"></select>
                                     <input type="number" step="any" min="0" class="form-control form-control-sm qtd js-qtd" name="alo[<?php echo ph($n); ?>][<?php echo (int) $k; ?>][qtd]" value="<?php echo ph($a['qtd'] ?? ''); ?>" title="Quantidade deste item para esta linha">
                                     <span class="js-rest small" style="display:none" title="A previsão é uma só para a NF (campo no topo)">
@@ -434,7 +466,13 @@ if ($empresas) {
         form.querySelectorAll('.item-nf[data-item]').forEach((bloco) => {
             bloco.querySelectorAll('.alo').forEach((alo) => montarOpcoes(alo));
             bloco.addEventListener('input', (ev) => {
-                if (ev.target.classList.contains('js-comp')) { montarOpcoes(ev.target.closest('.alo')); }
+                if (ev.target.classList.contains('js-comp')) {
+                    // o mesmo componente vale para todas as divisões do item
+                    bloco.querySelectorAll('.alo').forEach((alo) => {
+                        alo.querySelector('.js-comp').value = ev.target.value;
+                        montarOpcoes(alo);
+                    });
+                }
                 atualizar(bloco);
             });
             bloco.addEventListener('change', () => atualizar(bloco));
@@ -443,7 +481,8 @@ if ($empresas) {
                 const novo = base.cloneNode(true);
                 const k = seq++;
                 novo.querySelectorAll('[name]').forEach((c) => { c.name = c.name.replace(/\]\[\d+\]\[/, '][' + k + ']['); });
-                novo.querySelector('.js-comp').value = '';
+                novo.querySelector('.js-comp').value = base.querySelector('.js-comp').value; // mesmo componente
+                novo.querySelector('.js-comp').style.display = 'none';
                 novo.querySelector('.js-linha').dataset.sel = '';
                 novo.querySelector('.js-qtd').value = '';
                 novo.querySelectorAll('input[type=radio]').forEach((r) => { r.checked = false; });
