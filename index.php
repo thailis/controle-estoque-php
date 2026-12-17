@@ -371,6 +371,42 @@ try {
         unset($linhas[$i]); // o antigo nunca aparece sozinho
     }
     $linhas = array_values($linhas);
+    // Código antigo que NÃO entrou na lista acima (busca filtrada por outro código, ou o
+    // antigo está com MRP/Planejamento = N na BOM): o novo consome mesmo assim o estoque
+    // e a programação dele — mesma regra do Planejamento, da Evolução e do Detalhe.
+    $indiceNovo = [];
+    foreach ($linhas as $i => $l) {
+        $indiceNovo[(string) $l['codigo_componente']] = $i;
+    }
+    $antigosFora = [];
+    foreach ($linhas as $l) {
+        $codigoNovoF = (string) $l['codigo_componente'];
+        foreach (codigosAntigosDe($subs, $codigoNovoF) as $antigoF) {
+            $antigoF = (string) $antigoF;
+            if (!in_array($antigoF, array_map('strval', $antigosPorNovo[$codigoNovoF] ?? []), true)) {
+                $antigosPorNovo[$codigoNovoF][] = $antigoF;
+                $antigosFora[$antigoF] = $codigoNovoF;
+            }
+        }
+    }
+    if ($antigosFora) {
+        $codigosFora = array_map('strval', array_keys($antigosFora));
+        $estoqueFora = [];
+        $phFora = implode(',', array_fill(0, count($codigosFora), '?'));
+        $stmtFora = mysqli_prepare($conn, "SELECT TRIM(codigo_componente) AS c, SUM(COALESCE(CAST(estoque AS DECIMAL(18,4)), 0)) AS q
+            FROM estoque WHERE TRIM(codigo_componente) IN ($phFora) GROUP BY TRIM(codigo_componente)");
+        mysqli_stmt_bind_param($stmtFora, str_repeat('s', count($codigosFora)), ...$codigosFora);
+        mysqli_stmt_execute($stmtFora);
+        foreach (mysqli_fetch_all(mysqli_stmt_get_result($stmtFora), MYSQLI_ASSOC) as $lf) {
+            $estoqueFora[(string) $lf['c']] = (float) $lf['q'];
+        }
+        mysqli_stmt_close($stmtFora);
+        foreach ($codigosFora as $antigoF) {
+            $j = $indiceNovo[$antigosFora[$antigoF]];
+            $linhas[$j]['estoque_atual'] += ($estoqueFora[$antigoF] ?? 0.0) - (float) ($notasIdx[$antigoF]['defeito'] ?? 0);
+            if (isset($estoqueFora[$antigoF])) { $linhas[$j]['estoque_cadastrado'] = true; }
+        }
+    }
     foreach ($linhas as &$linhaSub) {
         $linhaSub['antigos'] = $antigosPorNovo[(string) $linhaSub['codigo_componente']] ?? [];
         if (!$linhaSub['antigos']) {
