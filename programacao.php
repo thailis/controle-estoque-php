@@ -2287,7 +2287,12 @@ $temFornecedorSap = tabelaTemColunaMrp($conn, 'programacao', 'fornecedor_sap');
 // não é preenchido sozinho — o pedido escolhe entre o da BOM e os alternativos.
 $temFornAlt = tabelaTemColunaMrp($conn, 'componente_fornecedor_alt', 'fornecedor_sap');
 $qtdEscolherFornecedor = 0;
-if ($temFornecedorSap) {
+// Roda no máximo a cada 5 minutos (e sempre depois de importar CSV): são UPDATEs na
+// tabela inteira e pesam no servidor se rodarem a cada clique.
+$arqAutoForn = sys_get_temp_dir() . '/mrp_auto_fornecedor.txt';
+$rodarAutoForn = $_SERVER['REQUEST_METHOD'] === 'POST' || !is_file($arqAutoForn) || (time() - (int) @filemtime($arqAutoForn)) > 300;
+if ($temFornecedorSap && $rodarAutoForn) {
+    @touch($arqAutoForn);
     try {
         mysqli_query($conn, "
             UPDATE programacao p
