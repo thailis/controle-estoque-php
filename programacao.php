@@ -2314,7 +2314,7 @@ if ($temFornecedorSap) {
         error_log('Programação: preenchimento automático do fornecedor: ' . $erroAutoForn->getMessage());
     }
     try {
-        $resEscolher = mysqli_query($conn, "SELECT COUNT(*) AS n FROM programacao WHERE COALESCE(atendido, 0) = 0 AND TRIM(COALESCE(po, '')) <> '' AND TRIM(COALESCE(fornecedor_sap, '')) = ''");
+        $resEscolher = mysqli_query($conn, "SELECT COUNT(*) AS n FROM programacao WHERE COALESCE(atendido, 0) = 0 AND TRIM(COALESCE(po, '')) <> '' AND TRIM(COALESCE(processo, '')) = '' AND TRIM(COALESCE(fornecedor_sap, '')) = ''");
         $qtdEscolherFornecedor = (int) (mysqli_fetch_assoc($resEscolher)['n'] ?? 0);
     } catch (Throwable $e) {
         $qtdEscolherFornecedor = 0;
@@ -2423,7 +2423,8 @@ if ($syncFiltro !== '') {
 if ($fornecedorFiltro === '__escolher__') {
     // Pendentes com PO e sem fornecedor definido no pedido
     if ($temFornecedorSap) {
-        $condicoes[] = "COALESCE(p.atendido, 0) = 0 AND TRIM(COALESCE(p.po, '')) <> '' AND TRIM(COALESCE(p.fornecedor_sap, '')) = ''";
+        // (sem Processo: linha de importação não usa o Portal)
+        $condicoes[] = "COALESCE(p.atendido, 0) = 0 AND TRIM(COALESCE(p.po, '')) <> '' AND TRIM(COALESCE(p.processo, '')) = '' AND TRIM(COALESCE(p.fornecedor_sap, '')) = ''";
     }
 } elseif ($fornecedorFiltro !== '') {
     $condicoes[] = "EXISTS (SELECT 1 FROM bomnova b2 WHERE TRIM(b2.codigo_componente) = TRIM(p.codigo_componente) AND TRIM(b2.fornecedor) = ?)";
@@ -2601,7 +2602,7 @@ $opcoesFornecedor = [];              // componente => [sap => nome]
 $nomesSemCadastroFornecedor = [];    // componente => [nome da BOM sem cadastro => true]
 if ($temFornecedorSap && !empty($rows)) {
     $sapPorNomeBom = [];
-    $resFc = mysqli_query($conn, "SELECT TRIM(sap) AS sap, TRIM(COALESCE(company, '')) AS company, UPPER(TRIM(COALESCE(nome_bom, ''))) AS nome FROM fornecedores WHERE sap IS NOT NULL AND TRIM(sap) <> ''");
+    $resFc = mysqli_query($conn, "SELECT TRIM(sap) AS sap, TRIM(COALESCE(company, '')) AS company, UPPER(TRIM(COALESCE(nome_bom, ''))) AS nome FROM fornecedores WHERE sap IS NOT NULL AND TRIM(sap) <> '' ORDER BY TRIM(COALESCE(company, '')), TRIM(sap)");
     while ($resFc && ($fc = mysqli_fetch_assoc($resFc))) {
         $fornecedoresCadastro[$fc['sap']] = $fc['company'] !== '' ? $fc['company'] : $fc['sap'];
         if ($fc['nome'] !== '') {
@@ -2915,7 +2916,7 @@ $hojePeriodo = new DateTimeImmutable('today');
             <div class="alert alert-success py-2">✅ Programação excluída.</div>
         <?php endif; ?>
         <?php if ($temFornecedorSap && $qtdEscolherFornecedor > 0 && $fornecedorFiltro !== '__escolher__'): ?>
-            <div class="alert alert-warning py-2">⚠️ <strong><?php echo $qtdEscolherFornecedor; ?></strong> linha(s) pendente(s) com PO <strong>sem fornecedor</strong> definido — componente com 2 ou mais fornecedores na BOM, ou fornecedor sem "Nome na BOM" no cadastro. Essas linhas não aparecem no Portal do Fornecedor. <a class="alert-link" href="programacao.php?filtro=pendente&mes=&fornecedor=__escolher__">Escolher o fornecedor</a></div>
+            <div class="alert alert-warning py-2">⚠️ <strong><?php echo $qtdEscolherFornecedor; ?></strong> linha(s) nacional(is) pendente(s) (com PO e sem Processo) <strong>sem fornecedor</strong> definido — escolha na coluna Fornecedor (ou preencha o "Nome na BOM" no cadastro, que o sistema completa sozinho). Essas linhas não aparecem no Portal do Fornecedor. <a class="alert-link" href="programacao.php?filtro=pendente&mes=&fornecedor=__escolher__">Escolher o fornecedor</a></div>
         <?php endif; ?>
 
         <datalist id="lista_componentes">
@@ -3022,7 +3023,7 @@ $hojePeriodo = new DateTimeImmutable('today');
                             <th title="Onde o material vai ser recebido">Planta</th>
                             <th>Componente</th>
                             <th>Descrição</th>
-                            <th class="text-start" title="Fornecedor do pedido (é o que aparece no Portal do Fornecedor). Um fornecedor só na BOM: preenchido sozinho. Dois ou mais: escolha na lista. A mesma PO fica toda com o mesmo fornecedor.">Fornecedor</th>
+                            <th class="text-start" title="Fornecedor do pedido (é o que aparece no Portal do Fornecedor). Um fornecedor só na BOM: preenchido sozinho. Dois ou mais, ou fornecedor fora da BOM: escolha na lista (linhas sem Processo). A mesma PO fica toda com o mesmo fornecedor.">Fornecedor</th>
                             <th class="text-end">Preço</th>
                             <th>Moeda</th>
                             <th class="text-center">Data</th>
@@ -3133,26 +3134,36 @@ $hojePeriodo = new DateTimeImmutable('today');
                                     <?php
                                         $compForn = trim((string) ($row['codigo_componente'] ?? ''));
                                         $sapForn = trim((string) ($row['fornecedor_sap'] ?? ''));
-                                        $opcoesForn = $opcoesFornecedor[$compForn] ?? [];
-                                        if ($sapForn !== '' && !isset($opcoesForn[$sapForn])) {
-                                            $opcoesForn[$sapForn] = $fornecedoresCadastro[$sapForn] ?? $sapForn;
-                                        }
+                                        $opcoesBomForn = $opcoesFornecedor[$compForn] ?? [];
+                                        $foraBomForn = $sapForn !== '' && !isset($opcoesBomForn[$sapForn]);
+                                        $outrosForn = array_diff_key($fornecedoresCadastro, $opcoesBomForn);
                                         $semCadForn = array_keys($nomesSemCadastroFornecedor[$compForn] ?? []);
                                         $tituloForn = 'Na BOM: ' . (trim((string) ($row['fornecedores'] ?? '')) !== '' ? $row['fornecedores'] : '—')
                                             . (!empty($semCadForn) ? ' • sem cadastro (Portal → Nome na BOM): ' . implode(', ', $semCadForn) : '');
-                                        $podeEscolherForn = $temFornecedorSap && $podeEditarLinha && ehComprador();
-                                        $mostraListaForn = $podeEscolherForn && ($sapForn === '' ? count($opcoesForn) >= 1 : count($opcoesForn) >= 2);
+                                        // Lista só em linha nacional (sem Processo) que pode ser editada; importação não usa o Portal
+                                        $ehImportacaoForn = trim((string) ($row['processo'] ?? '')) !== '';
+                                        $mostraListaForn = $temFornecedorSap && $podeEditarLinha && ehComprador() && !$ehImportacaoForn && !empty($fornecedoresCadastro);
                                     ?>
                                     <?php if (!$temFornecedorSap): ?>
                                         <td title="<?php echo h($row['fornecedores'] ?? ''); ?>"><span class="text-truncate-cell"><?php echo h($row['fornecedores'] ?? ''); ?></span></td>
                                     <?php elseif ($mostraListaForn): ?>
-                                        <td title="<?php echo h(($sapForn === '' ? 'Escolha o fornecedor deste pedido. ' : 'SAP ' . $sapForn . ' — fornecedor do pedido. ') . $tituloForn); ?>" style="<?php echo $sapForn === '' ? 'background:#fff3cd;' : ''; ?>">
+                                        <td title="<?php echo h(($sapForn === '' ? 'Escolha o fornecedor deste pedido. ' : 'SAP ' . $sapForn . ' — fornecedor do pedido' . ($foraBomForn ? ' (fora da BOM)' : '') . '. ') . $tituloForn); ?>" style="<?php echo $sapForn === '' ? 'background:#fff3cd;' : ''; ?>">
                                             <select class="form-select form-select-sm js-fornecedor" data-id="<?php echo $idLinha; ?>" data-atual="<?php echo h($sapForn); ?>" style="font-size:.75rem; padding:1px 22px 1px 4px;">
                                                 <?php if ($sapForn === ''): ?><option value="">⚠️ Escolha…</option><?php endif; ?>
-                                                <?php foreach ($opcoesForn as $sapOp => $nomeOp): ?>
-                                                    <option value="<?php echo h($sapOp); ?>" <?php echo (string) $sapOp === $sapForn ? 'selected' : ''; ?>><?php echo h($nomeOp); ?></option>
-                                                <?php endforeach; ?>
+                                                <?php if (!empty($opcoesBomForn)): ?>
+                                                    <optgroup label="Na BOM">
+                                                        <?php foreach ($opcoesBomForn as $sapOp => $nomeOp): ?>
+                                                            <option value="<?php echo h($sapOp); ?>" <?php echo (string) $sapOp === $sapForn ? 'selected' : ''; ?>><?php echo h($nomeOp); ?></option>
+                                                        <?php endforeach; ?>
+                                                    </optgroup>
+                                                <?php endif; ?>
+                                                <optgroup label="<?php echo !empty($opcoesBomForn) ? 'Outros fornecedores (fora da BOM)' : 'Fornecedores cadastrados'; ?>">
+                                                    <?php foreach ($outrosForn as $sapOp => $nomeOp): ?>
+                                                        <option value="<?php echo h($sapOp); ?>" <?php echo (string) $sapOp === $sapForn ? 'selected' : ''; ?>><?php echo h($nomeOp); ?></option>
+                                                    <?php endforeach; ?>
+                                                </optgroup>
                                             </select>
+                                            <div class="js-fora-bom" style="font-size:.68rem; color:#b35c00;<?php echo $foraBomForn ? '' : ' display:none;'; ?>">⚠️ fora da BOM</div>
                                         </td>
                                     <?php elseif ($sapForn !== ''): ?>
                                         <td title="<?php echo h('SAP ' . $sapForn . ' — fornecedor do pedido. ' . $tituloForn); ?>"><span class="text-truncate-cell"><?php echo h($fornecedoresCadastro[$sapForn] ?? $sapForn); ?></span></td>
@@ -3397,6 +3408,11 @@ $hojePeriodo = new DateTimeImmutable('today');
                     if (!json.ok) { alert(json.erro || 'Não foi possível gravar o fornecedor.'); sel.value = sel.dataset.atual || ''; return; }
                     sel.dataset.atual = sel.value;
                     const td = sel.closest('td');
+                    const avisoFora = td ? td.querySelector('.js-fora-bom') : null;
+                    if (avisoFora) {
+                        const grupo = sel.selectedOptions[0] ? sel.selectedOptions[0].parentElement : null;
+                        avisoFora.style.display = (grupo && grupo.tagName === 'OPTGROUP' && grupo.label.indexOf('Outros') === 0) ? '' : 'none';
+                    }
                     if (td && sel.value !== '') {
                         td.style.background = '';
                         const vazia = sel.querySelector('option[value=""]');
