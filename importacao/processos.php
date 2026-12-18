@@ -385,7 +385,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_to
         exit;
     }
 
-    $stmtAtual = mysqli_prepare($conn, "SELECT status FROM processos WHERE processo = ? LIMIT 1");
+    $stmtAtual = mysqli_prepare($conn, "SELECT status FROM processos WHERE processo = ? ORDER BY (LOWER(TRIM(COALESCE(status, ''))) = 'finalizado'), id LIMIT 1");
     mysqli_stmt_bind_param($stmtAtual, 's', $processoToggle);
     mysqli_stmt_execute($stmtAtual);
     $statusAtual = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtAtual))['status'] ?? 'aberto';
@@ -398,7 +398,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_to
 
     $novoStatus = strtolower(trim($statusAtual)) === 'cancelado' ? 'aberto' : 'cancelado';
 
-    $stmtUpdateProc = mysqli_prepare($conn, "UPDATE processos SET status = ? WHERE processo = ?");
+    $stmtUpdateProc = mysqli_prepare($conn, "UPDATE processos SET status = ? WHERE processo = ? AND LOWER(TRIM(COALESCE(status, ''))) <> 'finalizado'");
     mysqli_stmt_bind_param($stmtUpdateProc, 'ss', $novoStatus, $processoToggle);
     mysqli_stmt_execute($stmtUpdateProc);
     mysqli_stmt_close($stmtUpdateProc);
@@ -469,7 +469,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'toggle_
     if ($processoToggle === '') {
         $mensagens[] = '❌ Processo inválido.';
     } else {
-        $stmtAtual = mysqli_prepare($conn, "SELECT status FROM processos WHERE processo = ? LIMIT 1");
+        $stmtAtual = mysqli_prepare($conn, "SELECT status FROM processos WHERE processo = ? ORDER BY (LOWER(TRIM(COALESCE(status, ''))) = 'finalizado'), id LIMIT 1");
         mysqli_stmt_bind_param($stmtAtual, 's', $processoToggle);
         mysqli_stmt_execute($stmtAtual);
         $statusAtual = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtAtual))['status'] ?? 'aberto';
@@ -480,7 +480,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'toggle_
         } else {
             $novoStatus = strtolower(trim($statusAtual)) === 'cancelado' ? 'aberto' : 'cancelado';
 
-            $stmtUpdateProc = mysqli_prepare($conn, "UPDATE processos SET status = ? WHERE processo = ?");
+            $stmtUpdateProc = mysqli_prepare($conn, "UPDATE processos SET status = ? WHERE processo = ? AND LOWER(TRIM(COALESCE(status, ''))) <> 'finalizado'");
             mysqli_stmt_bind_param($stmtUpdateProc, 'ss', $novoStatus, $processoToggle);
             mysqli_stmt_execute($stmtUpdateProc);
             mysqli_stmt_close($stmtUpdateProc);
@@ -547,10 +547,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'toggle_
 // ---------- Excluir ----------
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'excluir_processo') {
     $idExcluir = (int) ($_POST['id'] ?? 0);
+    $excluiuProc = 0;
     if ($idExcluir > 0) {
-        $stmtExcluir = mysqli_prepare($conn, "DELETE FROM processos WHERE id = ?");
+        // Linha FINALIZADA (entrega confirmada, já lançada no estoque do MRP) não é excluída
+        $stmtExcluir = mysqli_prepare($conn, "DELETE FROM processos WHERE id = ? AND LOWER(TRIM(COALESCE(status, ''))) <> 'finalizado'");
         mysqli_stmt_bind_param($stmtExcluir, 'i', $idExcluir);
         mysqli_stmt_execute($stmtExcluir);
+        $excluiuProc = mysqli_stmt_affected_rows($stmtExcluir) > 0 ? 1 : 0;
         mysqli_stmt_close($stmtExcluir);
     }
     $paginaVolta = (int) ($_POST['pagina_atual'] ?? 1);
@@ -560,7 +563,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'excluir
     $categoriaVolta = (string) ($_POST['categoria_atual'] ?? '');
     $fornecedorVolta = (string) ($_POST['fornecedor_atual'] ?? '');
     $statusVolta = (string) ($_POST['status_atual'] ?? '');
-    header('Location: processos.php?pagina=' . $paginaVolta . '&busca=' . urlencode($buscaVolta) . '&planta=' . urlencode($plantaVolta) . '&componente=' . urlencode($componenteVolta) . '&categoria=' . urlencode($categoriaVolta) . '&fornecedor=' . urlencode($fornecedorVolta) . '&status=' . urlencode($statusVolta) . '&excluido=1');
+    header('Location: processos.php?pagina=' . $paginaVolta . '&busca=' . urlencode($buscaVolta) . '&planta=' . urlencode($plantaVolta) . '&componente=' . urlencode($componenteVolta) . '&categoria=' . urlencode($categoriaVolta) . '&fornecedor=' . urlencode($fornecedorVolta) . '&status=' . urlencode($statusVolta) . '&excluido=' . $excluiuProc);
     exit;
 }
 
@@ -1878,12 +1881,19 @@ if (!empty($codigosPagina)) {
         $hostMrp = getenv('MRP_DB_HOST') ?: '';
         $userMrp = getenv('MRP_DB_USER') ?: '';
         $passMrp = getenv('MRP_DB_PASSWORD') ?: '';
-        if ($hostMrp !== '' && $userMrp !== '' && $passMrp !== '') {
+        // DESEMPENHO: usa a conexão com o MRP que o login (auth.php) já abriu nesta página;
+        // só abre uma nova se ela não existir.
+        $connMrpComp = function_exists('conexaoMrpAuth') ? conexaoMrpAuth() : null;
+        $connMrpCompPropria = false;
+        if ($connMrpComp === null && $hostMrp !== '' && $userMrp !== '' && $passMrp !== '') {
             $connMrpComp = mysqli_init();
             mysqli_options($connMrpComp, MYSQLI_OPT_CONNECT_TIMEOUT, 8);
             mysqli_ssl_set($connMrpComp, null, null, getenv('MRP_DB_SSL_CA') ?: '/etc/ssl/certs/ca-certificates.crt', null, null);
             mysqli_real_connect($connMrpComp, $hostMrp, $userMrp, $passMrp, getenv('MRP_DB_NAME') ?: 'controle_mrp', (int) (getenv('MRP_DB_PORT') ?: 4000), null, MYSQLI_CLIENT_SSL);
             mysqli_set_charset($connMrpComp, 'utf8mb4');
+            $connMrpCompPropria = true;
+        }
+        if ($connMrpComp !== null) {
             $phComp = implode(',', array_fill(0, count($codigosPagina), '?'));
             $stmtComp = mysqli_prepare($connMrpComp, "
                 SELECT TRIM(codigo_componente) AS codigo,
@@ -1899,7 +1909,9 @@ if (!empty($codigosPagina)) {
                 $compradoresBom[$lc['codigo']] = (string) ($lc['comprador'] ?? '');
             }
             mysqli_stmt_close($stmtComp);
-            mysqli_close($connMrpComp);
+            if ($connMrpCompPropria) {
+                mysqli_close($connMrpComp); // a conexão do login continua aberta pro resto da página
+            }
         }
     } catch (Throwable $erroComp) {
         error_log('Busca de comprador na BOM do MRP falhou: ' . $erroComp->getMessage());
@@ -1994,7 +2006,11 @@ if (!empty($codigosPagina)) {
 
         <?php if (isset($_GET['bloq_dono'])): ?><div class="alert alert-warning py-2">🔒 <?php echo htmlspecialchars((string) $_GET['bloq_dono'], ENT_QUOTES, 'UTF-8'); ?></div><?php endif; ?>
         <?php if (isset($_GET['excluido'])): ?>
-            <div class="alert alert-success">✅ Processo excluído.</div>
+            <?php if ($_GET['excluido'] === '0'): ?>
+                <div class="alert alert-warning">🔒 Linha não excluída: ela está Finalizada (entrega já confirmada e lançada no estoque do MRP).</div>
+            <?php else: ?>
+                <div class="alert alert-success">✅ Processo excluído.</div>
+            <?php endif; ?>
         <?php endif; ?>
 
         <?php if (!empty($mensagens)): ?>
