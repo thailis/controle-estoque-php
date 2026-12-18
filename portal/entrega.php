@@ -17,12 +17,19 @@ $nf = null;
 $xml = '';
 $empresaSap = '';
 $linhas = [];
-$valores = ['alo' => [], 'ignorar' => [], 'data_entrega' => $hoje->format('Y-m-d')];
+$valores = ['alo' => [], 'ignorar' => [], 'data_entrega' => $hoje->format('d/m/Y')];
 
 $numeroPost = fn($v): float => (float) str_replace(',', '.', trim((string) $v));
 $dataValida = function (?string $d): ?string {
-    $o = DateTimeImmutable::createFromFormat('!Y-m-d', (string) $d);
-    return $o ? $o->format('Y-m-d') : null;
+    // Datas digitadas como dd/mm/aaaa (campo de texto) ou aaaa-mm-dd
+    $d = trim((string) $d);
+    foreach (['!d/m/Y', '!Y-m-d'] as $formato) {
+        $o = DateTimeImmutable::createFromFormat($formato, $d);
+        if ($o && $o->format(substr($formato, 1)) === $d) {
+            return $o->format('Y-m-d');
+        }
+    }
+    return null;
 };
 
 // Empresa da NF: a do CNPJ emitente entre as do login; com uma empresa só, ela.
@@ -327,7 +334,7 @@ if ($empresas) {
                         <div><div class="ref">Natureza</div><?php echo ph($nf['natureza']); ?></div>
                         <div>
                             <label class="ref d-block" for="data_entrega">Data de entrega na Yapp *</label>
-                            <input type="date" class="form-control form-control-sm" id="data_entrega" name="data_entrega" value="<?php echo ph($valores['data_entrega']); ?>" required>
+                            <span class="d-inline-flex align-items-center gap-1"><input type="text" class="form-control form-control-sm js-data-br" style="width:115px" id="data_entrega" name="data_entrega" value="<?php echo ph($valores['data_entrega']); ?>" placeholder="dd/mm/aaaa" maxlength="10" inputmode="numeric" required><button type="button" class="btn btn-sm btn-outline-secondary js-cal" title="Calendário">📅</button></span>
                         </div>
                     </div>
                 </section>
@@ -362,7 +369,7 @@ if ($empresas) {
                                         Haverá entrega do restante?
                                         <label class="ms-1"><input type="radio" class="js-rest-sim" name="alo[<?php echo ph($n); ?>][<?php echo (int) $k; ?>][rest]" value="1" <?php echo ($a['rest'] ?? '') === '1' ? 'checked' : ''; ?>> Sim</label>
                                         <label class="ms-1"><input type="radio" name="alo[<?php echo ph($n); ?>][<?php echo (int) $k; ?>][rest]" value="0" <?php echo ($a['rest'] ?? '') === '0' ? 'checked' : ''; ?>> Não</label>
-                                        <span class="js-prev ms-2" style="display:none">previsão <input type="date" class="form-control form-control-sm d-inline-block" style="width:auto" name="alo[<?php echo ph($n); ?>][<?php echo (int) $k; ?>][prev]" value="<?php echo ph($a['prev'] ?? ''); ?>"></span>
+                                        <span class="js-prev ms-2" style="display:none">previsão <input type="text" class="form-control form-control-sm d-inline-block js-data-br" style="width:115px" name="alo[<?php echo ph($n); ?>][<?php echo (int) $k; ?>][prev]" value="<?php echo ph($a['prev'] ?? ''); ?>" placeholder="dd/mm/aaaa" maxlength="10" inputmode="numeric"> <button type="button" class="btn btn-sm btn-outline-secondary js-cal" title="Calendário">📅</button></span>
                                     </span>
                                     <button type="button" class="btn btn-sm btn-link text-danger js-remover" title="Remover esta divisão">✕</button>
                                 </div>
@@ -403,6 +410,32 @@ if ($empresas) {
         <?php endif; ?>
     </main>
     <script>
+    (function () {
+        // Datas sempre dd/mm/aaaa (o campo de data do navegador segue o idioma do Chrome)
+        document.addEventListener('input', (ev) => {
+            if (!ev.target.classList || !ev.target.classList.contains('js-data-br')) return;
+            const d = ev.target.value.replace(/\D/g, '').slice(0, 8);
+            ev.target.value = d.length > 4 ? d.slice(0, 2) + '/' + d.slice(2, 4) + '/' + d.slice(4) : (d.length > 2 ? d.slice(0, 2) + '/' + d.slice(2) : d);
+        });
+        document.addEventListener('click', (ev) => {
+            const btn = ev.target.closest && ev.target.closest('.js-cal');
+            if (!btn) return;
+            const campo = btn.previousElementSibling;
+            const oculto = document.createElement('input');
+            oculto.type = 'date';
+            oculto.style.cssText = 'position:fixed;opacity:0;width:1px;height:1px;left:' + btn.getBoundingClientRect().left + 'px;top:' + btn.getBoundingClientRect().bottom + 'px';
+            const m = campo.value.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+            if (m) oculto.value = m[3] + '-' + m[2] + '-' + m[1];
+            document.body.appendChild(oculto);
+            oculto.addEventListener('change', () => {
+                const p = oculto.value.split('-');
+                if (p.length === 3) { campo.value = p[2] + '/' + p[1] + '/' + p[0]; campo.dispatchEvent(new Event('input', { bubbles: true })); }
+                oculto.remove();
+            });
+            oculto.addEventListener('blur', () => setTimeout(() => oculto.remove(), 300));
+            if (oculto.showPicker) { oculto.showPicker(); } else { oculto.focus(); oculto.click(); }
+        });
+    })();
     (function () {
         const form = document.getElementById('form-entrega');
         if (!form) return;
@@ -449,7 +482,7 @@ if ($empresas) {
                 alo.querySelector('.js-rest').style.display = parcial ? '' : 'none';
                 const mostrarPrev = parcial && alo.querySelector('.js-rest-sim').checked;
                 alo.querySelector('.js-prev').style.display = mostrarPrev ? '' : 'none';
-                alo.querySelector('.js-prev input').required = mostrarPrev;
+                alo.querySelector('.js-prev .js-data-br').required = mostrarPrev;
             });
             const s = bloco.querySelector('.js-soma');
             if (ignorado) { s.textContent = ''; return; }
@@ -481,7 +514,7 @@ if ($empresas) {
                 novo.querySelector('.js-linha').dataset.sel = '';
                 novo.querySelector('.js-qtd').value = '';
                 novo.querySelectorAll('input[type=radio]').forEach((r) => { r.checked = false; });
-                novo.querySelector('.js-prev input').value = '';
+                novo.querySelector('.js-prev .js-data-br').value = '';
                 montarOpcoes(novo);
                 bloco.querySelector('.js-alos').appendChild(novo);
                 atualizar(bloco);
