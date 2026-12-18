@@ -645,6 +645,13 @@ try {
                     $linhaRef['status'] = 'ok';
                 }
 
+                // DESEMPENHO: componente que não vai aparecer no filtro escolhido não precisa da
+                // simulação de 12 meses (ela só alimenta a coluna Comprar e o "Planejar").
+                // Só "ok" pode virar "planejar" depois daqui — por isso Todos/Planejar/OK calculam tudo.
+                if (!in_array($statusFiltro, ['todos', 'planejar', 'ok'], true) && $linhaRef['status'] !== $statusFiltro) {
+                    continue;
+                }
+
                 // (2) Data/quantidade sugerida (horizonte largo), só pra mostrar quando
                 // fizer sentido (crítico ou atenção) — não muda o status, só informa. Usa a
                 // mesma função do Planejamento de Compras, pegando a primeira parcela.
