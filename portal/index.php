@@ -44,6 +44,7 @@ if ($saps) {
             FROM programacao p
             LEFT JOIN (SELECT TRIM(codigo_componente) AS c, MAX(UPPER(TRIM(fornecedor))) AS f
                        FROM bomnova WHERE fornecedor IS NOT NULL AND TRIM(fornecedor) <> ''
+                         AND TRIM(codigo_componente) NOT IN (SELECT TRIM(codigo_componente) FROM componente_fornecedor_alt)
                        GROUP BY TRIM(codigo_componente)
                        HAVING COUNT(DISTINCT UPPER(TRIM(fornecedor))) = 1) bu ON bu.c = TRIM(p.codigo_componente)
             LEFT JOIN fornecedores fa ON p.fornecedor_sap IS NULL AND UPPER(TRIM(fa.nome_bom)) = bu.f

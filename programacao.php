@@ -2283,6 +2283,9 @@ if ($resForn) {
 //   2) componente com UM fornecedor só na BOM, cadastrado (Nome na BOM) → ele.
 // Com 2+ fornecedores na BOM (ex.: "GRAMPA, MASTERKRAFT") fica em branco: escolher na lista.
 $temFornecedorSap = tabelaTemColunaMrp($conn, 'programacao', 'fornecedor_sap');
+// Fornecedores alternativos (fornecedores_alternativos.php): componente com alternativo
+// não é preenchido sozinho — o pedido escolhe entre o da BOM e os alternativos.
+$temFornAlt = tabelaTemColunaMrp($conn, 'componente_fornecedor_alt', 'fornecedor_sap');
 $qtdEscolherFornecedor = 0;
 if ($temFornecedorSap) {
     try {
@@ -2301,7 +2304,7 @@ if ($temFornecedorSap) {
             JOIN (SELECT bu.c, MAX(TRIM(f.sap)) AS sap
                   FROM (SELECT TRIM(codigo_componente) AS c, MAX(UPPER(TRIM(fornecedor))) AS nome
                         FROM bomnova
-                        WHERE fornecedor IS NOT NULL AND TRIM(fornecedor) <> ''
+                        WHERE fornecedor IS NOT NULL AND TRIM(fornecedor) <> ''" . ($temFornAlt ? " AND TRIM(codigo_componente) NOT IN (SELECT TRIM(codigo_componente) FROM componente_fornecedor_alt)" : "") . "
                         GROUP BY TRIM(codigo_componente)
                         HAVING COUNT(DISTINCT UPPER(TRIM(fornecedor))) = 1) bu
                   JOIN fornecedores f ON UPPER(TRIM(f.nome_bom)) = bu.nome AND TRIM(COALESCE(f.sap, '')) <> ''
@@ -2320,6 +2323,33 @@ if ($temFornecedorSap) {
         $qtdEscolherFornecedor = 0;
     }
 }
+
+// Lista do filtro de fornecedor: cada nome separado (célula antiga "A, B" vira A e B),
+// mais os fornecedores alternativos e os que já estão nos pedidos (pelo Nome na BOM).
+$nomesFiltroForn = [];
+foreach ($fornecedoresDisponiveis as $fdisp) {
+    foreach (preg_split('/\s*[,;]\s*/u', (string) $fdisp) as $nomeFd) {
+        $nomeFd = trim($nomeFd);
+        if ($nomeFd !== '') { $nomesFiltroForn[mb_strtoupper($nomeFd, 'UTF-8')] = $nomeFd; }
+    }
+}
+if ($temFornecedorSap) {
+    try {
+        $resNomesPed = mysqli_query($conn, "
+            SELECT DISTINCT TRIM(f.nome_bom) AS n FROM fornecedores f
+            WHERE TRIM(COALESCE(f.nome_bom, '')) <> ''
+              AND (TRIM(f.sap) IN (SELECT TRIM(fornecedor_sap) FROM programacao WHERE TRIM(COALESCE(fornecedor_sap, '')) <> '')"
+              . ($temFornAlt ? " OR TRIM(f.sap) IN (SELECT TRIM(fornecedor_sap) FROM componente_fornecedor_alt)" : '') . ")
+        ");
+        while ($resNomesPed && ($np = mysqli_fetch_assoc($resNomesPed))) {
+            $nomesFiltroForn[mb_strtoupper((string) $np['n'], 'UTF-8')] = (string) $np['n'];
+        }
+    } catch (Throwable $e) {
+        // segue só com os nomes da BOM
+    }
+}
+ksort($nomesFiltroForn);
+$fornecedoresDisponiveis = array_values($nomesFiltroForn);
 
 $condicoes = [];
 $params = [];
@@ -2426,6 +2456,15 @@ if ($fornecedorFiltro === '__escolher__') {
         // (sem Processo: linha de importação não usa o Portal)
         $condicoes[] = "COALESCE(p.atendido, 0) = 0 AND TRIM(COALESCE(p.po, '')) <> '' AND TRIM(COALESCE(p.processo, '')) = '' AND TRIM(COALESCE(p.fornecedor_sap, '')) = ''";
     }
+} elseif ($fornecedorFiltro !== '' && $temFornecedorSap) {
+    // Pelo fornecedor do PEDIDO (quem tem esse Nome na BOM no cadastro); linha ainda sem
+    // fornecedor: pela BOM (aceita célula antiga "A, B")
+    $condicoes[] = "(TRIM(COALESCE(p.fornecedor_sap, '')) IN (SELECT TRIM(fz.sap) FROM fornecedores fz WHERE UPPER(TRIM(fz.nome_bom)) = UPPER(?))
+        OR (TRIM(COALESCE(p.fornecedor_sap, '')) = '' AND EXISTS (SELECT 1 FROM bomnova b2 WHERE TRIM(b2.codigo_componente) = TRIM(p.codigo_componente)
+            AND CONCAT(',', REPLACE(REPLACE(UPPER(b2.fornecedor), ' ', ''), ';', ','), ',') LIKE CONCAT('%,', REPLACE(UPPER(?), ' ', ''), ',%'))))";
+    $params[] = $fornecedorFiltro;
+    $params[] = $fornecedorFiltro;
+    $tipos .= 'ss';
 } elseif ($fornecedorFiltro !== '') {
     $condicoes[] = "EXISTS (SELECT 1 FROM bomnova b2 WHERE TRIM(b2.codigo_componente) = TRIM(p.codigo_componente) AND TRIM(b2.fornecedor) = ?)";
     $params[] = $fornecedorFiltro;
@@ -2631,6 +2670,18 @@ if ($temFornecedorSap && !empty($rows)) {
         mysqli_stmt_close($stmtForn);
     }
 }
+if ($temFornecedorSap && $temFornAlt && !empty($codigosForn ?? [])) {
+    $phAlt = implode(',', array_fill(0, count($codigosForn), '?'));
+    $stmtAlt = mysqli_prepare($conn, "SELECT TRIM(codigo_componente) AS c, TRIM(fornecedor_sap) AS s FROM componente_fornecedor_alt WHERE TRIM(codigo_componente) IN ($phAlt)");
+    mysqli_stmt_bind_param($stmtAlt, str_repeat('s', count($codigosForn)), ...$codigosForn);
+    mysqli_stmt_execute($stmtAlt);
+    foreach (mysqli_fetch_all(mysqli_stmt_get_result($stmtAlt), MYSQLI_ASSOC) as $alt) {
+        if (isset($fornecedoresCadastro[$alt['s']])) {
+            $opcoesFornecedor[$alt['c']][$alt['s']] = $fornecedoresCadastro[$alt['s']];
+        }
+    }
+    mysqli_stmt_close($stmtAlt);
+}
 
 // Período: começa a produzir = chegada − Transit Time − Lead Time (Parâmetros de Compra).
 // Pendente → Checar (30 dias antes de produzir, por 5 dias: confirmar ou alterar) →
@@ -2768,6 +2819,7 @@ $hojePeriodo = new DateTimeImmutable('today');
                 <button type="button" class="btn btn-sm btn-outline-primary btn-painel" data-painel="importar">📥 Importar CSV</button>
                 <button type="button" class="btn btn-sm btn-outline-success btn-painel" data-painel="lote">✔️ Em lote (Processo/PO)</button>
                 <button type="button" class="btn btn-sm btn-outline-secondary btn-painel" data-painel="novo">➕ Nova programação</button>
+                <a class="btn btn-sm btn-outline-secondary" href="fornecedores_alternativos.php" title="Quem mais pode fornecer cada componente, além do fornecedor da BOM">🔁 Fornecedores alternativos</a>
                 <div class="ms-auto">
                 <form method="POST" class="m-0" title="Traz da Importação os processos em aberto com Estoque = Sim. Precisa ter Processo e PO. Mesmo componente + processo + PO já na Programação = não duplica, só atualiza quantidade, preço, moeda e planta (linha Atendida não muda). Componente em outro processo/PO = cria linha nova (data = ETA prevista no Follow)." onsubmit="return confirm('Sincronizar com os Processos em aberto (Estoque = Sim)? Linhas que já existem (mesmo componente + processo + PO) não são duplicadas — só atualizadas.');">
                     <input type="hidden" name="acao" value="sincronizar_processos">
