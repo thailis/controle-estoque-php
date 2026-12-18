@@ -3147,8 +3147,10 @@ $hojePeriodo = new DateTimeImmutable('today');
                                     <?php if (!$temFornecedorSap): ?>
                                         <td title="<?php echo h($row['fornecedores'] ?? ''); ?>"><span class="text-truncate-cell"><?php echo h($row['fornecedores'] ?? ''); ?></span></td>
                                     <?php elseif ($mostraListaForn): ?>
-                                        <td title="<?php echo h(($sapForn === '' ? 'Escolha o fornecedor deste pedido. ' : 'SAP ' . $sapForn . ' — fornecedor do pedido' . ($foraBomForn ? ' (fora da BOM)' : '') . '. ') . $tituloForn); ?>" style="<?php echo $sapForn === '' ? 'background:#fff3cd;' : ''; ?>">
-                                            <select class="form-select form-select-sm js-fornecedor" data-id="<?php echo $idLinha; ?>" data-atual="<?php echo h($sapForn); ?>" style="font-size:.75rem; padding:1px 22px 1px 4px;">
+                                        <?php // Com fornecedor: só o nome (duplo clique abre a lista). Sem: lista amarela pra escolher. ?>
+                                        <td class="<?php echo $sapForn !== '' ? 'js-forn-trocar' : ''; ?>" title="<?php echo h(($sapForn === '' ? 'Escolha o fornecedor deste pedido. ' : 'SAP ' . $sapForn . ' — fornecedor do pedido' . ($foraBomForn ? ' (fora da BOM)' : '') . '. Duplo clique para trocar. ') . $tituloForn); ?>" style="<?php echo $sapForn === '' ? 'background:#fff3cd;' : ''; ?>">
+                                            <?php if ($sapForn !== ''): ?><span class="text-truncate-cell js-forn-texto"><?php echo h($fornecedoresCadastro[$sapForn] ?? $sapForn); ?></span><?php endif; ?>
+                                            <select class="form-select form-select-sm js-fornecedor" data-id="<?php echo $idLinha; ?>" data-atual="<?php echo h($sapForn); ?>" style="font-size:.75rem; padding:1px 22px 1px 4px;"<?php echo $sapForn !== '' ? ' hidden' : ''; ?>>
                                                 <?php if ($sapForn === ''): ?><option value="">⚠️ Escolha…</option><?php endif; ?>
                                                 <?php if (!empty($opcoesBomForn)): ?>
                                                     <optgroup label="Na BOM">
@@ -3417,6 +3419,17 @@ $hojePeriodo = new DateTimeImmutable('today');
                         td.style.background = '';
                         const vazia = sel.querySelector('option[value=""]');
                         if (vazia) vazia.remove();
+                        // Volta a mostrar só o nome (duplo clique abre a lista de novo)
+                        let texto = td.querySelector('.js-forn-texto');
+                        if (!texto) {
+                            texto = document.createElement('span');
+                            texto.className = 'text-truncate-cell js-forn-texto';
+                            td.insertBefore(texto, sel);
+                        }
+                        texto.textContent = sel.selectedOptions[0] ? sel.selectedOptions[0].textContent.trim() : '';
+                        texto.hidden = false;
+                        sel.hidden = true;
+                        td.classList.add('js-forn-trocar');
                     }
                     if (json.outras > 0) {
                         alert(json.aviso);
@@ -3426,6 +3439,32 @@ $hojePeriodo = new DateTimeImmutable('today');
                 })
                 .catch(() => { alert('Erro de conexão ao gravar o fornecedor.'); sel.value = sel.dataset.atual || ''; })
                 .finally(() => { sel.disabled = false; });
+        });
+    </script>
+    <script>
+        // Fornecedor já definido: duplo clique troca o nome pela lista; sair sem trocar volta o nome
+        document.addEventListener('dblclick', function (e) {
+            const td = e.target.closest('td.js-forn-trocar');
+            if (!td) return;
+            const sel = td.querySelector('select.js-fornecedor');
+            const texto = td.querySelector('.js-forn-texto');
+            if (!sel || !sel.hidden) return;
+            if (texto) texto.hidden = true;
+            sel.hidden = false;
+            sel.focus();
+        });
+        document.addEventListener('focusout', function (e) {
+            const sel = e.target.closest ? e.target.closest('select.js-fornecedor') : null;
+            if (!sel) return;
+            const td = sel.closest('td.js-forn-trocar');
+            const texto = td ? td.querySelector('.js-forn-texto') : null;
+            if (!texto) return;
+            setTimeout(() => {
+                if (sel.disabled || document.activeElement === sel) return;
+                sel.value = sel.dataset.atual || sel.value;
+                sel.hidden = true;
+                texto.hidden = false;
+            }, 150);
         });
     </script>
     <script>
