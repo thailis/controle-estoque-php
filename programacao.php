@@ -1788,7 +1788,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_ed
     $campo = (string) ($_POST['campo'] ?? '');
     $valor = trim((string) ($_POST['valor'] ?? ''));
 
-    $camposAceitos = ['data', 'quantidade', 'po', 'processo', 'preco', 'moeda', 'data_recebida', 'quantidade_recebida', 'planta', 'codigo_componente'];
+    $camposAceitos = ['data', 'quantidade', 'po', 'processo', 'preco', 'moeda', 'data_recebida', 'quantidade_recebida', 'planta', 'codigo_componente', 'fornecedor_sap'];
     if ($id <= 0 || !in_array($campo, $camposAceitos, true)) {
         echo json_encode(['ok' => false, 'erro' => 'Requisição inválida.']);
         exit;
@@ -1807,7 +1807,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_ed
     // Preço, Data Recebida e Quantidade Recebida não afetam o estoque (não têm a
     // mesma trava de "atendido" que Processo/Data/Quantidade têm), então podem ser
     // editados a qualquer momento, mesmo com o item já atendido.
-    $camposComTravaAtendido = ['po', 'processo', 'data', 'quantidade', 'codigo_componente'];
+    $camposComTravaAtendido = ['po', 'processo', 'data', 'quantidade', 'codigo_componente', 'fornecedor_sap'];
     if (in_array($campo, $camposComTravaAtendido, true) && (int) $item['atendido'] === 1) {
         echo json_encode(['ok' => false, 'erro' => '🔒 Linha Atendida (finalizada) — não pode ser editada.']);
         exit;
@@ -1845,6 +1845,58 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_ed
         mysqli_stmt_execute($stmt);
         mysqli_stmt_close($stmt);
         echo json_encode(['ok' => true, 'exibido' => $codBom, 'recarregar' => true]);
+        exit;
+    }
+
+    if ($campo === 'fornecedor_sap') {
+        // Fornecedor do PEDIDO (código SAP do cadastro de fornecedores). É ele que o
+        // Portal do Fornecedor usa. A mesma PO fica toda com o mesmo fornecedor.
+        if (!tabelaTemColunaMrp($conn, 'programacao', 'fornecedor_sap')) {
+            echo json_encode(['ok' => false, 'erro' => 'A coluna fornecedor_sap ainda não existe na Programação (rode o SQL).']);
+            exit;
+        }
+        $nomeFornNovo = '';
+        if ($valor !== '') {
+            $stmtFc = mysqli_prepare($conn, "SELECT TRIM(sap) AS sap, TRIM(COALESCE(company, '')) AS company FROM fornecedores WHERE TRIM(sap) = ? LIMIT 1");
+            mysqli_stmt_bind_param($stmtFc, 's', $valor);
+            mysqli_stmt_execute($stmtFc);
+            $fornNovo = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtFc));
+            mysqli_stmt_close($stmtFc);
+            if (!$fornNovo) {
+                echo json_encode(['ok' => false, 'erro' => 'Fornecedor ' . $valor . ' não está no cadastro de fornecedores.']);
+                exit;
+            }
+            $valor = (string) $fornNovo['sap'];
+            $nomeFornNovo = $fornNovo['company'] !== '' ? $fornNovo['company'] : $valor;
+        }
+        $sapGravar = $valor !== '' ? $valor : null;
+        $stmt = mysqli_prepare($conn, "UPDATE programacao SET fornecedor_sap = ? WHERE id = ?");
+        mysqli_stmt_bind_param($stmt, 'si', $sapGravar, $id);
+        mysqli_stmt_execute($stmt);
+        mysqli_stmt_close($stmt);
+
+        $outrasForn = 0;
+        $poForn = '';
+        if ($sapGravar !== null && !(function_exists('ehProducao') && ehProducao())) {
+            $stmtPoF = mysqli_prepare($conn, "SELECT TRIM(COALESCE(po, '')) AS po FROM programacao WHERE id = ?");
+            mysqli_stmt_bind_param($stmtPoF, 'i', $id);
+            mysqli_stmt_execute($stmtPoF);
+            $poForn = (string) (mysqli_fetch_assoc(mysqli_stmt_get_result($stmtPoF))['po'] ?? '');
+            mysqli_stmt_close($stmtPoF);
+            if ($poForn !== '') {
+                $stmtMesmaPo = mysqli_prepare($conn, "UPDATE programacao SET fornecedor_sap = ? WHERE TRIM(COALESCE(po, '')) = ? AND id <> ? AND (fornecedor_sap IS NULL OR TRIM(fornecedor_sap) <> ?)");
+                mysqli_stmt_bind_param($stmtMesmaPo, 'ssis', $sapGravar, $poForn, $id, $sapGravar);
+                mysqli_stmt_execute($stmtMesmaPo);
+                $outrasForn = max(0, mysqli_stmt_affected_rows($stmtMesmaPo));
+                mysqli_stmt_close($stmtMesmaPo);
+            }
+        }
+        echo json_encode([
+            'ok' => true,
+            'exibido' => $nomeFornNovo,
+            'outras' => $outrasForn,
+            'aviso' => $outrasForn > 0 ? 'Outras ' . $outrasForn . ' linha(s) da PO ' . $poForn . ' também passaram para ' . $nomeFornNovo . ' (a mesma PO fica com o mesmo fornecedor).' : '',
+        ]);
         exit;
     }
 
@@ -2224,6 +2276,51 @@ if ($resForn) {
     }
 }
 
+// ---------- Fornecedor da linha (coluna fornecedor_sap) ----------
+// O PEDIDO define o fornecedor (é ele que o Portal do Fornecedor usa). A cada
+// carregamento, as linhas PENDENTES ainda sem fornecedor são preenchidas sozinhas:
+//   1) mesma PO de uma linha que já tem fornecedor → o mesmo fornecedor;
+//   2) componente com UM fornecedor só na BOM, cadastrado (Nome na BOM) → ele.
+// Com 2+ fornecedores na BOM (ex.: "GRAMPA, MASTERKRAFT") fica em branco: escolher na lista.
+$temFornecedorSap = tabelaTemColunaMrp($conn, 'programacao', 'fornecedor_sap');
+$qtdEscolherFornecedor = 0;
+if ($temFornecedorSap) {
+    try {
+        mysqli_query($conn, "
+            UPDATE programacao p
+            JOIN (SELECT TRIM(po) AS po, MAX(TRIM(fornecedor_sap)) AS f
+                  FROM programacao
+                  WHERE TRIM(COALESCE(po, '')) <> '' AND TRIM(COALESCE(fornecedor_sap, '')) <> ''
+                  GROUP BY TRIM(po)
+                  HAVING COUNT(DISTINCT TRIM(fornecedor_sap)) = 1) x ON x.po = TRIM(p.po)
+            SET p.fornecedor_sap = x.f
+            WHERE TRIM(COALESCE(p.fornecedor_sap, '')) = '' AND COALESCE(p.atendido, 0) = 0
+        ");
+        mysqli_query($conn, "
+            UPDATE programacao p
+            JOIN (SELECT bu.c, MAX(TRIM(f.sap)) AS sap
+                  FROM (SELECT TRIM(codigo_componente) AS c, MAX(UPPER(TRIM(fornecedor))) AS nome
+                        FROM bomnova
+                        WHERE fornecedor IS NOT NULL AND TRIM(fornecedor) <> ''
+                        GROUP BY TRIM(codigo_componente)
+                        HAVING COUNT(DISTINCT UPPER(TRIM(fornecedor))) = 1) bu
+                  JOIN fornecedores f ON UPPER(TRIM(f.nome_bom)) = bu.nome AND TRIM(COALESCE(f.sap, '')) <> ''
+                  GROUP BY bu.c
+                  HAVING COUNT(DISTINCT TRIM(f.sap)) = 1) x ON x.c = TRIM(p.codigo_componente)
+            SET p.fornecedor_sap = x.sap
+            WHERE TRIM(COALESCE(p.fornecedor_sap, '')) = '' AND COALESCE(p.atendido, 0) = 0
+        ");
+    } catch (Throwable $erroAutoForn) {
+        error_log('Programação: preenchimento automático do fornecedor: ' . $erroAutoForn->getMessage());
+    }
+    try {
+        $resEscolher = mysqli_query($conn, "SELECT COUNT(*) AS n FROM programacao WHERE COALESCE(atendido, 0) = 0 AND TRIM(COALESCE(po, '')) <> '' AND TRIM(COALESCE(fornecedor_sap, '')) = ''");
+        $qtdEscolherFornecedor = (int) (mysqli_fetch_assoc($resEscolher)['n'] ?? 0);
+    } catch (Throwable $e) {
+        $qtdEscolherFornecedor = 0;
+    }
+}
+
 $condicoes = [];
 $params = [];
 $tipos = '';
@@ -2245,6 +2342,10 @@ if ($busca !== '') {
     if (!empty($termosBusca)) {
         $camposProg = ["p.codigo_componente", "p.po", "p.processo", "p.planta", "p.moeda", "DATE_FORMAT(p.data, '%d/%m/%Y')"];
         if (programacaoTemCriadoPor($conn)) { $camposProg[] = 'p.criado_por'; }
+        if ($temFornecedorSap) {
+            $camposProg[] = 'p.fornecedor_sap';
+            $camposProg[] = '(SELECT MAX(fz.company) FROM fornecedores fz WHERE TRIM(fz.sap) = TRIM(p.fornecedor_sap))';
+        }
         $camposBom = [];
         foreach (['descricao', 'pn', 'fornecedor', 'comprador'] as $colBomBusca) {
             if (tabelaTemColunaMrp($conn, 'bomnova', $colBomBusca)) { $camposBom[] = 'bb.' . $colBomBusca; }
@@ -2319,7 +2420,12 @@ if ($syncFiltro !== '') {
     $porPagina = 500; // mostra tudo numa página só
 }
 
-if ($fornecedorFiltro !== '') {
+if ($fornecedorFiltro === '__escolher__') {
+    // Pendentes com PO e sem fornecedor definido no pedido
+    if ($temFornecedorSap) {
+        $condicoes[] = "COALESCE(p.atendido, 0) = 0 AND TRIM(COALESCE(p.po, '')) <> '' AND TRIM(COALESCE(p.fornecedor_sap, '')) = ''";
+    }
+} elseif ($fornecedorFiltro !== '') {
     $condicoes[] = "EXISTS (SELECT 1 FROM bomnova b2 WHERE TRIM(b2.codigo_componente) = TRIM(p.codigo_componente) AND TRIM(b2.fornecedor) = ?)";
     $params[] = $fornecedorFiltro;
     $tipos .= 's';
@@ -2459,6 +2565,7 @@ $sql = "SELECT $colOrdemPedido, p.id, p.codigo_componente, p.po, p.processo, p.p
                p.preco, p.moeda, p.data_recebida, p.quantidade_recebida,
                " . (programacaoTemColunasSync($conn) ? "p.origem, p.sync_em, p.sync_acao" : "NULL AS origem, NULL AS sync_em, NULL AS sync_acao") . ",
                " . (programacaoTemCriadoPor($conn) ? "p.criado_por" : "NULL AS criado_por") . ",
+               " . ($temFornecedorSap ? "TRIM(COALESCE(p.fornecedor_sap, '')) AS fornecedor_sap" : "'' AS fornecedor_sap") . ",
                bg.descricao, bg.fornecedores, bg.pn
         FROM programacao p
         LEFT JOIN (
@@ -2485,6 +2592,43 @@ $result = mysqli_stmt_get_result($stmt);
 $rows = [];
 while ($row = mysqli_fetch_assoc($result)) {
     $rows[] = $row;
+}
+
+// Fornecedores possíveis de cada componente da página: nomes da BOM (vários na mesma
+// célula separados por vírgula ou ponto e vírgula) ligados ao cadastro pelo Nome na BOM.
+$fornecedoresCadastro = [];          // sap => nome (company)
+$opcoesFornecedor = [];              // componente => [sap => nome]
+$nomesSemCadastroFornecedor = [];    // componente => [nome da BOM sem cadastro => true]
+if ($temFornecedorSap && !empty($rows)) {
+    $sapPorNomeBom = [];
+    $resFc = mysqli_query($conn, "SELECT TRIM(sap) AS sap, TRIM(COALESCE(company, '')) AS company, UPPER(TRIM(COALESCE(nome_bom, ''))) AS nome FROM fornecedores WHERE sap IS NOT NULL AND TRIM(sap) <> ''");
+    while ($resFc && ($fc = mysqli_fetch_assoc($resFc))) {
+        $fornecedoresCadastro[$fc['sap']] = $fc['company'] !== '' ? $fc['company'] : $fc['sap'];
+        if ($fc['nome'] !== '') {
+            $sapPorNomeBom[$fc['nome']][] = $fc['sap'];
+        }
+    }
+    $codigosForn = array_values(array_unique(array_filter(array_map(fn($r) => trim((string) ($r['codigo_componente'] ?? '')), $rows))));
+    if (!empty($codigosForn)) {
+        $phForn = implode(',', array_fill(0, count($codigosForn), '?'));
+        $stmtForn = mysqli_prepare($conn, "SELECT DISTINCT TRIM(codigo_componente) AS c, TRIM(fornecedor) AS f FROM bomnova WHERE TRIM(codigo_componente) IN ($phForn) AND fornecedor IS NOT NULL AND TRIM(fornecedor) <> ''");
+        mysqli_stmt_bind_param($stmtForn, str_repeat('s', count($codigosForn)), ...$codigosForn);
+        mysqli_stmt_execute($stmtForn);
+        foreach (mysqli_fetch_all(mysqli_stmt_get_result($stmtForn), MYSQLI_ASSOC) as $bf) {
+            foreach (preg_split('/\s*[,;]\s*/u', (string) $bf['f']) as $nomeF) {
+                $nomeF = mb_strtoupper(trim($nomeF), 'UTF-8');
+                if ($nomeF === '') { continue; }
+                if (isset($sapPorNomeBom[$nomeF])) {
+                    foreach ($sapPorNomeBom[$nomeF] as $sapF) {
+                        $opcoesFornecedor[$bf['c']][$sapF] = $fornecedoresCadastro[$sapF];
+                    }
+                } else {
+                    $nomesSemCadastroFornecedor[$bf['c']][$nomeF] = true;
+                }
+            }
+        }
+        mysqli_stmt_close($stmtForn);
+    }
 }
 
 // Período: começa a produzir = chegada − Transit Time − Lead Time (Parâmetros de Compra).
@@ -2770,6 +2914,9 @@ $hojePeriodo = new DateTimeImmutable('today');
         <?php if (isset($_GET['excluido'])): ?>
             <div class="alert alert-success py-2">✅ Programação excluída.</div>
         <?php endif; ?>
+        <?php if ($temFornecedorSap && $qtdEscolherFornecedor > 0 && $fornecedorFiltro !== '__escolher__'): ?>
+            <div class="alert alert-warning py-2">⚠️ <strong><?php echo $qtdEscolherFornecedor; ?></strong> linha(s) pendente(s) com PO <strong>sem fornecedor</strong> definido — componente com 2 ou mais fornecedores na BOM, ou fornecedor sem "Nome na BOM" no cadastro. Essas linhas não aparecem no Portal do Fornecedor. <a class="alert-link" href="programacao.php?filtro=pendente&mes=&fornecedor=__escolher__">Escolher o fornecedor</a></div>
+        <?php endif; ?>
 
         <datalist id="lista_componentes">
             <?php foreach ($componentesDisponiveis as $c): ?>
@@ -2793,6 +2940,9 @@ $hojePeriodo = new DateTimeImmutable('today');
                 <div class="col-auto">
                     <select name="fornecedor" class="form-select form-select-sm" onchange="this.form.submit()">
                         <option value="">Todos os fornecedores</option>
+                        <?php if ($temFornecedorSap): ?>
+                            <option value="__escolher__" <?php echo $fornecedorFiltro === '__escolher__' ? 'selected' : ''; ?>>⚠️ Escolher fornecedor (<?php echo $qtdEscolherFornecedor; ?>)</option>
+                        <?php endif; ?>
                         <?php foreach ($fornecedoresDisponiveis as $f): ?>
                             <option value="<?php echo h($f); ?>" <?php echo $fornecedorFiltro === $f ? 'selected' : ''; ?>><?php echo h($f); ?></option>
                         <?php endforeach; ?>
@@ -2872,7 +3022,7 @@ $hojePeriodo = new DateTimeImmutable('today');
                             <th title="Onde o material vai ser recebido">Planta</th>
                             <th>Componente</th>
                             <th>Descrição</th>
-                            <th class="text-start">Fornecedor</th>
+                            <th class="text-start" title="Fornecedor do pedido (é o que aparece no Portal do Fornecedor). Um fornecedor só na BOM: preenchido sozinho. Dois ou mais: escolha na lista. A mesma PO fica toda com o mesmo fornecedor.">Fornecedor</th>
                             <th class="text-end">Preço</th>
                             <th>Moeda</th>
                             <th class="text-center">Data</th>
@@ -2980,7 +3130,35 @@ $hojePeriodo = new DateTimeImmutable('today');
                                         <?php endif; ?>
                                     ><strong><?php echo h($row['codigo_componente'] ?? ''); ?></strong></td>
                                     <td title="<?php echo h($row['descricao'] ?? ''); ?>"><span class="text-truncate-cell"><?php echo h($row['descricao'] ?? ''); ?></span></td>
-                                    <td title="<?php echo h($row['fornecedores'] ?? ''); ?>"><span class="text-truncate-cell"><?php echo h($row['fornecedores'] ?? ''); ?></span></td>
+                                    <?php
+                                        $compForn = trim((string) ($row['codigo_componente'] ?? ''));
+                                        $sapForn = trim((string) ($row['fornecedor_sap'] ?? ''));
+                                        $opcoesForn = $opcoesFornecedor[$compForn] ?? [];
+                                        if ($sapForn !== '' && !isset($opcoesForn[$sapForn])) {
+                                            $opcoesForn[$sapForn] = $fornecedoresCadastro[$sapForn] ?? $sapForn;
+                                        }
+                                        $semCadForn = array_keys($nomesSemCadastroFornecedor[$compForn] ?? []);
+                                        $tituloForn = 'Na BOM: ' . (trim((string) ($row['fornecedores'] ?? '')) !== '' ? $row['fornecedores'] : '—')
+                                            . (!empty($semCadForn) ? ' • sem cadastro (Portal → Nome na BOM): ' . implode(', ', $semCadForn) : '');
+                                        $podeEscolherForn = $temFornecedorSap && $podeEditarLinha && ehComprador();
+                                        $mostraListaForn = $podeEscolherForn && ($sapForn === '' ? count($opcoesForn) >= 1 : count($opcoesForn) >= 2);
+                                    ?>
+                                    <?php if (!$temFornecedorSap): ?>
+                                        <td title="<?php echo h($row['fornecedores'] ?? ''); ?>"><span class="text-truncate-cell"><?php echo h($row['fornecedores'] ?? ''); ?></span></td>
+                                    <?php elseif ($mostraListaForn): ?>
+                                        <td title="<?php echo h(($sapForn === '' ? 'Escolha o fornecedor deste pedido. ' : 'SAP ' . $sapForn . ' — fornecedor do pedido. ') . $tituloForn); ?>" style="<?php echo $sapForn === '' ? 'background:#fff3cd;' : ''; ?>">
+                                            <select class="form-select form-select-sm js-fornecedor" data-id="<?php echo $idLinha; ?>" data-atual="<?php echo h($sapForn); ?>" style="font-size:.75rem; padding:1px 22px 1px 4px;">
+                                                <?php if ($sapForn === ''): ?><option value="">⚠️ Escolha…</option><?php endif; ?>
+                                                <?php foreach ($opcoesForn as $sapOp => $nomeOp): ?>
+                                                    <option value="<?php echo h($sapOp); ?>" <?php echo (string) $sapOp === $sapForn ? 'selected' : ''; ?>><?php echo h($nomeOp); ?></option>
+                                                <?php endforeach; ?>
+                                            </select>
+                                        </td>
+                                    <?php elseif ($sapForn !== ''): ?>
+                                        <td title="<?php echo h('SAP ' . $sapForn . ' — fornecedor do pedido. ' . $tituloForn); ?>"><span class="text-truncate-cell"><?php echo h($fornecedoresCadastro[$sapForn] ?? $sapForn); ?></span></td>
+                                    <?php else: ?>
+                                        <td class="text-muted fst-italic" title="<?php echo h('Sem fornecedor no pedido. ' . $tituloForn); ?>"><span class="text-truncate-cell"><?php echo h(trim((string) ($row['fornecedores'] ?? '')) !== '' ? $row['fornecedores'] : '—'); ?></span></td>
+                                    <?php endif; ?>
 
                                     <?php
                                         // Preço, Data Recebida e Quantidade Recebida não têm relação com o
@@ -3203,6 +3381,35 @@ $hojePeriodo = new DateTimeImmutable('today');
                     }
                 })
                 .catch(() => alert('Erro de conexão ao atualizar. Tente de novo.'));
+        });
+    </script>
+    <script>
+        // Fornecedor do pedido: grava ao escolher na lista. Se outras linhas da mesma PO
+        // também mudarem, recarrega a página (mantendo a rolagem) pra mostrar todas.
+        document.addEventListener('change', function (e) {
+            const sel = e.target.closest('select.js-fornecedor');
+            if (!sel) return;
+            const dados = new URLSearchParams({ acao: 'ajax_editar_campo', id: sel.dataset.id, campo: 'fornecedor_sap', valor: sel.value });
+            sel.disabled = true;
+            fetch('programacao.php', { method: 'POST', body: dados })
+                .then(r => r.json())
+                .then(json => {
+                    if (!json.ok) { alert(json.erro || 'Não foi possível gravar o fornecedor.'); sel.value = sel.dataset.atual || ''; return; }
+                    sel.dataset.atual = sel.value;
+                    const td = sel.closest('td');
+                    if (td && sel.value !== '') {
+                        td.style.background = '';
+                        const vazia = sel.querySelector('option[value=""]');
+                        if (vazia) vazia.remove();
+                    }
+                    if (json.outras > 0) {
+                        alert(json.aviso);
+                        sessionStorage.setItem('prog_scroll', String(window.scrollY));
+                        window.location.reload();
+                    }
+                })
+                .catch(() => { alert('Erro de conexão ao gravar o fornecedor.'); sel.value = sel.dataset.atual || ''; })
+                .finally(() => { sel.disabled = false; });
         });
     </script>
     <script>
