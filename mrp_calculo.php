@@ -773,6 +773,31 @@ if (!function_exists('distribuirDemandaMensalSemanal')) {
     }
 }
 
+// DESEMPENHO: dias de $inicio até $fim (inclusive) como [objetos de data, textos 'Y-m-d'].
+// Montado uma vez por requisição e reaproveitado (os objetos são imutáveis, dá pra dividir).
+if (!function_exists('diasDoHorizonteMrp')) {
+    function diasDoHorizonteMrp(DateTimeImmutable $inicio, DateTimeImmutable $fim): array
+    {
+        static $cache = [];
+        $chaveIni = $inicio->format('Y-m-d H:i:s e');
+        if (!isset($cache[$chaveIni])) {
+            $cache[$chaveIni] = ['dias' => [], 'chaves' => [], 'proximo' => $inicio];
+        }
+        $c = &$cache[$chaveIni];
+        while ($c['proximo'] <= $fim) {
+            $c['dias'][] = $c['proximo'];
+            $c['chaves'][] = $c['proximo']->format('Y-m-d');
+            $c['proximo'] = $c['proximo']->modify('+1 day');
+        }
+        $fimChave = $fim->format('Y-m-d');
+        $n = count($c['chaves']);
+        while ($n > 0 && ($c['chaves'][$n - 1] > $fimChave || $c['dias'][$n - 1] > $fim)) {
+            $n--;
+        }
+        return [array_slice($c['dias'], 0, $n), array_slice($c['chaves'], 0, $n)];
+    }
+}
+
 // Funções de cálculo do MRP compartilhadas entre telas (Planejamento de Compras e
 // Evolução do Estoque). Ficam num arquivo só pra qualquer ajuste na lógica (piso,
 // MOQ, Estoque Máximo, timing de disponibilização etc.) valer pras duas telas ao
@@ -849,13 +874,13 @@ function diasDeCobertura(array $demandaPorData, DateTimeImmutable $inicio, float
     if ($acumulado > $quantidade) {
         return 0;
     }
-    $dia = $inicio;
+    // DESEMPENHO: anda dia a dia pelo número da data em UTC (sem criar um objeto de data por dia)
+    $tsDia = gmmktime(0, 0, 0, (int) substr($inicioChave, 5, 2), (int) substr($inicioChave, 8, 2), (int) substr($inicioChave, 0, 4));
     for ($k = 0; $k <= $limiteDias; $k++) {
-        $acumulado += (float) ($demandaPorData[$dia->format('Y-m-d')] ?? 0.0);
+        $acumulado += (float) ($demandaPorData[gmdate('Y-m-d', $tsDia + $k * 86400)] ?? 0.0);
         if ($acumulado > $quantidade + 0.0001) {
             return $k;
         }
-        $dia = $dia->modify('+1 day');
     }
     return $limiteDias + 1;
 }
@@ -928,12 +953,8 @@ function calcularParcelasCompraPlanejamento(
     // Horizonte cortado no fim do projeto (ver horizonteComFimProjeto): compra só o que
     // falta pra chegar ao fim, sem sobra.
     $ateFimProjeto = $horizonteFim instanceof MrpDataFimProjeto;
-    $dias = [];
-    $cursor = $hoje;
-    while ($cursor <= $horizonteFim) {
-        $dias[] = $cursor;
-        $cursor = $cursor->modify('+1 day');
-    }
+    // DESEMPENHO: lista de dias reaproveitada entre componentes (ver diasDoHorizonteMrp)
+    [$dias, $chavesDias] = diasDoHorizonteMrp($hoje, $horizonteFim);
     $n = count($dias);
     if ($n === 0) {
         return ['parcelas' => [], 'saldo_por_dia' => []];
@@ -954,7 +975,7 @@ function calcularParcelasCompraPlanejamento(
     $saldoAnterior = $estoqueAtual + $entradaAtrasada - $saidaAtrasada;
     $saldoInicialPlanejamento = $saldoAnterior;
     foreach ($dias as $i => $dia) {
-        $chave = $dia->format('Y-m-d');
+        $chave = $chavesDias[$i];
         $entrada = $programacaoPorData[$chave] ?? 0.0;
         $saida = $demandaPorData[$chave] ?? 0.0;
         $saldo = $saldoAnterior + $entrada - $saida;
@@ -963,10 +984,7 @@ function calcularParcelasCompraPlanejamento(
         $saldoAnterior = $saldo;
     }
 
-    $indicePorData = [];
-    foreach ($dias as $i => $dia) {
-        $indicePorData[$dia->format('Y-m-d')] = $i;
-    }
+    $indicePorData = array_flip($chavesDias);
 
     // Prefixo de demanda: soma rápida de "quanto de demanda existe do dia k em diante,
     // por N dias" — usado pra calcular o piso do Estoque Mínimo de forma DINÂMICA, dia a
@@ -1586,8 +1604,8 @@ function calcularParcelasCompraPlanejamento(
     }
 
     $saldoPorDiaChave = [];
-    foreach ($dias as $i => $dia) {
-        $saldoPorDiaChave[$dia->format('Y-m-d')] = $saldoPorDia[$i];
+    foreach ($chavesDias as $i => $chaveDia) {
+        $saldoPorDiaChave[$chaveDia] = $saldoPorDia[$i];
     }
 
     // Fim de projeto sem nenhuma chegada possível antes do EOP: toda a falta até o fim vira

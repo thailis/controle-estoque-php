@@ -28,6 +28,16 @@ if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 
+// Diagnóstico: acrescente ?tempo=1 (ou &tempo=1) no endereço de qualquer tela e aparece,
+// no canto de baixo, quanto tempo o servidor levou pra montar a página. Sem isso, nada muda.
+if (PHP_SAPI !== 'cli' && isset($_GET['tempo'])) {
+    $inicioTempoPagina = (float) ($_SERVER['REQUEST_TIME_FLOAT'] ?? microtime(true));
+    register_shutdown_function(function () use ($inicioTempoPagina): void {
+        echo '<div style="position:fixed;bottom:8px;right:8px;z-index:99999;background:#14213d;color:#fff;padding:4px 10px;border-radius:6px;font:12px monospace">⏱ servidor: '
+            . number_format((microtime(true) - $inicioTempoPagina) * 1000, 0, ',', '.') . ' ms</div>';
+    });
+}
+
 // ---------- Perfil sempre atualizado (relido do banco a cada página) ----------
 // Telas do MRP: usa a conexão $conn da própria página (banco do MRP).
 // Telas da Importação: a $conn delas é do banco da Importação, então abre uma conexão
