@@ -424,6 +424,8 @@ try {
         $dias[] = $cursor;
         $cursor = $cursor->modify('+1 day');
     }
+    // DESEMPENHO: as datas em texto ('Y-m-d') uma vez só, reaproveitadas no saldo e na tabela
+    $chavesDiasEvo = array_map(fn($d) => $d->format('Y-m-d'), $dias);
 
     // Novo + antigos: programação e simulação SOMADAS; demanda = a maior em cada data
     // (antigo e novo atendem o mesmo material na BOM — somar contaria duas vezes).
@@ -487,8 +489,7 @@ try {
 
         $saldos = [];
         $saldoAnterior = (float) $componente['estoque_atual'] + $entradaAtrasada - $saidaAtrasada;
-        foreach ($dias as $dia) {
-            $chave = $dia->format('Y-m-d');
+        foreach ($chavesDiasEvo as $chave) {
             $entrada = $progComponente[$chave] ?? 0.0;
             $saida = $demandaComponente[$chave] ?? 0.0;
             $saldo = $saldoAnterior + $entrada - $saida;
@@ -1108,15 +1109,20 @@ try {
                                         <td class="col-transito<?php echo $entSim ? ' col-simulada' : ''; ?>"<?php if ($entSim): ?> title="Simulação (Planejamento de Compras) — não está na Programação"<?php endif; ?>><?php echo $ent ? numeroBr($ent['quantidade']) : ''; ?></td>
                                         <td class="col-eta <?php echo $entSim ? 'col-simulada' : (($ent && $ent['data'] < $hoje->format('Y-m-d')) ? 'eta-atrasada' : ''); ?>" <?php if ($ent && $ent['data'] < $hoje->format('Y-m-d')): ?>title="Entrega atrasada (data já passou e ainda não foi marcada como atendida)"<?php endif; ?>><?php echo $ent ? h(date('d/m/Y', strtotime($ent['data']))) : ''; ?></td>
                                     <?php endfor; ?>
-                                    <?php foreach ($dias as $dia): ?>
+                                    <?php
+                                        // DESEMPENHO: o que é igual pra linha inteira é calculado uma vez só
+                                        $hojeChaveEvo = $hoje->format('Y-m-d');
+                                        $simLinhaEvo = $simuladaPorComponente[$componente['codigo_componente']] ?? [];
+                                        $fimCompLinha = $fimProjetoEvo[trim((string) $componente['codigo_componente'])] ?? null;
+                                    ?>
+                                    <?php foreach ($chavesDiasEvo as $chave): ?>
                                         <?php
-                                            $chave = $dia->format('Y-m-d');
                                             $saldo = $componente['saldos'][$chave] ?? 0.0;
                                             $classes = [];
                                             if ($temEdiPorDia[$chave]) {
                                                 $classes[] = 'col-evento';
                                             }
-                                            if ($chave === $hoje->format('Y-m-d')) {
+                                            if ($chave === $hojeChaveEvo) {
                                                 $classes[] = 'col-hoje';
                                             }
                                             if ($saldo <= 0) {
@@ -1124,16 +1130,16 @@ try {
                                             } elseif ($saldo >= 1 && $saldo <= 50) {
                                                 $classes[] = 'saldo-alerta';
                                             }
-                                            $qtdSimDia = $simuladaPorComponente[$componente['codigo_componente']][$chave] ?? 0.0;
+                                            $qtdSimDia = $simLinhaEvo[$chave] ?? 0.0;
                                             if ($qtdSimDia != 0.0) {
                                                 $classes[] = 'cel-simulada';
                                             }
-                                            $fimComp = $fimProjetoEvo[trim((string) $componente['codigo_componente'])] ?? null;
+                                            $fimComp = $fimCompLinha;
                                             if ($fimComp !== null && $chave > $fimComp) {
                                                 $classes = ['col-pos-fim'];
                                             }
                                         ?>
-                                        <td class="<?php echo h(implode(' ', $classes)); ?>"<?php if ($qtdSimDia != 0.0): ?> title="Entrada simulada: <?php echo numeroBr($qtdSimDia); ?> (Planejamento de Compras — não está na Programação)"<?php endif; ?>><?php echo numeroBr($saldo); ?></td>
+                                        <td<?php echo $classes ? ' class="' . implode(' ', $classes) . '"' : ''; ?><?php if ($qtdSimDia != 0.0): ?> title="Entrada simulada: <?php echo numeroBr($qtdSimDia); ?> (Planejamento de Compras — não está na Programação)"<?php endif; ?>><?php echo numeroBr($saldo); ?></td>
                                     <?php endforeach; ?>
                                 </tr>
                             <?php endforeach; ?>
