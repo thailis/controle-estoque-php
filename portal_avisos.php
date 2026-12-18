@@ -88,10 +88,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $porLinha = mysqli_fetch_all(mysqli_stmt_get_result($st), MYSQLI_ASSOC);
             mysqli_stmt_close($st);
             $stLinha = mysqli_prepare($conn, "SELECT * FROM programacao WHERE id = ? FOR UPDATE");
-            $stUpParcial = mysqli_prepare($conn, "UPDATE programacao SET quantidade = ?, quantidade_recebida = ?, data_recebida = ?, fornecedor_sap = COALESCE(fornecedor_sap, ?),
-                pedido_original_id = COALESCE(pedido_original_id, id), data_pedida = COALESCE(data_pedida, data), quantidade_pedida = COALESCE(quantidade_pedida, quantidade) WHERE id = ?");
-            $stUpRecebido = mysqli_prepare($conn, "UPDATE programacao SET quantidade_recebida = ?, data_recebida = ?, fornecedor_sap = COALESCE(fornecedor_sap, ?),
-                pedido_original_id = COALESCE(pedido_original_id, id), data_pedida = COALESCE(data_pedida, data), quantidade_pedida = COALESCE(quantidade_pedida, quantidade) WHERE id = ?");
+            // CORREÇÃO: no UPDATE o banco aplica as atribuições da esquerda pra direita e cada uma
+            // já enxerga o valor NOVO das anteriores. Antes "quantidade = recebido" vinha primeiro e
+            // quantidade_pedida = COALESCE(quantidade_pedida, quantidade) gravava o RECEBIDO como
+            // quantidade pedida. Agora os campos do pedido original são gravados antes.
+            // fornecedor_sap vazio ('') também conta como sem fornecedor.
+            $stUpParcial = mysqli_prepare($conn, "UPDATE programacao SET pedido_original_id = COALESCE(pedido_original_id, id), data_pedida = COALESCE(data_pedida, data),
+                quantidade_pedida = COALESCE(quantidade_pedida, quantidade), quantidade = ?, quantidade_recebida = ?, data_recebida = ?,
+                fornecedor_sap = COALESCE(NULLIF(TRIM(fornecedor_sap), ''), ?) WHERE id = ?");
+            $stUpRecebido = mysqli_prepare($conn, "UPDATE programacao SET pedido_original_id = COALESCE(pedido_original_id, id), data_pedida = COALESCE(data_pedida, data),
+                quantidade_pedida = COALESCE(quantidade_pedida, quantidade), quantidade_recebida = ?, data_recebida = ?,
+                fornecedor_sap = COALESCE(NULLIF(TRIM(fornecedor_sap), ''), ?) WHERE id = ?");
             $stNova = mysqli_prepare($conn, "INSERT INTO programacao (codigo_componente, po, processo, data, quantidade, preco, moeda, planta,
                 pedido_original_id, data_pedida, quantidade_pedida, fornecedor_sap) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
             $stItemRest = mysqli_prepare($conn, "UPDATE portal_aviso_item SET linha_restante_id = ? WHERE aviso_id = ? AND programacao_id = ?");
@@ -133,8 +140,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     mysqli_stmt_bind_param($stItemRest, 'iii', $novaId, $idA, $idL);
                     mysqli_stmt_execute($stItemRest);
                     $criadas++;
+                } elseif ($entregue < $saldoAntes - 0.0001 && $pl['rest'] !== null && (int) $pl['rest'] === 0) {
+                    // Parcial com "Não, não haverá restante": FECHA o saldo da linha (quantidade =
+                    // recebido). Ela sai das opções do portal e o fornecedor não consegue mandar outra
+                    // NF pra ela. Quantidade e data PEDIDAS ficam guardadas (quantidade_pedida / data_pedida).
+                    mysqli_stmt_bind_param($stUpParcial, 'ddssi', $novoRecebido, $novoRecebido, $dataEnt, $sapLinha, $idL);
+                    mysqli_stmt_execute($stUpParcial);
                 } else {
-                    // Completa, acima do saldo, ou parcial sem restante ("Não")
+                    // Completa ou acima do saldo
                     mysqli_stmt_bind_param($stUpRecebido, 'dssi', $novoRecebido, $dataEnt, $sapLinha, $idL);
                     mysqli_stmt_execute($stUpRecebido);
                 }

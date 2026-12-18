@@ -123,20 +123,44 @@ if (!function_exists('normalizarPlantaMrp')) {
 if (!function_exists('tabelaTemColunaMrp')) {
     function tabelaTemColunaMrp(mysqli $conn, string $tabela, string $coluna): bool
     {
-        static $cache = [];
+        static $mapas = [];   // por conexão: 'tabela.coluna' => true (null = information_schema indisponível)
+        static $avulso = [];  // plano B: uma consulta por coluna (como era antes)
         if (!preg_match('/^[A-Za-z0-9_]+$/', $tabela) || !preg_match('/^[A-Za-z0-9_]+$/', $coluna)) {
             return false;
         }
-        $chave = $tabela . '.' . $coluna;
-        if (!array_key_exists($chave, $cache)) {
+        // DESEMPENHO: na 1ª chamada lê de uma vez TODAS as colunas de TODAS as tabelas do banco
+        // (1 ida ao banco). Antes era um SHOW COLUMNS por coluna consultada — 20 a 40 idas ao
+        // banco por tela só pra isso. Vale só durante a requisição: o próximo clique lê de novo,
+        // então um ALTER TABLE continua valendo na hora.
+        $idConn = spl_object_id($conn);
+        if (!array_key_exists($idConn, $mapas)) {
+            $mapas[$idConn] = null;
             try {
-                $res = mysqli_query($conn, "SHOW COLUMNS FROM `$tabela` LIKE '" . mysqli_real_escape_string($conn, $coluna) . "'");
-                $cache[$chave] = $res !== false && mysqli_num_rows($res) > 0;
+                $res = mysqli_query($conn, "SELECT LOWER(TABLE_NAME) AS t, LOWER(COLUMN_NAME) AS c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()");
+                $mapa = [];
+                while ($res && ($l = mysqli_fetch_assoc($res))) {
+                    $mapa[$l['t'] . '.' . $l['c']] = true;
+                }
+                if (!empty($mapa)) {
+                    $mapas[$idConn] = $mapa;
+                }
             } catch (Throwable $e) {
-                $cache[$chave] = false;
+                $mapas[$idConn] = null;
             }
         }
-        return $cache[$chave];
+        if ($mapas[$idConn] !== null) {
+            return isset($mapas[$idConn][strtolower($tabela) . '.' . strtolower($coluna)]);
+        }
+        $chave = $idConn . '|' . $tabela . '.' . $coluna;
+        if (!array_key_exists($chave, $avulso)) {
+            try {
+                $res = mysqli_query($conn, "SHOW COLUMNS FROM `$tabela` LIKE '" . mysqli_real_escape_string($conn, $coluna) . "'");
+                $avulso[$chave] = $res !== false && mysqli_num_rows($res) > 0;
+            } catch (Throwable $e) {
+                $avulso[$chave] = false;
+            }
+        }
+        return $avulso[$chave];
     }
 }
 
@@ -397,7 +421,7 @@ if (!function_exists('conectarImportacaoMrp')) {
             $x = mysqli_init();
             mysqli_options($x, MYSQLI_OPT_CONNECT_TIMEOUT, 5);
             mysqli_ssl_set($x, null, null, getenv('IMPORT_DB_SSL_CA') ?: '/etc/ssl/certs/ca-certificates.crt', null, null);
-            if (@mysqli_real_connect($x, $host, $user, getenv('IMPORT_DB_PASSWORD') ?: '', getenv('IMPORT_DB_NAME') ?: 'controle_importacao', (int) (getenv('IMPORT_DB_PORT') ?: 4000), null, MYSQLI_CLIENT_SSL)) {
+            if (@mysqli_real_connect($x, (getenv('DB_PERSISTENTE') === '1' ? 'p:' : '') . $host, $user, getenv('IMPORT_DB_PASSWORD') ?: '', getenv('IMPORT_DB_NAME') ?: 'controle_importacao', (int) (getenv('IMPORT_DB_PORT') ?: 4000), null, MYSQLI_CLIENT_SSL)) {
                 mysqli_set_charset($x, 'utf8mb4');
                 $c = $x;
             }
@@ -418,12 +442,33 @@ if (!function_exists('carregarParametrosImportacaoMrp')) {
             return $cache;
         }
         $cache = [];
-        $ci = conectarImportacaoMrp();
-        if ($ci === null) {
-            return $cache;
+        $sqlParamImp = "SELECT TRIM(codigo_componente) AS c, unit_pack, length_cm, width_cm, height_cm, peso_unitario, g_weight, u_price FROM %s";
+        $res = false;
+        // DESEMPENHO: MRP e Importação estão no MESMO cluster (mesmo host e usuário). Aí a consulta
+        // vai pela conexão do MRP que já está aberta (controle_importacao.parametros_importacao),
+        // sem abrir uma 2ª conexão SSL a cada tela. Se não der (outro host, sem permissão),
+        // usa a conexão própria da Importação, como antes.
+        $connMrpAtual = $GLOBALS['conn'] ?? null;
+        $bancoImp = getenv('IMPORT_DB_NAME') ?: 'controle_importacao';
+        if ($connMrpAtual instanceof mysqli && preg_match('/^[A-Za-z0-9_]+$/', $bancoImp)
+            && (getenv('IMPORT_DB_HOST') ?: '') !== '' && (getenv('IMPORT_DB_HOST') ?: '') === (getenv('DB_HOST') ?: '')
+            && (getenv('IMPORT_DB_USER') ?: '') === (getenv('DB_USER') ?: '')) {
+            try {
+                $res = mysqli_query($connMrpAtual, sprintf($sqlParamImp, "`{$bancoImp}`.parametros_importacao"));
+            } catch (Throwable $e) {
+                $res = false;
+            }
+        }
+        if (!$res) {
+            $ci = conectarImportacaoMrp();
+            if ($ci === null) {
+                return $cache;
+            }
         }
         try {
-            $res = mysqli_query($ci, "SELECT TRIM(codigo_componente) AS c, unit_pack, length_cm, width_cm, height_cm, peso_unitario, g_weight, u_price FROM parametros_importacao");
+            if (!$res) {
+                $res = mysqli_query($ci, sprintf($sqlParamImp, 'parametros_importacao'));
+            }
             while ($res && ($l = mysqli_fetch_assoc($res))) {
                 $up = (float) ($l['unit_pack'] ?? 0);
                 $L = (float) ($l['length_cm'] ?? 0); $W = (float) ($l['width_cm'] ?? 0); $H = (float) ($l['height_cm'] ?? 0);

@@ -22,7 +22,8 @@ if ($host === '' || $user === '' || $password === '') {
 try {
     $conn = mysqli_init();
     mysqli_ssl_set($conn, null, null, $sslCa, null, null);
-    mysqli_real_connect($conn, $host, $user, $password, $dbname, $port, null, MYSQLI_CLIENT_SSL);
+    // DB_PERSISTENTE=1: reaproveita a conexão aberta (prefixo p:) — ver aplicar_melhorias.py
+    mysqli_real_connect($conn, (getenv('DB_PERSISTENTE') === '1' ? 'p:' : '') . $host, $user, $password, $dbname, $port, null, MYSQLI_CLIENT_SSL);
     mysqli_set_charset($conn, 'utf8mb4');
 } catch (mysqli_sql_exception $erro) {
     error_log('Falha na conexão com o banco de importação: ' . $erro->getMessage());

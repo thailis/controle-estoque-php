@@ -55,7 +55,7 @@ function conexaoMrpAuth(): ?mysqli
         $x = mysqli_init();
         mysqli_options($x, MYSQLI_OPT_CONNECT_TIMEOUT, 5);
         mysqli_ssl_set($x, null, null, getenv('DB_SSL_CA') ?: '/etc/ssl/certs/ca-certificates.crt', null, null);
-        if (@mysqli_real_connect($x, $host, $user, getenv('DB_PASSWORD') ?: '', getenv('DB_NAME') ?: 'controle_mrp', (int) (getenv('DB_PORT') ?: 4000), null, MYSQLI_CLIENT_SSL)) {
+        if (@mysqli_real_connect($x, (getenv('DB_PERSISTENTE') === '1' ? 'p:' : '') . $host, $user, getenv('DB_PASSWORD') ?: '', getenv('DB_NAME') ?: 'controle_mrp', (int) (getenv('DB_PORT') ?: 4000), null, MYSQLI_CLIENT_SSL)) {
             mysqli_set_charset($x, 'utf8mb4');
             $c = $x;
         }
@@ -76,13 +76,17 @@ function atualizarPerfilDaSessao(): void
             return;
         }
         $idUsuario = (int) $_SESSION['usuario_id'];
-        // comprador_bom = nome do usuário na coluna Comprador da BOM (perfil Produção)
-        $temCompBom = false;
+        // comprador_bom = nome do usuário na coluna Comprador da BOM (perfil Produção).
+        // DESEMPENHO: 1 consulta só (antes: SHOW COLUMNS + SELECT a cada página). Se a coluna
+        // ainda não existir no banco, cai na consulta sem ela.
         try {
-            $resCol = mysqli_query($connPerfil, "SHOW COLUMNS FROM usuarios LIKE 'comprador_bom'");
-            $temCompBom = $resCol && mysqli_num_rows($resCol) > 0;
-        } catch (Throwable $e) { $temCompBom = false; }
-        $stmt = mysqli_prepare($connPerfil, "SELECT nome, papel, ativo" . ($temCompBom ? ", comprador_bom" : ", NULL AS comprador_bom") . " FROM usuarios WHERE id = ?");
+            $stmt = mysqli_prepare($connPerfil, "SELECT nome, papel, ativo, comprador_bom FROM usuarios WHERE id = ?");
+        } catch (Throwable $e) {
+            $stmt = false;
+        }
+        if (!$stmt) {
+            $stmt = mysqli_prepare($connPerfil, "SELECT nome, papel, ativo, NULL AS comprador_bom FROM usuarios WHERE id = ?");
+        }
         mysqli_stmt_bind_param($stmt, 'i', $idUsuario);
         mysqli_stmt_execute($stmt);
         $usuarioBanco = mysqli_fetch_assoc(mysqli_stmt_get_result($stmt));
@@ -122,7 +126,12 @@ atualizarPerfilDaSessao();
 // descrições e nomes de fornecedor não serem "traduzidos" errado.
 // O idioma escolhido fica guardado no navegador e vale pras outras telas.
 // Só mexe em páginas HTML (CSV, JSON e PDF não são tocados).
-if (PHP_SAPI !== 'cli') {
+// DESEMPENHO: o tradutor só entra quando o idioma escolhido no login NÃO é português
+// (cookie googtrans = "/pt/en" ou "/pt/zh-CN"; em português o login apaga o cookie).
+// Em português a tela fica mais leve: sem o script externo do Google e sem a varredura
+// de siglas em todas as linhas das tabelas (pesada na Evolução geral e na Programação).
+$idiomaSite = strtolower(trim((string) substr((string) strrchr((string) ($_COOKIE['googtrans'] ?? ''), '/'), 1)));
+if (PHP_SAPI !== 'cli' && $idiomaSite !== '' && $idiomaSite !== 'pt') {
     ob_start(function (string $html): string {
         if (stripos($html, '</body>') === false || stripos($html, 'id="seletor-idioma-site"') !== false) {
             return $html;

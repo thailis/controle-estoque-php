@@ -11,14 +11,14 @@ function portalLinhasAbertas(mysqli $conn, string $sap): array
             FROM programacao p
             LEFT JOIN (SELECT TRIM(codigo_componente) AS c, MAX(UPPER(TRIM(fornecedor))) AS f
                        FROM bomnova WHERE fornecedor IS NOT NULL AND TRIM(fornecedor) <> ''
-                         AND TRIM(codigo_componente) NOT IN (SELECT TRIM(codigo_componente) FROM componente_fornecedor_alt)
+                         AND TRIM(codigo_componente) NOT IN (SELECT TRIM(codigo_componente) FROM componente_fornecedor_alt WHERE codigo_componente IS NOT NULL)
                        GROUP BY TRIM(codigo_componente)
                        HAVING COUNT(DISTINCT UPPER(TRIM(fornecedor))) = 1) bu ON bu.c = TRIM(p.codigo_componente)
-            LEFT JOIN fornecedores fa ON p.fornecedor_sap IS NULL AND UPPER(TRIM(fa.nome_bom)) = bu.f
+            LEFT JOIN fornecedores fa ON NULLIF(TRIM(p.fornecedor_sap), '') IS NULL AND UPPER(TRIM(fa.nome_bom)) = bu.f
             LEFT JOIN (SELECT TRIM(codigo_componente) AS c, MAX(NULLIF(TRIM(descricao), '')) AS descricao
                        FROM bomnova GROUP BY TRIM(codigo_componente)) bi ON bi.c = TRIM(p.codigo_componente)
             WHERE TRIM(COALESCE(p.po, '')) <> '' AND COALESCE(p.atendido, 0) = 0
-              AND COALESCE(p.fornecedor_sap, TRIM(fa.sap)) = ?
+              AND COALESCE(NULLIF(TRIM(p.fornecedor_sap), ''), TRIM(fa.sap)) = ?
             ORDER BY TRIM(p.codigo_componente), p.data, p.po";
     $st = mysqli_prepare($conn, $sql);
     mysqli_stmt_bind_param($st, 's', $sap);
@@ -26,6 +26,9 @@ function portalLinhasAbertas(mysqli $conn, string $sap): array
     $linhas = [];
     foreach (mysqli_fetch_all(mysqli_stmt_get_result($st), MYSQLI_ASSOC) as $l) {
         $l['saldo'] = (float) $l['quantidade'] - (float) $l['recebido'];
+        if ($l['saldo'] <= 0.0001) {
+            continue; // já recebida por completo (ou fechada com "Não" ao aprovar): não aceita outra NF
+        }
         $l['pendente'] = 0.0; // já informado em aviso aguardando aprovação
         $linhas[(int) $l['id']] = $l;
     }

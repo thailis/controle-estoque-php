@@ -11,11 +11,16 @@ $erro = null;
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $email = mb_strtolower(trim((string) ($_POST['email'] ?? '')), 'UTF-8');
     $senha = (string) ($_POST['senha'] ?? '');
-    $tentativas = (int) ($_SESSION['portal_falhas'] ?? 0);
+    // Senha errada contada POR E-MAIL num arquivo do servidor (antes era na sessão: bastava
+    // apagar o cookie pra zerar). 5 erros em 15 minutos bloqueiam aquele e-mail por 15 minutos.
+    $arqFalhas = sys_get_temp_dir() . '/portal_falhas_' . sha1($email) . '.json';
+    $falhas = is_file($arqFalhas) ? json_decode((string) @file_get_contents($arqFalhas), true) : [];
+    $falhas = array_values(array_filter(is_array($falhas) ? $falhas : [], fn($t) => is_int($t) && $t > time() - 900));
+    $tentativas = count($falhas);
     if ($tentativas >= 5) {
-        sleep(3); // freia tentativa repetida de senha
-    }
-    if ($email === '' || $senha === '') {
+        sleep(1);
+        $erro = 'Muitas tentativas com senha errada. Aguarde 15 minutos ou fale com o comprador da Yapp.';
+    } elseif ($email === '' || $senha === '') {
         $erro = 'Preencha e-mail e senha.';
     } else {
         $st = mysqli_prepare($conn, "SELECT id, senha_hash FROM portal_usuario WHERE LOWER(TRIM(email)) = ? AND ativo = 1");
@@ -26,7 +31,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($l && password_verify($senha, (string) $l['senha_hash'])) {
             session_regenerate_id(true);
             $_SESSION['portal_usuario_id'] = (int) $l['id'];
-            $_SESSION['portal_falhas'] = 0;
+            @unlink($arqFalhas);
             $agora = (new DateTimeImmutable('now', new DateTimeZone('America/Sao_Paulo')))->format('Y-m-d H:i:s');
             $st = mysqli_prepare($conn, "UPDATE portal_usuario SET ultimo_acesso = ? WHERE id = ?");
             $idL = (int) $l['id'];
@@ -36,7 +41,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             header('Location: index.php');
             exit;
         }
-        $_SESSION['portal_falhas'] = $tentativas + 1;
+        $falhas[] = time();
+        @file_put_contents($arqFalhas, json_encode($falhas), LOCK_EX);
         sleep(1);
         $erro = 'E-mail ou senha incorretos.';
     }

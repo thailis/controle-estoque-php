@@ -39,21 +39,21 @@ if ($saps) {
                    p.data, COALESCE(p.data_pedida, p.data) AS data_pedida,
                    p.quantidade, COALESCE(p.quantidade_pedida, p.quantidade) AS quantidade_pedida,
                    p.quantidade_recebida, p.data_recebida, p.preco, p.moeda,
-                   COALESCE(p.fornecedor_sap, TRIM(fa.sap)) AS sap_linha,
+                   COALESCE(NULLIF(TRIM(p.fornecedor_sap), ''), TRIM(fa.sap)) AS sap_linha,
                    bi.descricao, bi.pn, bi.comprador
             FROM programacao p
             LEFT JOIN (SELECT TRIM(codigo_componente) AS c, MAX(UPPER(TRIM(fornecedor))) AS f
                        FROM bomnova WHERE fornecedor IS NOT NULL AND TRIM(fornecedor) <> ''
-                         AND TRIM(codigo_componente) NOT IN (SELECT TRIM(codigo_componente) FROM componente_fornecedor_alt)
+                         AND TRIM(codigo_componente) NOT IN (SELECT TRIM(codigo_componente) FROM componente_fornecedor_alt WHERE codigo_componente IS NOT NULL)
                        GROUP BY TRIM(codigo_componente)
                        HAVING COUNT(DISTINCT UPPER(TRIM(fornecedor))) = 1) bu ON bu.c = TRIM(p.codigo_componente)
-            LEFT JOIN fornecedores fa ON p.fornecedor_sap IS NULL AND UPPER(TRIM(fa.nome_bom)) = bu.f
+            LEFT JOIN fornecedores fa ON NULLIF(TRIM(p.fornecedor_sap), '') IS NULL AND UPPER(TRIM(fa.nome_bom)) = bu.f
             LEFT JOIN (SELECT TRIM(codigo_componente) AS c, MAX(NULLIF(TRIM(descricao), '')) AS descricao,
                               MAX(NULLIF(TRIM(pn), '')) AS pn,
                               GROUP_CONCAT(DISTINCT NULLIF(TRIM(comprador), '') SEPARATOR ', ') AS comprador
                        FROM bomnova GROUP BY TRIM(codigo_componente)) bi ON bi.c = TRIM(p.codigo_componente)
             WHERE TRIM(COALESCE(p.po, '')) <> '' AND $cond
-              AND COALESCE(p.fornecedor_sap, TRIM(fa.sap)) IN ($ph) $condBusca
+              AND COALESCE(NULLIF(TRIM(p.fornecedor_sap), ''), TRIM(fa.sap)) IN ($ph) $condBusca
             ORDER BY " . ($aba === 'aberto' ? 'p.data, p.po, p.codigo_componente' : 'COALESCE(p.data_recebida, p.data) DESC, p.po') . "
             LIMIT 1000";
     $st = mysqli_prepare($conn, $sql);

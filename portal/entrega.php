@@ -45,10 +45,15 @@ $empresaDaNf = function (array $nf, string $escolhida) use ($empresas): string {
     return count($empresas) === 1 ? (string) array_key_first($empresas) : '';
 };
 
-$nfJaEnviada = function (string $chave) use ($conn): ?array {
-    if ($chave === '') { return null; }
-    $st = mysqli_prepare($conn, "SELECT id, status FROM portal_aviso WHERE nf_chave = ? AND status IN ('pendente', 'aprovado') LIMIT 1");
-    mysqli_stmt_bind_param($st, 's', $chave);
+$nfJaEnviada = function (array $nfLida) use ($conn): ?array {
+    if ($nfLida['chave'] !== '') {
+        $st = mysqli_prepare($conn, "SELECT id, status FROM portal_aviso WHERE nf_chave = ? AND status IN ('pendente', 'aprovado') LIMIT 1");
+        mysqli_stmt_bind_param($st, 's', $nfLida['chave']);
+    } else {
+        // XML sem chave de acesso: confere pelo CNPJ emitente + número + série (antes passava direto)
+        $st = mysqli_prepare($conn, "SELECT id, status FROM portal_aviso WHERE cnpj_emitente = ? AND nf_numero = ? AND nf_serie = ? AND status IN ('pendente', 'aprovado') LIMIT 1");
+        mysqli_stmt_bind_param($st, 'sss', $nfLida['emit_cnpj'], $nfLida['numero'], $nfLida['serie']);
+    }
     mysqli_stmt_execute($st);
     $r = mysqli_fetch_assoc(mysqli_stmt_get_result($st)) ?: null;
     mysqli_stmt_close($st);
@@ -69,7 +74,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $nf = null;
     } else {
         $empresaSap = $empresaDaNf($nf, (string) ($_POST['empresa'] ?? ''));
-        $ja = $nfJaEnviada($nf['chave']);
+        $ja = $nfJaEnviada($nf);
         if ($ja) {
             $erros[] = 'Esta NF (' . $nf['numero'] . ') já foi enviada e está ' . ($ja['status'] === 'pendente' ? 'aguardando a Yapp' : 'aprovada') . '.';
             $nf = null;
