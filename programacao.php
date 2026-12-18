@@ -2915,9 +2915,6 @@ $hojePeriodo = new DateTimeImmutable('today');
         <?php if (isset($_GET['excluido'])): ?>
             <div class="alert alert-success py-2">✅ Programação excluída.</div>
         <?php endif; ?>
-        <?php if ($temFornecedorSap && $qtdEscolherFornecedor > 0 && $fornecedorFiltro !== '__escolher__'): ?>
-            <div class="alert alert-warning py-2">⚠️ <strong><?php echo $qtdEscolherFornecedor; ?></strong> linha(s) nacional(is) pendente(s) (com PO e sem Processo) <strong>sem fornecedor</strong> definido — escolha na coluna Fornecedor (ou preencha o "Nome na BOM" no cadastro, que o sistema completa sozinho). Essas linhas não aparecem no Portal do Fornecedor. <a class="alert-link" href="programacao.php?filtro=pendente&mes=&fornecedor=__escolher__">Escolher o fornecedor</a></div>
-        <?php endif; ?>
 
         <datalist id="lista_componentes">
             <?php foreach ($componentesDisponiveis as $c): ?>
@@ -2941,9 +2938,6 @@ $hojePeriodo = new DateTimeImmutable('today');
                 <div class="col-auto">
                     <select name="fornecedor" class="form-select form-select-sm" onchange="this.form.submit()">
                         <option value="">Todos os fornecedores</option>
-                        <?php if ($temFornecedorSap): ?>
-                            <option value="__escolher__" <?php echo $fornecedorFiltro === '__escolher__' ? 'selected' : ''; ?>>⚠️ Escolher fornecedor (<?php echo $qtdEscolherFornecedor; ?>)</option>
-                        <?php endif; ?>
                         <?php foreach ($fornecedoresDisponiveis as $f): ?>
                             <option value="<?php echo h($f); ?>" <?php echo $fornecedorFiltro === $f ? 'selected' : ''; ?>><?php echo h($f); ?></option>
                         <?php endforeach; ?>
