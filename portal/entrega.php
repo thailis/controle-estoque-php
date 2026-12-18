@@ -262,7 +262,9 @@ if ($empresas) {
         .item-nf { background: #fff; border: 1px solid #dfe6ee; border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; }
         .item-nf.ignorado { opacity: .55; }
         .ref { font-size: .78rem; color: #6c7a89; }
-        .alo .js-linha { width: auto; min-width: 300px; max-width: 480px; }
+        .alo .js-linha { width: auto; min-width: 300px; max-width: 520px; }
+        /* Fonte de largura fixa: saldo, data e PO ficam em colunas alinhadas dentro da lista */
+        .alo .js-linha, .alo .js-linha option { font-family: Consolas, 'Courier New', ui-monospace, monospace; font-size: .85rem; }
         .sugestao { font-size: .78rem; color: #0a58ca; }
         .alo .qtd { width: 120px; }
     </style>
@@ -420,9 +422,13 @@ if ($empresas) {
             ph.value = '';
             ph.textContent = comp === '' ? '← digite o componente' : (lista.length ? '— escolha o pedido (' + lista.length + ') —' : 'nenhum pedido em aberto para este componente');
             sel.appendChild(ph);
+            // Colunas alinhadas: saldo à direita com a mesma largura, depois data e PO
+            const partes = lista.map((l) => l.t.split(' · '));
+            const larg = partes.reduce((m, p) => Math.max(m, p[0].length), 0);
+            lista.forEach((l, i) => { l.tAlinhado = partes[i][0].padStart(larg, '\u00A0') + ' · ' + partes[i].slice(1).join(' · '); });
             lista.forEach((l) => {
                 const o = document.createElement('option');
-                o.value = l.id; o.dataset.saldo = l.s; o.textContent = l.t; // o componente já foi digitado ao lado
+                o.value = l.id; o.dataset.saldo = l.s; o.textContent = l.tAlinhado; // o componente já foi digitado ao lado
                 if (String(l.id) === String(atual)) { o.selected = true; }
                 sel.appendChild(o);
             });
