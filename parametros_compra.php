@@ -702,7 +702,7 @@ if (!empty($rows)) {
     </style>
 </head>
 <body>
-    <div class="container" style="max-width: 1180px;">
+    <div class="container" style="max-width: 98vw;">
         <nav class="d-flex flex-wrap gap-2 mb-3" aria-label="Navegação do sistema">
                 <a class="btn btn-outline-secondary btn-sm" href="index.php">🏠 Dashboard</a>
             <a class="btn btn-outline-secondary btn-sm" href="estoque.php">Estoque</a>
@@ -773,7 +773,7 @@ if (!empty($rows)) {
                         (O CSV exportado pela tela usa títulos amigáveis — "MOQ", "Lead Time (dias)" etc. — e pode ser reimportado normalmente; os dois formatos de cabeçalho são aceitos.)<br>
                         Todas as colunas exceto <code>codigo_componente</code> são opcionais — mas a data sugerida de compra só é calculada para componentes com <strong>todos</strong> os 5 parâmetros principais preenchidos (MOQ, Lead Time, Transit Time, Min, Max).<br>
                         <code>estoque_min_dias</code>/<code>estoque_max_dias</code> = dias de cobertura de estoque desejados (não quantidade). <code>lead_time_dias</code> + <code>transit_time_dias</code> = tempo mínimo de reação (dias) entre decidir comprar e o material chegar.<br>
-                        <code>setup</code> = percentual de perda (scrap) do componente. Digite só o número, sem o símbolo "%" (ex.: <code>20</code> significa 20%). É opcional; se não preencher, a sugestão de compra não sofre acréscimo. No planejamento de compras, a quantidade sugerida é multiplicada por <code>(1 + setup/100)</code> — ex.: sugestão de 12.000 com <code>setup=20</code> vira 14.400.<br>
+                        <code>setup</code> = percentual de perda (scrap) do componente. Digite só o número, sem o símbolo "%" (ex.: <code>20</code> significa 20%). É opcional; sem ele, o Estoque de Segurança fica 0. Ele <strong>não</strong> aumenta a quantidade da compra: funciona só como margem, dentro do Estoque de Segurança (abaixo).<br>
                         <strong>Estoque de segurança:</strong> não é mais um campo pra preencher — o sistema calcula sozinho, componente por componente, usando a fórmula Z × desvio-padrão da demanda semanal × raiz(lead time em semanas). A demanda semanal vem da média dos próximos 90 dias de EDI; o desvio-padrão usa o <code>setup</code> como proxy de variabilidade; o lead time é <code>lead_time_dias + transit_time_dias</code>. O resultado aparece na coluna "Estoque Segurança (un)" abaixo, com três estados possíveis:<br>
                         &nbsp;&nbsp;• <strong>Um número</strong> = calculado normalmente.<br>
                         &nbsp;&nbsp;• <strong>"0"</strong> = setup em 0% (sem variabilidade configurada) ou Lead Time + Transit Time em 0 (sem tempo de reação pra projetar) — configuração válida, não é dado faltando.<br>
