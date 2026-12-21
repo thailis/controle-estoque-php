@@ -654,7 +654,7 @@ $ultimosComparativos = array_slice(array_reverse($comparativos, true), 0, 30, tr
                                     $ehEscolhido = (int) $it['escolhido'] === 1;
                                 ?>
                                 <tr id="item-<?php echo $idItem; ?>" data-comp="<?php echo $cid; ?>" class="<?php echo $i === 0 ? 'inicio-grupo' : ''; ?>">
-                                    <td class="celula-editavel fw-bold" data-id="<?php echo $idItem; ?>" data-campo="agente" data-valor-bruto="<?php echo h($it['agente']); ?>"><?php echo h($it['agente']); ?></td>
+                                    <td class="celula-editavel fw-bold centro" data-id="<?php echo $idItem; ?>" data-campo="agente" data-valor-bruto="<?php echo h($it['agente']); ?>"><?php echo h($it['agente']); ?></td>
                                     <td class="celula-editavel centro" data-id="<?php echo $idItem; ?>" data-campo="data" data-valor-bruto="<?php echo $it['data'] ? h(dataBr($it['data'])) : ''; ?>"><?php echo dataBr($it['data']); ?></td>
                                     <td class="celula-editavel num" data-id="<?php echo $idItem; ?>" data-campo="brl" data-valor-bruto="<?php echo h(numeroComp($it['brl'])); ?>"><?php echo $it['brl'] !== null ? '<span class="moeda">R$</span>' . numeroComp($it['brl']) : ''; ?></td>
                                     <td class="celula-editavel num" data-id="<?php echo $idItem; ?>" data-campo="usd" data-valor-bruto="<?php echo h(numeroComp($it['usd'])); ?>"><?php echo $it['usd'] !== null ? '<span class="moeda">$</span>' . numeroComp($it['usd']) : ''; ?></td>
