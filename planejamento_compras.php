@@ -1171,6 +1171,9 @@ switch ($_GET['sim'] ?? '') {
         tr.linha-marcada td { background: #f0faf3; }
         .badge-simulada { background: #2f9e44; color: #fff; font-weight: 700; font-size: .68rem; }
         .barra-sim { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+        /* Compras necessárias: larguras fixas por coluna (colgroup), espaçamento igual */
+        .tabela-planej { table-layout: fixed; width: 100%; min-width: 1500px; }
+        .tabela-planej th { white-space: normal; }
     </style>
 </head>
 <body>
@@ -1411,7 +1414,24 @@ switch ($_GET['sim'] ?? '') {
             </div>
 
             <div class="table-responsive">
-                <table class="table mrp-table align-middle mb-0">
+                <table class="table mrp-table align-middle mb-0 tabela-planej">
+                    <colgroup>
+                        <col style="width:7%">   <!-- Enviar pedido até -->
+                        <col style="width:4.5%"> <!-- Planta -->
+                        <col style="width:7.5%"> <!-- Código -->
+                        <col style="width:12%">  <!-- Descrição -->
+                        <col style="width:7.5%"> <!-- Fornecedor -->
+                        <col style="width:7.5%"> <!-- Projeto -->
+                        <col style="width:6%">   <!-- Comprador -->
+                        <col style="width:5.5%"> <!-- Estoque -->
+                        <col style="width:6%">   <!-- Dias (estoque) -->
+                        <col style="width:7%">   <!-- Quantidade sugerida -->
+                        <col style="width:6.5%"> <!-- Dias (programação) -->
+                        <col style="width:7%">   <!-- Data de entrega -->
+                        <col style="width:5%">   <!-- Seleção -->
+                        <col style="width:5%">   <!-- Status -->
+                        <col style="width:6%">   <!-- Evolução -->
+                    </colgroup>
                     <thead>
                         <tr>
                             <th title="Urgente: hoje (data da consulta). Planejar: data de entrega − Lead Time − Transit Time">Enviar pedido até</th>
@@ -1428,7 +1448,7 @@ switch ($_GET['sim'] ?? '') {
                             <th class="text-center" title="Quando o material precisa chegar (data de necessidade)">Data de entrega</th>
                             <th class="col-sel" title="Marcar todas"><input type="checkbox" id="marcar-todas" aria-label="Marcar todas"></th>
                             <th class="text-center">Status</th>
-                            <th>Evolução</th>
+                            <th class="text-center">Evolução</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -1438,7 +1458,7 @@ switch ($_GET['sim'] ?? '') {
                             <?php $mesAtual = null; ?>
                             <?php foreach ($resultados as $r): ?>
                                 <?php
-                                    $mesLabel = $r['status'] === 'urgente' ? 'URGENTE — AGORA' : 'Enviar pedido em ' . ucfirst($r['data_pedido']->format('m/Y'));
+                                    $mesLabel = $r['status'] === 'urgente' ? 'URGENTE' : 'Enviar pedido em ' . ucfirst($r['data_pedido']->format('m/Y'));
                                     if ($mesLabel !== $mesAtual):
                                         $mesAtual = $mesLabel;
                                 ?>
@@ -1536,7 +1556,7 @@ switch ($_GET['sim'] ?? '') {
                                         <?php if ($jaSimulada): ?><span class="badge badge-simulada d-block mt-1" title="Já está na sua simulação (verde na Evolução geral)">simulada</span><?php endif; ?>
                                     </td>
                                     <td class="text-center"><span class="status-badge status-<?php echo h($r['status']); ?>" <?php if ($r['estoque_seguranca_qtd'] > 0): ?>title="Estoque de segurança calculado: <?php echo numeroBr($r['estoque_seguranca_qtd'], 0); ?> unidades"<?php endif; ?>><?php echo $r['status'] === 'urgente' ? 'Urgente' : 'Planejar'; ?></span></td>
-                                    <td><a class="btn btn-outline-primary btn-sm" href="detalhe_componente.php?codigo=<?php echo urlencode($r['codigo_componente']); ?><?php echo $r['por_planta'] ? '&amp;planta=' . urlencode($r['planta']) : ''; ?>">Ver evolução</a></td>
+                                    <td class="text-center"><a class="btn btn-outline-primary btn-sm" href="detalhe_componente.php?codigo=<?php echo urlencode($r['codigo_componente']); ?><?php echo $r['por_planta'] ? '&amp;planta=' . urlencode($r['planta']) : ''; ?>">Ver evolução</a></td>
                                 </tr>
                             <?php endforeach; ?>
                         <?php endif; ?>
