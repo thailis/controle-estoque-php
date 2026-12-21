@@ -2157,7 +2157,7 @@ if (programacaoTemColunasSync($conn)) {
         WHERE sync_em IS NOT NULL
         GROUP BY sync_em
         ORDER BY sync_em DESC
-        LIMIT 20
+        LIMIT 5
     ");
     while ($resSyncs && ($ls = mysqli_fetch_assoc($resSyncs))) {
         $sincronizacoesDisponiveis[] = $ls;
@@ -3126,11 +3126,6 @@ $hojePeriodo = new DateTimeImmutable('today');
                                             $seloSync = ['criada' => ['🆕 Nova', '#0a7d3b'], 'atualizada' => ['↻ Atualizada', '#9a6700'], 'completada' => ['🔗 Completada', '#0b5cad']][$acaoSyncLinha] ?? null;
                                             $seloOrigem = ['manual' => '✍️ Manual', 'csv' => '📄 CSV'][$origemLinha] ?? null;
                                         ?>
-                                        <?php if ($seloSync): ?>
-                                            <div style="font-size:.7rem; color:<?php echo $seloSync[1]; ?>; white-space:nowrap;" title="Última sincronização com os Processos que mexeu nesta linha">
-                                                <?php echo $seloSync[0]; ?> · <?php echo h($quandoSyncLinha); ?>
-                                            </div>
-                                        <?php endif; ?>
                                     </td>
                                     <?php
                                         $congLinha = $congelamentoPorComponente[trim((string) ($row['codigo_componente'] ?? ''))] ?? null;
