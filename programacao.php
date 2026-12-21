@@ -2771,7 +2771,7 @@ $hojePeriodo = new DateTimeImmutable('today');
            navegador distribuía sozinho e algumas colunas ficavam largas demais
            (PO, Descrição) e outras espremidas. Texto maior que a coluna vira "…"
            e aparece inteiro passando o mouse. */
-        .tabela-programacao { table-layout: fixed; width: 100%; min-width: 2050px; }
+        .tabela-programacao { table-layout: fixed; width: 100%; min-width: 2070px; }
         /* Menos padding lateral nesta tabela: datas e números cabem inteiros, sem "…" */
         .tabela-programacao.table.table-sm > :not(caption) > * > * { padding: 9px 8px; }
         .tabela-programacao > tbody > tr > td { overflow: hidden; text-overflow: ellipsis; }
@@ -3045,25 +3045,25 @@ $hojePeriodo = new DateTimeImmutable('today');
             <div class="card-body table-responsive">
                 <table class="table table-hover table-sm tabela-programacao">
                     <colgroup>
-                        <col style="width: 72px"> <!-- Situação -->
-                        <col style="width: 88px"> <!-- Período -->
-                        <col style="width: 195px"> <!-- PO -->
-                        <col style="width: 115px"> <!-- Processo -->
+                        <col style="width: 80px"> <!-- Situação -->
+                        <col style="width: 90px"> <!-- Período -->
+                        <col style="width: 150px"> <!-- PO -->
+                        <col style="width: 135px"> <!-- Processo -->
                         <col style="width: 65px"> <!-- Planta -->
                         <col style="width: 105px"> <!-- Componente -->
-                        <col style="width: 170px"> <!-- Descrição -->
-                        <col style="width: 140px"> <!-- Fornecedor -->
+                        <col style="width: 200px"> <!-- Descrição -->
+                        <col style="width: 150px"> <!-- Fornecedor -->
                         <col style="width: 95px"> <!-- Preço -->
                         <col style="width: 65px"> <!-- Moeda -->
                         <col style="width: 105px"> <!-- Data -->
                         <col style="width: 110px"> <!-- Quantidade -->
                         <col style="width: 115px"> <!-- Total Pedido -->
                         <col style="width: 105px"> <!-- Comprador -->
-                        <col style="width: 105px"> <!-- Data Recebida -->
+                        <col style="width: 100px"> <!-- Data Recebida -->
                         <col style="width: 110px"> <!-- Quantidade Recebida -->
-                        <col style="width: 115px"> <!-- Saldo -->
+                        <col style="width: 105px"> <!-- Saldo -->
                         <col style="width: 115px"> <!-- Status -->
-                        <col style="width: 60px"> <!-- Excluir -->
+                        <col style="width: 70px"> <!-- Excluir -->
                     </colgroup>
                     <thead>
                         <tr>
