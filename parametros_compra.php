@@ -684,6 +684,12 @@ if (!empty($rows)) {
         .table th:nth-child(11),
         .table th:nth-child(12) { max-width: 95px; }
         .table th:nth-child(13) { max-width: 115px; }
+        /* Fornecedor e Projeto com a mesma largura (antes o Projeto esticava e ficava
+           deslocado para a direita). Texto longo vira "..." e aparece inteiro no mouse. */
+        .table th:nth-child(2), .table td:nth-child(2),
+        .table th:nth-child(3), .table td:nth-child(3) { width: 170px; max-width: 170px; }
+        .table td:nth-child(2) .text-truncate-cell,
+        .table td:nth-child(3) .text-truncate-cell { max-width: 160px; }
         .table td { white-space: nowrap; text-align: center; }
         .table td.text-end { text-align: center !important; }
         .btn-remover-linha { border: none; background: none; color: #c53535; font-size: 1.05rem; cursor: pointer; line-height: 1; }
