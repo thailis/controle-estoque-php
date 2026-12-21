@@ -1975,6 +1975,10 @@ if (!empty($codigosPagina)) {
         #tabela-processos tbody td:nth-child(2) .status-sem_demanda { background: #fde2e2; color: #c53535; }
         /* Follow = Não (19ª coluna): vermelho */
         #tabela-processos tbody td:nth-child(19) .status-sem_demanda { background: #fde2e2; color: #c53535; }
+        /* Status, Estoque e Excluir: cabeçalho centralizado em cima do conteúdo (os outros não mudam) */
+        #tabela-processos th:nth-child(1), #tabela-processos th:nth-child(2), #tabela-processos th:last-child,
+        #tabela-processos td:nth-child(1):not(:only-child), #tabela-processos td:nth-child(2),
+        #tabela-processos td:last-child:not(:only-child) { text-align: center; }
     </style>
 </head>
 <body>
