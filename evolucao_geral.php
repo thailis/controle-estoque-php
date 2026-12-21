@@ -30,6 +30,8 @@ function opcoesDistintasGeral(mysqli $conn, string $coluna): array
     $sql = "SELECT DISTINCT TRIM($coluna) AS valor
             FROM bomnova
             WHERE $coluna IS NOT NULL AND TRIM($coluna) <> ''
+              AND codigo_componente IS NOT NULL AND TRIM(codigo_componente) <> ''
+              AND (mrp IS NULL OR UPPER(TRIM(mrp)) <> 'N')
             ORDER BY valor";
     $resultado = mysqli_query($conn, $sql);
     $opcoes = [];
