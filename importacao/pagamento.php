@@ -809,16 +809,16 @@ $totais = mysqli_fetch_assoc(mysqli_query($conn, "
             <div class="table-responsive">
                 <table class="table mrp-table tabela-pagamento mb-0" style="min-width: 1400px;">
                     <colgroup>
-                        <col style="width: 8%">   <!-- Status -->
-                        <col style="width: 12%">  <!-- Processo -->
+                        <col style="width: 7%">   <!-- Status -->
+                        <col style="width: 9%">   <!-- Processo -->
                         <col style="width: 9%">   <!-- PO -->
-                        <col style="width: 9%">   <!-- Fornecedor -->
+                        <col style="width: 13%">  <!-- Fornecedor -->
                         <col style="width: 10%">  <!-- Total processo -->
                         <col style="width: 8%">   <!-- Cod. Twin. -->
-                        <col style="width: 7.5%"> <!-- Data -->
-                        <col style="width: 7.5%"> <!-- Vencimento -->
+                        <col style="width: 8%">   <!-- Data -->
+                        <col style="width: 8%">   <!-- Vencimento -->
                         <col style="width: 9%">   <!-- Valor -->
-                        <col style="width: 11%">  <!-- RB -->
+                        <col style="width: 10%">  <!-- RB -->
                         <col style="width: 4.5%"> <!-- OA -->
                         <col style="width: 4.5%"> <!-- Excluir -->
                     </colgroup>
@@ -833,7 +833,7 @@ $totais = mysqli_fetch_assoc(mysqli_query($conn, "
                             <th class="col-centro">Data</th>
                             <th class="col-centro">Vencimento</th>
                             <th class="col-num">Valor</th>
-                            <th>RB</th>
+                            <th class="col-centro">RB</th>
                             <th class="col-centro">OA</th>
                             <th class="no-print col-centro">Excluir</th>
                         </tr>
@@ -877,7 +877,7 @@ $totais = mysqli_fetch_assoc(mysqli_query($conn, "
                                     <td class="celula-editavel col-centro" data-id="<?php echo $id; ?>" data-campo="data_twin" data-valor-bruto="<?php echo $r['data_twin'] ? h(dataBr($r['data_twin'])) : ''; ?>"><?php echo dataBr($r['data_twin']); ?></td>
                                     <td class="celula-editavel col-centro" data-id="<?php echo $id; ?>" data-campo="numerario_inicial" data-valor-bruto="<?php echo $r['numerario_inicial'] ? h(dataBr($r['numerario_inicial'])) : ''; ?>"><?php echo dataBr($r['numerario_inicial']); ?></td>
                                     <td class="celula-editavel col-num" data-id="<?php echo $id; ?>" data-campo="valor_inicial" data-valor-bruto="<?php echo $r['valor_inicial'] !== null ? numeroBr($r['valor_inicial']) : ''; ?>"><?php echo numeroBr($r['valor_inicial']); ?></td>
-                                    <td class="celula-editavel" data-id="<?php echo $id; ?>" data-campo="rb" data-valor-bruto="<?php echo h($r['rb'] ?? ''); ?>"><?php echo h($r['rb'] ?: '—'); ?></td>
+                                    <td class="celula-editavel col-centro" data-id="<?php echo $id; ?>" data-campo="rb" data-valor-bruto="<?php echo h($r['rb'] ?? ''); ?>"><?php echo h($r['rb'] ?: '—'); ?></td>
                                     <td class="celula-editavel col-centro" data-id="<?php echo $id; ?>" data-campo="oa" data-valor-bruto="<?php echo h($r['oa'] ?? ''); ?>">
                                         <?php if (!empty($r['oa'])): ?>
                                             <a href="<?php echo h($r['oa']); ?>" target="_blank" rel="noopener" onclick="event.stopPropagation();">Abrir</a>
