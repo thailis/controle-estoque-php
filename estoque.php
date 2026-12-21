@@ -815,12 +815,12 @@ if (!empty($componentes)) {
            que sobra (texto longo vira "..." e aparece inteiro ao passar o mouse). */
         .tabela-estoque { table-layout: fixed; width: 100%; min-width: 1550px; }
         .tabela-estoque th, .tabela-estoque td { padding: 8px 12px; vertical-align: middle; overflow: hidden; text-overflow: ellipsis; }
-        .tabela-estoque .col-componente { width: 125px; }
-        .tabela-estoque .col-descricao { width: auto; }
+        .tabela-estoque .col-componente { width: 140px; }
+        .tabela-estoque .col-descricao { width: 320px; }
         .tabela-estoque .col-fornecedor { width: 150px; }
         .tabela-estoque th.text-end { width: 110px; }
         .tabela-estoque .col-mrp { width: 110px; text-align: center; }
-        .tabela-estoque .col-excluir { width: 70px; text-align: center; }
+        .tabela-estoque .col-excluir { width: 80px; text-align: center; }
         .tabela-estoque tbody tr:nth-child(even) { background: #fbfcfd; }
         summary { cursor: pointer; font-weight: 700; color: #405164; }
 
