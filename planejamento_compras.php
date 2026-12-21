@@ -1174,6 +1174,12 @@ switch ($_GET['sim'] ?? '') {
         /* Compras necessárias: larguras fixas por coluna (colgroup), espaçamento igual */
         .tabela-planej { table-layout: fixed; width: 100%; min-width: 1500px; }
         .tabela-planej th { white-space: normal; }
+        /* Tudo centralizado (menos "Enviar pedido até"): colunas misturando esquerda e centro
+           deixavam vãos irregulares. Descrição/Fornecedor/Projeto/Comprador numa linha só, com "…" */
+        .tabela-planej th:nth-child(n+2), .tabela-planej td:nth-child(n+2) { text-align: center; }
+        .tabela-planej td:nth-child(n+4):nth-child(-n+7) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .tabela-planej td:nth-child(3) .d-table { margin-left: auto; margin-right: auto; }
+        .tabela-planej .qtd-sugerida-wrap { text-align: center; min-width: 0; }
     </style>
 </head>
 <body>
