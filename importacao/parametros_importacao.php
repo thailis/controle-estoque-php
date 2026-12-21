@@ -481,9 +481,18 @@ if ($tabelaExiste) {
             <div class="alert alert-info"><?php foreach ($mensagens as $m): ?><div><?php echo h($m); ?></div><?php endforeach; ?></div>
         <?php endif; ?>
 
-        <section class="filter-panel mb-4">
-            <details <?php echo in_array($_POST['acao'] ?? '', ['salvar_sigla', 'excluir_sigla'], true) ? 'open' : ''; ?>>
-                <summary class="fw-bold" style="cursor:pointer;">🏷️ Siglas de fornecedor (código dos processos Release)</summary>
+        <?php $acaoPost = (string) ($_POST['acao'] ?? '');
+              $painelAberto = in_array($acaoPost, ['salvar_sigla', 'excluir_sigla'], true) ? 'siglas' : ($acaoPost === 'manual' ? 'manual' : ($acaoPost === 'importar_csv' ? 'importar' : '')); ?>
+        <!-- Barra de ações compacta (igual à Programação): um botão abre cada painel logo abaixo (um de cada vez) -->
+        <section class="filter-panel mb-3 barra-acoes-param" style="padding:8px 12px" data-aberto="<?php echo h($painelAberto); ?>">
+            <div class="d-flex flex-wrap align-items-center gap-2">
+                <?php if ($tabelaExiste): ?>
+                <button type="button" class="btn btn-sm btn-outline-primary btn-painel" data-painel="importar">📥 Importar CSV</button>
+                <button type="button" class="btn btn-sm btn-outline-secondary btn-painel" data-painel="manual">➕ Cadastro manual</button>
+                <?php endif; ?>
+                <button type="button" class="btn btn-sm btn-outline-secondary btn-painel" data-painel="siglas" title="Código dos processos Release">🏷️ Siglas de fornecedor</button>
+            </div>
+            <div class="painel-param px-2 pb-2" data-painel="siglas" hidden>
                 <?php if (!$siglasExiste): ?>
                     <div class="alert alert-warning mt-2 mb-0">A tabela <code>siglas_fornecedor</code> ainda não existe. Rode o SQL de criação no DBeaver e recarregue.</div>
                 <?php else: ?>
@@ -515,13 +524,9 @@ if ($tabelaExiste) {
                     </table>
                     <small class="text-muted d-block mt-1">Pra trocar a sigla de um fornecedor, salve de novo com o mesmo nome.</small>
                 <?php endif; ?>
-            </details>
-        </section>
-
-        <?php if ($tabelaExiste): ?>
-        <section class="filter-panel mb-4">
-            <details>
-                <summary class="fw-bold" style="cursor:pointer;">➕ Cadastro manual</summary>
+            </div>
+            <?php if ($tabelaExiste): ?>
+            <div class="painel-param px-2 pb-2" data-painel="manual" hidden>
                 <form method="POST" class="row g-2 align-items-end mt-2">
                     <input type="hidden" name="acao" value="manual">
                     <div class="col-md-2">
@@ -541,12 +546,8 @@ if ($tabelaExiste) {
                     <div class="col-auto"><button type="submit" class="btn btn-primary btn-sm">Salvar</button></div>
                 </form>
                 <small class="text-muted d-block mt-2">Se o componente já existir, os valores são substituídos.</small>
-            </details>
-        </section>
-
-        <section class="filter-panel mb-4">
-            <details>
-                <summary class="fw-bold" style="cursor:pointer;">📥 Importar CSV</summary>
+            </div>
+            <div class="painel-param px-2 pb-2" data-painel="importar" hidden>
                 <form method="POST" enctype="multipart/form-data" class="row g-2 align-items-end mt-2"
                       onsubmit="return !this.limpar_tudo.checked || confirm('Limpar tudo: TODOS os parâmetros cadastrados serão apagados e substituídos pelo CSV. Continuar?');">
                     <input type="hidden" name="acao" value="importar_csv">
@@ -560,18 +561,34 @@ if ($tabelaExiste) {
                     <div class="col-auto"><button type="submit" class="btn btn-primary btn-sm">Importar</button></div>
                 </form>
                 <small class="text-muted d-block mt-2">Cabeçalho (separado por <code>;</code>): <code>componente; ncm; unit pack; u price; length; width; height; weight; g weight</code>. O NCM preenche sozinho o NCM em branco das linhas abertas de Processos. Sem marcar "Limpar tudo": componente que já existe é atualizado e os outros continuam. Marcando: a tabela fica só com o que está no CSV. Dá pra mandar só algumas colunas (ex.: componente; length; width; height).</small>
-            </details>
+            </div>
+            <?php endif; ?>
         </section>
+        <script>
+            (function () {
+                const barra = document.querySelector('.barra-acoes-param');
+                const abrir = (nome) => {
+                    barra.querySelectorAll('.painel-param').forEach((p) => { p.hidden = p.dataset.painel !== nome; });
+                    barra.querySelectorAll('.btn-painel').forEach((b) => b.classList.toggle('active', b.dataset.painel === nome));
+                };
+                barra.querySelectorAll('.btn-painel').forEach((b) => b.addEventListener('click', () => {
+                    abrir(b.classList.contains('active') ? '' : b.dataset.painel);
+                }));
+                if (barra.dataset.aberto) abrir(barra.dataset.aberto);
+            })();
+        </script>
 
-        <section class="filter-panel mb-4">
-            <form method="GET" class="row g-2 align-items-end">
-                <div class="col-md-4">
-                    <label class="form-label small mb-1">Buscar (SAP, descrição, fornecedor ou projeto — vários separados por ;)</label>
-                    <input type="text" name="busca" value="<?php echo h($busca); ?>" class="form-control form-control-sm">
+        <?php if ($tabelaExiste): ?>
+        <section class="filter-panel mb-4" style="padding:8px 12px">
+            <form method="GET" class="row g-2 align-items-center">
+                <div class="col flex-grow-1">
+                    <input type="text" name="busca" value="<?php echo h($busca); ?>" class="form-control form-control-sm" placeholder="Buscar SAP, descrição, fornecedor ou projeto — vários: 12058499; 12058500">
                 </div>
-                <div class="col-auto"><button class="btn btn-primary btn-sm">Filtrar</button></div>
-                <div class="col-auto"><a class="btn btn-outline-secondary btn-sm" href="parametros_importacao.php">Limpar</a></div>
-                <div class="col-auto"><a class="btn btn-success btn-sm" href="?exportar=csv">📊 Exportar CSV</a></div>
+                <div class="col-auto d-flex gap-2">
+                    <button class="btn btn-primary btn-sm">Filtrar</button>
+                    <a class="btn btn-outline-secondary btn-sm" href="parametros_importacao.php">Limpar</a>
+                    <a class="btn btn-success btn-sm" href="?exportar=csv">📊 Exportar CSV</a>
+                </div>
             </form>
         </section>
 
