@@ -2329,9 +2329,9 @@ aplicarNomesPorModeloEdi($conn, $rows);
                         <col style="width:<?php echo $ediTemPlanta ? 17 : 20; ?>%"><!-- Tipo -->
                         <col style="width:<?php echo $ediTemPlanta ? 11 : 12; ?>%"><!-- Projeto -->
                         <col style="width:10%"><!-- Modelo -->
-                        <col style="width:<?php echo $ediTemPlanta ? 12 : 14; ?>%"><!-- Evento -->
-                        <col style="width:6%"><!-- Semana -->
-                        <col style="width:7%"><!-- Quantidade -->
+                        <col style="width:<?php echo $ediTemPlanta ? 10 : 12; ?>%"><!-- Evento -->
+                        <col style="width:7%"><!-- Semana -->
+                        <col style="width:8%"><!-- Quantidade -->
                         <col style="width:8%"><!-- Data -->
                         <col style="width:6%"><!-- Excluir -->
                     </colgroup>
