@@ -810,18 +810,17 @@ if (!empty($componentes)) {
         .badge-mrp-none { background: #eef2f5; color: #637485; }
         .col-total { font-weight: 750; background: #f8f9fa; }
 
-        /* Espaçamento da tabela: números com largura mínima e respiro dos
-           lados; descrição com largura limitada (texto longo vira "..." e
-           aparece inteiro ao passar o mouse). */
-        .tabela-estoque th, .tabela-estoque td { padding: 7px 14px; vertical-align: middle; }
-        .tabela-estoque th.text-end, .tabela-estoque td.text-end { min-width: 95px; }
-        .tabela-estoque .col-descricao {
-            max-width: 380px; min-width: 220px;
-            overflow: hidden; text-overflow: ellipsis;
-        }
-        .tabela-estoque .col-fornecedor { max-width: 200px; min-width: 120px; overflow: hidden; text-overflow: ellipsis; }
-        .tabela-estoque .col-mrp { padding-left: 22px; min-width: 120px; }
-        .tabela-estoque .col-excluir { text-align: center; width: 70px; }
+        /* Espaçamento da tabela: larguras fixas (table-layout: fixed). Todas as
+           colunas de números têm a MESMA largura; a Descrição fica com o espaço
+           que sobra (texto longo vira "..." e aparece inteiro ao passar o mouse). */
+        .tabela-estoque { table-layout: fixed; width: 100%; min-width: 1550px; }
+        .tabela-estoque th, .tabela-estoque td { padding: 8px 12px; vertical-align: middle; overflow: hidden; text-overflow: ellipsis; }
+        .tabela-estoque .col-componente { width: 125px; }
+        .tabela-estoque .col-descricao { width: auto; }
+        .tabela-estoque .col-fornecedor { width: 150px; }
+        .tabela-estoque th.text-end { width: 110px; }
+        .tabela-estoque .col-mrp { width: 110px; text-align: center; }
+        .tabela-estoque .col-excluir { width: 70px; text-align: center; }
         .tabela-estoque tbody tr:nth-child(even) { background: #fbfcfd; }
         summary { cursor: pointer; font-weight: 700; color: #405164; }
 
@@ -989,7 +988,7 @@ if (!empty($componentes)) {
                 <table class="table table-hover table-sm tabela-estoque">
                     <thead>
                         <tr>
-                            <th>Componente</th>
+                            <th class="col-componente">Componente</th>
                             <th class="col-descricao">Descrição</th>
                             <th class="col-fornecedor" title="Da BOM">Fornecedor</th>
                             <?php foreach ($plantas as $p): ?>
