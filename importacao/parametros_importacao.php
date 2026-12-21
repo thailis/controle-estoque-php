@@ -605,12 +605,12 @@ if ($tabelaExiste) {
                 <table class="table mrp-table mb-0" id="tabela-param">
                     <colgroup>
                         <col style="width:8%">
-                        <col style="width:18%">
+                        <col style="width:14%">
                         <col style="width:8%">
                         <col style="width:8%">
                         <col style="width:7%">
                         <?php foreach (CAMPOS_PARAM_IMPORTACAO as $rotulo): ?><col style="width:7%"><?php endforeach; ?>
-                        <col style="width:3%">
+                        <col style="width:6%">
                     </colgroup>
                     <thead>
                         <tr>
@@ -620,7 +620,7 @@ if ($tabelaExiste) {
                             <th title="Da BOM do MRP">Projeto</th>
                             <th title="Preenche sozinho o NCM em branco nas linhas abertas de Processos">NCM</th>
                             <?php foreach (CAMPOS_PARAM_IMPORTACAO as $rotulo): ?><th class="num"><?php echo h($rotulo); ?></th><?php endforeach; ?>
-                            <th></th>
+                            <th class="text-center">Excluir</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -638,7 +638,7 @@ if ($tabelaExiste) {
                                 <?php foreach (array_keys(CAMPOS_PARAM_IMPORTACAO) as $campo): ?>
                                     <td class="num celula-editavel" data-codigo="<?php echo h($r['codigo_componente']); ?>" data-campo="<?php echo $campo; ?>" data-valor-bruto="<?php echo $r[$campo] === null ? '' : h(numeroBrParam($r[$campo], 6)); ?>"><?php echo numeroBrParam($r[$campo], 6); ?></td>
                                 <?php endforeach; ?>
-                                <td>
+                                <td class="text-center">
                                     <form method="POST" onsubmit="return confirm('Excluir os parâmetros de <?php echo h($r['codigo_componente']); ?>?');">
                                         <input type="hidden" name="acao" value="excluir">
                                         <input type="hidden" name="codigo" value="<?php echo h($r['codigo_componente']); ?>">
