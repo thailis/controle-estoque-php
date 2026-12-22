@@ -1460,7 +1460,7 @@ if (($_GET['exportar'] ?? '') === 'csv') {
             formatarNumeroBomnovaTaxExibicao($pisExport, BOMNOVA_CASAS_DECIMAIS['pis']),
             formatarNumeroBomnovaTaxExibicao($cofinsExport, BOMNOVA_CASAS_DECIMAIS['cofins']),
             formatarNumeroBomnovaTaxExibicao($linhaExport['icms'] ?? null, BOMNOVA_CASAS_DECIMAIS['icms']),
-            $precoExport !== null ? number_format($precoExport, 2, ',', '') : '',
+            $precoExport !== null ? number_format($precoExport, 4, ',', '') : '',
             ($linhaExport['moeda'] ?? '') !== '' ? $linhaExport['moeda'] : 'BRL',
             $linhaExport['mrp'], $linhaExport['planejamento'],
             trim((string) ($linhaExport['codigo_componente'] ?? '')) === ''
@@ -2133,7 +2133,7 @@ if ($codigosPaginaBom) {
                                     <?php
                                         $precoLinha = calcularPrecoBomnova($row['net_price'] ?? null, $row['ipi'] ?? null, $pisComPadrao, $cofinsComPadrao, $row['icms'] ?? null);
                                     ?>
-                                    <td class="text-end text-muted js-preco-bomnova" title="Calculado automaticamente: [Net Price ÷ (100% − (ICMS% + (PIS% − ICMS%×PIS%) + (COFINS% − ICMS%×COFINS%)))] × (1 + IPI%)"><?php echo $precoLinha !== null ? number_format($precoLinha, 2, ',', '.') : '—'; ?></td>
+                                    <td class="text-end text-muted js-preco-bomnova" title="Calculado automaticamente: [Net Price ÷ (100% − (ICMS% + (PIS% − ICMS%×PIS%) + (COFINS% − ICMS%×COFINS%)))] × (1 + IPI%)"><?php echo $precoLinha !== null ? number_format($precoLinha, 4, ',', '.') : '—'; ?></td>
                                     <?php $moedaLinha = ($row['moeda'] ?? '') !== '' ? $row['moeda'] : 'BRL'; ?>
                                     <td class="celula-editavel" data-campo="moeda" data-valor-bruto="<?php echo htmlspecialchars($moedaLinha); ?>" data-extra='<?php echo $contextoLinha; ?>' title="Duplo clique para editar"><?php echo htmlspecialchars($moedaLinha); ?></td>
                                     <td>
@@ -2473,7 +2473,7 @@ if ($codigosPaginaBom) {
                 return isNaN(numero) ? null : numero;
             }
             function formatarNumeroBr(numero) {
-                return numero.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                return numero.toLocaleString('pt-BR', { minimumFractionDigits: 4, maximumFractionDigits: 4 });
             }
             document.querySelectorAll('tbody tr').forEach(function (linha) {
                 const celulaNetPrice = linha.querySelector('td[data-campo="net_price"]');
