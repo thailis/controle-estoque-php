@@ -1180,6 +1180,9 @@ switch ($_GET['sim'] ?? '') {
         .tabela-planej td:nth-child(n+4):nth-child(-n+7) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         .tabela-planej td:nth-child(3) .d-table { margin-left: auto; margin-right: auto; }
         .tabela-planej .qtd-sugerida-wrap { text-align: center; min-width: 0; }
+        /* Botão Ver evolução numa linha só (em 100% de zoom quebrava em duas e encostava no Status) */
+        .tabela-planej td:last-child .btn { white-space: nowrap; padding: 3px 8px; font-size: .75rem; line-height: 1.3; }
+        .tabela-planej td:nth-last-child(2) .badge, .tabela-planej td:nth-last-child(2) span { white-space: nowrap; }
     </style>
 </head>
 <body>
@@ -1425,7 +1428,7 @@ switch ($_GET['sim'] ?? '') {
                         <col style="width:7%">   <!-- Enviar pedido até -->
                         <col style="width:4.5%"> <!-- Planta -->
                         <col style="width:7.5%"> <!-- Código -->
-                        <col style="width:12%">  <!-- Descrição -->
+                        <col style="width:10%">  <!-- Descrição -->
                         <col style="width:7.5%"> <!-- Fornecedor -->
                         <col style="width:7.5%"> <!-- Projeto -->
                         <col style="width:6%">   <!-- Comprador -->
@@ -1435,8 +1438,8 @@ switch ($_GET['sim'] ?? '') {
                         <col style="width:6.5%"> <!-- Dias (programação) -->
                         <col style="width:7%">   <!-- Data de entrega -->
                         <col style="width:5%">   <!-- Seleção -->
-                        <col style="width:5%">   <!-- Status -->
-                        <col style="width:6%">   <!-- Evolução -->
+                        <col style="width:6%">   <!-- Status -->
+                        <col style="width:7%">   <!-- Evolução -->
                     </colgroup>
                     <thead>
                         <tr>
