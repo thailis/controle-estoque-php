@@ -1246,6 +1246,65 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv'])) {
                         $linhasArquivo[isset($linhasArquivo[$chaveLinha]) ? $chaveLinha . '#' . count($linhasArquivo) : $chaveLinha] = $reg;
                     }
 
+                    // Fornecedor vem da BOM do MRP (outro banco): componente que está na BOM
+                    // grava o fornecedor da BOM, ignorando o que veio no arquivo (evita coluna
+                    // preenchida errada). Componente fora da BOM (ou N/A) fica com o do arquivo.
+                    // Depois de importado, continua editável por duplo clique normalmente.
+                    $fornecedorBomCsv = [];
+                    $fornTrocadosCsv = 0;
+                    $codigosCsvForn = array_values(array_unique(array_filter(array_map(fn($r) => trim((string) ($r['codigo_componente'] ?? '')), $linhasArquivo), fn($c) => $c !== '')));
+                    if ($codigosCsvForn) {
+                        try {
+                            $hostMrpF = getenv('MRP_DB_HOST') ?: '';
+                            $userMrpF = getenv('MRP_DB_USER') ?: '';
+                            $passMrpF = getenv('MRP_DB_PASSWORD') ?: '';
+                            if ($hostMrpF !== '' && $userMrpF !== '' && $passMrpF !== '') {
+                                $connMrpF = mysqli_init();
+                                mysqli_options($connMrpF, MYSQLI_OPT_CONNECT_TIMEOUT, 8);
+                                mysqli_ssl_set($connMrpF, null, null, getenv('MRP_DB_SSL_CA') ?: '/etc/ssl/certs/ca-certificates.crt', null, null);
+                                mysqli_real_connect($connMrpF, $hostMrpF, $userMrpF, $passMrpF, getenv('MRP_DB_NAME') ?: 'controle_mrp', (int) (getenv('MRP_DB_PORT') ?: 4000), null, MYSQLI_CLIENT_SSL);
+                                mysqli_set_charset($connMrpF, 'utf8mb4');
+                                foreach (array_chunk($codigosCsvForn, 500) as $blocoF) {
+                                    $phF = implode(',', array_fill(0, count($blocoF), '?'));
+                                    $stmtF = mysqli_prepare($connMrpF, "
+                                        SELECT TRIM(codigo_componente) AS codigo,
+                                            COALESCE(
+                                                MAX(CASE WHEN mrp IS NULL OR UPPER(TRIM(mrp)) <> 'N' THEN NULLIF(TRIM(fornecedor), '') END),
+                                                MAX(NULLIF(TRIM(fornecedor), ''))
+                                            ) AS fornecedor
+                                        FROM bomnova
+                                        WHERE TRIM(codigo_componente) IN ($phF)
+                                        GROUP BY TRIM(codigo_componente)
+                                    ");
+                                    mysqli_stmt_bind_param($stmtF, str_repeat('s', count($blocoF)), ...$blocoF);
+                                    mysqli_stmt_execute($stmtF);
+                                    $resF = mysqli_stmt_get_result($stmtF);
+                                    while ($lf = mysqli_fetch_assoc($resF)) {
+                                        if (($lf['fornecedor'] ?? '') !== '') { $fornecedorBomCsv[$lf['codigo']] = $lf['fornecedor']; }
+                                    }
+                                    mysqli_stmt_close($stmtF);
+                                }
+                                mysqli_close($connMrpF);
+                            }
+                        } catch (Throwable $erroFornBom) {
+                            error_log('Fornecedor da BOM na importação de Processos falhou: ' . $erroFornBom->getMessage());
+                            $mensagens[] = '⚠️ Não consegui ler o fornecedor na BOM do MRP — ficou o fornecedor do arquivo.';
+                        }
+                    }
+                    foreach ($linhasArquivo as &$regForn) {
+                        $compForn = trim((string) ($regForn['codigo_componente'] ?? ''));
+                        if ($compForn !== '' && isset($fornecedorBomCsv[$compForn])) {
+                            if (mb_strtoupper(trim((string) $regForn['fornecedor']), 'UTF-8') !== mb_strtoupper($fornecedorBomCsv[$compForn], 'UTF-8')) {
+                                $fornTrocadosCsv++;
+                            }
+                            $regForn['fornecedor'] = $fornecedorBomCsv[$compForn];
+                        }
+                    }
+                    unset($regForn);
+                    if ($fornTrocadosCsv > 0) {
+                        $mensagens[] = "🏷️ $fornTrocadosCsv linha(s) com o Fornecedor diferente do arquivo: foi usado o fornecedor da BOM.";
+                    }
+
                     // Grava: chave já no banco → atualiza (aberto e única) ou ignora; senão insere
                     foreach ($linhasArquivo as $reg) {
                         $chaveLinha = $reg['chave'];
