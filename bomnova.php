@@ -1560,7 +1560,440 @@ if ($codigosPaginaBom) {
         .tabela-bom td:first-child { padding-left: 0.5rem; }
         .tabela-bom .inline-edit-input { font-size: 0.8rem; }
         .tabela-bom .mrp-toggle-btn { font-size: 0.75rem; }
-        /* Larguras fixas por coluna (no <colgroup>
+        /* Larguras fixas por coluna (no <colgroup> da tabela), pra o espaço ficar
+           distribuído por igual. Texto maior que a coluna vira "…" e aparece
+           inteiro passando o mouse. */
+        .tabela-bom { table-layout: fixed; width: 100%; min-width: 2255px; }
+        .tabela-bom th, .tabela-bom td { overflow: hidden; text-overflow: ellipsis; padding: 0.4rem 0.6rem; }
+        /* Colunas curtas centralizadas (Status, Planta, Consumo, U.M., Moeda, MRP, Plan, Parâmetros, Excluir) */
+        .tabela-bom th:nth-child(1), .tabela-bom td:nth-child(1),
+        .tabela-bom th:nth-child(2), .tabela-bom td:nth-child(2),
+        .tabela-bom th:nth-child(12), .tabela-bom td:nth-child(12),
+        .tabela-bom th:nth-child(13), .tabela-bom td:nth-child(13),
+        .tabela-bom th:nth-child(n+21), .tabela-bom td:nth-child(n+21):not(:only-child) { text-align: center; }
+    </style>
+</head>
+<body>
+    <div class="container-fluid" style="max-width: 98vw;">
+        <nav class="d-flex flex-wrap gap-2 mb-3" aria-label="Navegação do sistema">
+                <a class="btn btn-outline-secondary btn-sm" href="index.php">🏠 Dashboard</a>
+            <a class="btn btn-outline-secondary btn-sm" href="estoque.php">Estoque</a>
+            <a class="btn btn-outline-secondary btn-sm" href="edi.php">EDI</a>
+            <a class="btn btn-outline-secondary btn-sm" href="bomnova.php">BOM</a>
+            <a class="btn btn-outline-secondary btn-sm" href="programacao.php">Programação</a>
+            <a class="btn btn-outline-secondary btn-sm" href="parametros_compra.php">Parâmetros</a>
+            <a class="btn btn-outline-secondary btn-sm" href="evolucao_geral.php">Evolução geral</a>
+            <a class="btn btn-outline-secondary btn-sm" href="planejamento_compras.php">Planejamento de compras</a>
+            <a class="btn btn-outline-secondary btn-sm" href="pedido_compra.php">📄 Pedido de Compra</a>
+            <a class="btn btn-outline-secondary btn-sm" href="excesso.php">📦 Controle</a>
+        </nav>
+        <div class="card bg-primary text-white px-4 py-3 mb-3">
+            <div class="d-flex flex-wrap align-items-baseline gap-3">
+                <h1 class="h4 m-0">📦 BOM</h1>
+                <span><?php echo number_format($total, 0, ',', '.'); ?> registro(s) na base</span>
+            </div>
+        </div>
+
+        <?php if (isset($_GET['mrp_ok'])): ?>
+            <div class="alert alert-success alert-dismissible fade show" role="alert">
+                ✅ MRP atualizado.
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Fechar"></button>
+            </div>
+        <?php elseif (isset($_GET['mrp_duplicada'])): ?>
+            <div class="alert alert-warning alert-dismissible fade show" role="alert">
+                ⚠️ Não dá pra reativar: já existe outra linha ativa com esse Material + Componente + Planta. Ajuste o consumo nela.
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Fechar"></button>
+            </div>
+        <?php elseif (isset($_GET['mrp_erro'])): ?>
+            <div class="alert alert-warning alert-dismissible fade show" role="alert">
+                ⚠️ Não encontrei essa linha exata pra atualizar (os dados podem ter mudado desde que a página carregou — recarregue e tente de novo).
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Fechar"></button>
+            </div>
+        <?php elseif (isset($_GET['planejamento_ok'])): ?>
+            <div class="alert alert-success alert-dismissible fade show" role="alert">
+                ✅ Planejamento atualizado.
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Fechar"></button>
+            </div>
+        <?php elseif (isset($_GET['planejamento_erro'])): ?>
+            <div class="alert alert-warning alert-dismissible fade show" role="alert">
+                ⚠️ Não encontrei essa linha exata pra atualizar (os dados podem ter mudado desde que a página carregou — recarregue e tente de novo).
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Fechar"></button>
+            </div>
+        <?php elseif (isset($_GET['planejamento_bloqueado'])): ?>
+            <div class="alert alert-warning alert-dismissible fade show" role="alert">
+                ⚠️ Esse componente está com MRP=N — Planejamento já está travado em N junto. Reabra o MRP primeiro se quiser mudar isso.
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Fechar"></button>
+            </div>
+        <?php elseif (isset($_GET['excluido'])): ?>
+            <div class="alert alert-success alert-dismissible fade show" role="alert">
+                ✅ Linha excluída do BOM.
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Fechar"></button>
+            </div>
+        <?php elseif (isset($_GET['projeto_excluido'])): ?>
+            <div class="alert alert-success alert-dismissible fade show" role="alert">
+                ✅ <?php echo (int) $_GET['projeto_excluido']; ?> linha(s) do projeto excluída(s) da BOM.
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Fechar"></button>
+            </div>
+        <?php elseif (isset($_GET['planta_alterada'])): ?>
+            <div class="alert alert-success alert-dismissible fade show" role="alert">
+                ✅ Planta alterada para <strong><?php echo htmlspecialchars((string) ($_GET['planta_para'] ?? '')); ?></strong> em <?php echo (int) $_GET['planta_alterada']; ?> linha(s) da BOM.
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Fechar"></button>
+            </div>
+        <?php elseif (isset($_GET['planta_erro'])): ?>
+            <div class="alert alert-warning alert-dismissible fade show" role="alert">
+                ⚠️ <?php
+                    $codErroPlanta = (string) ($_GET['planta_erro'] ?? '');
+                    if ($codErroPlanta === 'duplicada') {
+                        echo 'Nada foi alterado: a troca deixaria linhas ativas repetidas (mesmo Material + Componente na planta nova). Resolva antes (some o consumo numa linha e exclua ou inative a outra): ' . htmlspecialchars((string) ($_GET['planta_dup'] ?? ''));
+                    } elseif ($codErroPlanta === 'sem_nova') {
+                        echo 'Informe a nova planta.';
+                    } else {
+                        echo 'Escolha um projeto e/ou informe os componentes — a planta não é trocada na BOM inteira.';
+                    }
+                ?>
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Fechar"></button>
+            </div>
+        <?php elseif (isset($_GET['projeto_excluir_erro'])): ?>
+            <div class="alert alert-warning alert-dismissible fade show" role="alert">
+                ⚠️ Não encontrei nenhuma linha desse projeto pra excluir.
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Fechar"></button>
+            </div>
+        <?php elseif (isset($_GET['inserido'])): ?>
+            <div class="alert alert-success alert-dismissible fade show" role="alert">
+                ✅ Linha incluída na BOM (a lista abaixo já está filtrada por esse componente).
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Fechar"></button>
+            </div>
+        <?php elseif (isset($_GET['inserir_erro'])): ?>
+            <div class="alert alert-danger alert-dismissible fade show" role="alert">
+                ❌ Não foi possível incluir: o Componente é obrigatório e os campos numéricos (Consumo, Net Price, IPI, PIS, COFINS, ICMS) precisam ser números.
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Fechar"></button>
+            </div>
+        <?php elseif (isset($_GET['inserir_sem_planta'])): ?>
+            <div class="alert alert-danger alert-dismissible fade show" role="alert">
+                ❌ Planta obrigatória: informe a planta da linha (ex.: 2401, 2402). Nada foi incluído.
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Fechar"></button>
+            </div>
+        <?php elseif (isset($_GET['inserir_duplicada'])): ?>
+            <div class="alert alert-warning alert-dismissible fade show" role="alert">
+                ⚠️ Já existe uma linha ativa com esse Material + Componente + Planta (a lista abaixo está filtrada nela). Nada foi incluído — edite o consumo da linha existente com duplo clique.
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Fechar"></button>
+            </div>
+        <?php elseif (isset($_GET['excluir_erro'])): ?>
+            <div class="alert alert-warning alert-dismissible fade show" role="alert">
+                ⚠️ Não encontrei essa linha exata pra excluir (os dados podem ter mudado desde que a página carregou — recarregue e tente de novo).
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Fechar"></button>
+            </div>
+        <?php endif; ?>
+
+        <!-- Barra de ações compacta: um botão abre cada painel logo abaixo (um de cada vez) -->
+        <div class="card p-2 mb-3 barra-acoes-bom" data-aberto="<?php echo (isset($_GET['inserir_erro']) || isset($_GET['inserir_sem_planta'])) ? 'novo' : (!empty($mensagens) ? 'importar' : ((isset($_GET['projeto_excluido']) || isset($_GET['projeto_excluir_erro']) || isset($_GET['planta_alterada']) || isset($_GET['planta_erro'])) ? 'excluir' : '')); ?>">
+            <div class="d-flex flex-wrap align-items-center gap-2">
+                <button type="button" class="btn btn-sm btn-outline-primary btn-painel" data-painel="importar">📥 Importar CSV</button>
+                <button type="button" class="btn btn-sm btn-outline-secondary btn-painel" data-painel="novo">➕ Nova linha</button>
+                <button type="button" class="btn btn-sm btn-outline-warning btn-painel" data-painel="excluir">⚡ Ações em massa</button>
+                <div class="ms-auto">
+                <form method="POST" class="m-0" title="Net Price e Moeda = preço (net) do pedido com a data mais futura na Programação. Preço vazio ou 0 é ignorado." onsubmit="return confirm('Puxar da Programação o preço do pedido mais futuro de cada componente e gravar no Net Price e na Moeda da BOM? Componentes sem preço na Programação não são alterados.');">
+                    <input type="hidden" name="acao" value="sincronizar_precos_programacao">
+                    <button type="submit" class="btn btn-outline-secondary btn-sm">🔄 Sincronizar preços da Programação</button>
+                </form>
+                </div>
+            </div>
+            <?php if ($resultadoSyncPreco !== null): ?>
+                <?php if ($resultadoSyncPreco['ok']): ?>
+                    <div class="alert alert-success py-2 mt-3 mb-0">
+                        ✅ <?php echo (int) $resultadoSyncPreco['componentes']; ?> componente(s) com preço na Programação conferido(s) —
+                        <?php echo count($resultadoSyncPreco['mudancas']); ?> com valor novo
+                        (<?php echo (int) $resultadoSyncPreco['linhas']; ?> linha(s) da BOM alterada(s)).
+                        <?php if (!empty($resultadoSyncPreco['mudancas'])): ?>
+                            <details class="mt-2">
+                                <summary>Ver o que mudou</summary>
+                                <table class="table table-sm mt-2 mb-0">
+                                    <thead><tr><th>Componente</th><th class="text-end">Net Price antes</th><th class="text-end">Net Price agora</th><th>Moeda</th><th>Pedido de</th></tr></thead>
+                                    <tbody>
+                                        <?php foreach ($resultadoSyncPreco['mudancas'] as $m): ?>
+                                            <tr>
+                                                <td><?php echo htmlspecialchars($m['comp']); ?></td>
+                                                <td class="text-end"><?php echo htmlspecialchars(formatarNumeroBomnovaTaxExibicao($m['net_antigo'] ?? null, BOMNOVA_CASAS_DECIMAIS['net_price']) ?: '—'); ?></td>
+                                                <td class="text-end"><?php echo htmlspecialchars(formatarNumeroBomnovaTaxExibicao((string) $m['preco'], BOMNOVA_CASAS_DECIMAIS['net_price'])); ?></td>
+                                                <td><?php echo htmlspecialchars(($m['moeda_antiga'] !== '' && $m['moeda_antiga'] !== $m['moeda'] ? $m['moeda_antiga'] . ' → ' : '') . $m['moeda']); ?></td>
+                                                <td><?php echo $m['data'] ? htmlspecialchars((new DateTimeImmutable($m['data']))->format('d/m/Y')) : ''; ?></td>
+                                            </tr>
+                                        <?php endforeach; ?>
+                                    </tbody>
+                                </table>
+                            </details>
+                        <?php endif; ?>
+                    </div>
+                <?php else: ?>
+                    <div class="alert alert-danger py-2 mt-3 mb-0">❌ Não foi possível sincronizar: <?php echo htmlspecialchars($resultadoSyncPreco['erro']); ?></div>
+                <?php endif; ?>
+            <?php endif; ?>
+            <div class="painel-bom px-2 pb-2" data-painel="importar" hidden>
+
+                <div class="mt-3">
+                    <?php if (!empty($mensagens)): ?>
+                    <div class="mb-3">
+                        <?php foreach ($mensagens as $msg): ?>
+                            <div><?php echo htmlspecialchars($msg); ?></div>
+                        <?php endforeach; ?>
+                    </div>
+                    <?php endif; ?>
+
+                    <form method="POST" enctype="multipart/form-data" class="row g-2 align-items-end">
+                        <div class="col-12 col-md-10">
+                            <label class="form-label">Arquivo CSV</label>
+                            <input type="file" name="arquivo_csv" accept=".csv" class="form-control" required>
+                        </div>
+                        <div class="col-12 col-md-2">
+                            <button type="submit" class="btn btn-primary w-100">Importar</button>
+                        </div>
+                    </form>
+
+                    <hr>
+                    <small class="text-muted">
+                        <strong>Colunas do CSV</strong> (primeira linha = cabeçalho, qualquer ordem; maiúscula/minúscula, acento e espaço no nome não importam):<br>
+                        <strong>Obrigatórias</strong> (em todas as linhas — se faltar em alguma, nada é importado): <code>material</code>, <code>planta</code>, <code>codigo_componente</code> (ou <code>componente</code> / <code>part number</code>), <code>descricao</code> (ou <code>description</code>) e <code>consumo</code> (ou <code>quantidade</code>).<br>
+                        <strong>Opcionais:</strong> <code>projeto, tipo, fornecedor, pn, modelo, um</code> (ou <code>unidade</code>), <code>comprador</code> (ou <code>buyer</code>), <code>mrp, planejamento</code> (ou <code>plan</code>), <code>moeda, net_price, ipi, pis, cofins, icms</code>. Coluna sem nome no cabeçalho é ignorada.<br>
+                        • <code>comprador</code>: nome do comprador do componente (aparece também no Processos de Importação).<br>
+                        • <code>mrp</code>: <code>S</code> = ativo (conta na demanda) ou <code>N</code> = só histórico. Sem a coluna, entra como ativo. <code>planejamento</code>: <code>S</code> ou <code>N</code> (sem a coluna = <code>S</code>; com <code>mrp</code> = <code>N</code>, vira <code>N</code> sempre).<br>
+                        • <code>moeda</code>: sem ela (ou vazia), entra <strong>BRL</strong>.<br>
+                        • <code>net_price</code> (ou <code>Net Price</code>), <code>ipi, pis, cofins, icms</code> (aceita <code>IPI %</code> etc.): se não vierem, ficam em branco (PIS/COFINS vazios usam 1,65% / 7,60%). O <strong>Preço</strong> é sempre calculado, nunca importado.<br>
+                        • <code>Status</code> (Project/Handover) e <code>Substitui</code> não vêm do CSV — são ajustados na tela.<br>
+                        <strong>Atenção:</strong> a importação <strong>acrescenta</strong> linhas, não atualiza as que já existem. Pra corrigir uma coluna (ex.: comprador) em linhas que já estão na BOM, use duplo clique na tela — linha que já existe na BOM (mesmo Material + Componente + Planta) não é gravada de novo. Linhas repetidas <strong>no próprio arquivo</strong> viram uma linha só, com o consumo somado.<br>
+                        O CSV exportado por esta tela pode ser reimportado. Números aceitam "1,5" ou "1.5". Separador: vírgula ou ponto e vírgula (detectado automaticamente).
+                    </small>
+                </div>
+            </div>
+            <div class="painel-bom px-2 pb-2" data-painel="novo" hidden>
+                <div class="small fw-bold mt-2">➕ Nova linha (inclusão manual)</div>
+
+                <form method="POST" class="row g-2 align-items-end mt-3" id="form-inclusao-bom">
+                    <input type="hidden" name="acao" value="inserir_manual_bomnova">
+                    <div class="col-6 col-md-2"><label class="form-label small mb-1">Material</label><input type="text" name="m_material" id="m_material" list="lista_bom_materiais" class="form-control form-control-sm" autocomplete="off"></div>
+                    <div class="col-6 col-md-1"><label class="form-label small mb-1">Planta *</label><input type="text" name="m_planta" id="m_planta" list="lista_bom_plantas" class="form-control form-control-sm" autocomplete="off" required></div>
+                    <div class="col-6 col-md-2"><label class="form-label small mb-1">Projeto</label><input type="text" name="m_projeto" id="m_projeto" list="lista_bom_projetos" class="form-control form-control-sm" autocomplete="off"></div>
+                    <div class="col-6 col-md-3"><label class="form-label small mb-1">Tipo</label><input type="text" name="m_tipo" id="m_tipo" list="lista_bom_tipos" class="form-control form-control-sm" autocomplete="off"></div>
+                    <div class="col-6 col-md-2"><label class="form-label small mb-1">Modelo</label><input type="text" name="m_modelo" id="m_modelo" class="form-control form-control-sm"></div>
+                    <div class="col-6 col-md-2"><label class="form-label small mb-1">Fornecedor</label><input type="text" name="m_fornecedor" list="lista_bom_fornecedores" class="form-control form-control-sm" autocomplete="off"></div>
+
+                    <div class="col-6 col-md-2"><label class="form-label small mb-1">Componente *</label><input type="text" name="m_codigo_componente" id="m_codigo_componente" list="lista_bom_componentes" class="form-control form-control-sm" autocomplete="off" required></div>
+                    <div class="col-6 col-md-2"><label class="form-label small mb-1">PN</label><input type="text" name="m_pn" class="form-control form-control-sm"></div>
+                    <div class="col-12 col-md-3"><label class="form-label small mb-1">Descrição</label><input type="text" name="m_descricao" id="m_descricao" class="form-control form-control-sm"></div>
+                    <div class="col-6 col-md-1"><label class="form-label small mb-1">NCM</label><input type="text" name="m_ncm" id="m_ncm" class="form-control form-control-sm"></div>
+                    <div class="col-4 col-md-1"><label class="form-label small mb-1">Consumo</label><input type="text" name="m_consumo" class="form-control form-control-sm text-end" placeholder="1"></div>
+                    <div class="col-4 col-md-1"><label class="form-label small mb-1">U.M.</label><input type="text" name="m_um" list="lista_bom_unidades" class="form-control form-control-sm" placeholder="PC"></div>
+                    <div class="col-4 col-md-1"><label class="form-label small mb-1">Comprador</label><input type="text" name="m_comprador" class="form-control form-control-sm"></div>
+                    <div class="col-4 col-md-2"><label class="form-label small mb-1">Net Price</label><input type="text" name="m_net_price" class="form-control form-control-sm text-end" placeholder="0,0000"></div>
+
+                    <div class="col-3 col-md-1"><label class="form-label small mb-1">IPI %</label><input type="text" name="m_ipi" class="form-control form-control-sm text-end"></div>
+                    <div class="col-3 col-md-1"><label class="form-label small mb-1">PIS %</label><input type="text" name="m_pis" class="form-control form-control-sm text-end" placeholder="1,65"></div>
+                    <div class="col-3 col-md-1"><label class="form-label small mb-1">COFINS %</label><input type="text" name="m_cofins" class="form-control form-control-sm text-end" placeholder="7,60"></div>
+                    <div class="col-3 col-md-1"><label class="form-label small mb-1">ICMS %</label><input type="text" name="m_icms" class="form-control form-control-sm text-end"></div>
+                    <div class="col-4 col-md-1"><label class="form-label small mb-1">Moeda</label><input type="text" name="m_moeda" class="form-control form-control-sm" placeholder="BRL" maxlength="10" style="text-transform: uppercase;"></div>
+                    <div class="col-4 col-md-1"><label class="form-label small mb-1">MRP</label><select name="m_mrp" id="m_mrp" class="form-select form-select-sm"><option value="S">S</option><option value="N">N</option></select></div>
+                    <div class="col-4 col-md-1"><label class="form-label small mb-1">Plan</label><select name="m_planejamento" id="m_planejamento" class="form-select form-select-sm"><option value="S">S</option><option value="N">N</option></select></div>
+                    <div class="col-12 col-md-2"><button type="submit" class="btn btn-primary btn-sm w-100">Incluir na BOM</button></div>
+                </form>
+                <small class="text-muted d-block mt-2">Componente e Planta são obrigatórios. Se já existir linha ativa com o mesmo Material + Componente + Planta, a inclusão é recusada (edite a existente). Ao escolher um Material já existente, Planta, Projeto, Tipo e Modelo são sugeridos; ao digitar um Componente que já existe na BOM, Descrição e NCM são sugeridos (dá pra trocar). Moeda vazia = BRL; PIS/COFINS vazios seguem o padrão da tela. MRP = N força Plan = N.</small>
+                <datalist id="lista_bom_componentes"><?php foreach (array_keys($dadosPorComponente) as $v): ?><option value="<?php echo htmlspecialchars((string) $v); ?>"><?php endforeach; ?></datalist>
+                <datalist id="lista_bom_materiais"><?php foreach (array_keys($dadosPorMaterial) as $v): ?><option value="<?php echo htmlspecialchars((string) $v); ?>"><?php endforeach; ?></datalist>
+                <datalist id="lista_bom_plantas"><?php foreach ($plantasDisponiveis as $v): ?><option value="<?php echo htmlspecialchars($v); ?>"><?php endforeach; ?></datalist>
+                <datalist id="lista_bom_projetos"><?php foreach ($projetosDisponiveis as $v): ?><option value="<?php echo htmlspecialchars($v); ?>"><?php endforeach; ?></datalist>
+                <datalist id="lista_bom_tipos"><?php foreach ($tiposDisponiveis as $v): ?><option value="<?php echo htmlspecialchars($v); ?>"><?php endforeach; ?></datalist>
+                <datalist id="lista_bom_fornecedores"><?php foreach ($fornecedoresDisponiveis as $v): ?><option value="<?php echo htmlspecialchars($v); ?>"><?php endforeach; ?></datalist>
+                <datalist id="lista_bom_unidades"><?php foreach ($unidadesDisponiveis as $v): ?><option value="<?php echo htmlspecialchars($v); ?>"><?php endforeach; ?></datalist>
+                <script>
+                    (function () {
+                        const dados = <?php echo json_encode($dadosPorMaterial, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP); ?>;
+                        const material = document.getElementById('m_material');
+                        // Pré-preenche só campos vazios — nunca sobrescreve o que foi digitado
+                        material.addEventListener('change', function () {
+                            const d = dados[material.value.trim()];
+                            if (!d) return;
+                            [['m_planta', 'planta'], ['m_projeto', 'projeto'], ['m_tipo', 'tipo'], ['m_modelo', 'modelo']].forEach(function ([id, chave]) {
+                                const campo = document.getElementById(id);
+                                if (campo && campo.value.trim() === '' && d[chave]) campo.value = d[chave];
+                            });
+                        });
+                        // Componente que já existe na BOM: sugere Descrição e NCM (só nos campos vazios)
+                        const dadosComp = <?php echo json_encode($dadosPorComponente, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP); ?>;
+                        const compo = document.getElementById('m_codigo_componente');
+                        const sugerirComponente = function () {
+                            const d = dadosComp[compo.value.trim()];
+                            if (!d) return;
+                            [['m_descricao', 'descricao'], ['m_ncm', 'ncm']].forEach(function ([id, chave]) {
+                                const campo = document.getElementById(id);
+                                if (campo && campo.value.trim() === '' && d[chave]) campo.value = d[chave];
+                            });
+                        };
+                        compo.addEventListener('change', sugerirComponente);
+                        compo.addEventListener('blur', sugerirComponente);
+                        const mrp = document.getElementById('m_mrp');
+                        const plan = document.getElementById('m_planejamento');
+                        mrp.addEventListener('change', function () {
+                            if (mrp.value === 'N') { plan.value = 'N'; plan.disabled = true; } else { plan.disabled = false; }
+                        });
+                        // select desabilitado não é enviado — reabilita antes de enviar (o servidor força N mesmo assim)
+                        document.getElementById('form-inclusao-bom').addEventListener('submit', function () { plan.disabled = false; });
+                    })();
+                </script>
+            </div>
+            <div class="painel-bom px-2 pb-2" data-painel="excluir" hidden>
+                <div class="small fw-bold text-warning-emphasis mt-2">🏭 Mudar a planta</div>
+                <form method="POST" class="row g-2 align-items-end mt-1" id="form-mudar-planta">
+                    <input type="hidden" name="acao" value="mudar_planta_bomnova">
+                    <div class="col-12 col-md-3">
+                        <label class="form-label small mb-1">Projeto</label>
+                        <select name="projeto_planta" class="form-select form-select-sm">
+                            <option value="">— qualquer projeto —</option>
+                            <?php foreach ($projetosDisponiveis as $opcaoProjetoPlanta): ?>
+                                <option value="<?php echo htmlspecialchars($opcaoProjetoPlanta); ?>"><?php echo htmlspecialchars($opcaoProjetoPlanta); ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="col-12 col-md-3">
+                        <label class="form-label small mb-1">Componente(s) <small class="text-muted">(opcional, separe com ;)</small></label>
+                        <input type="text" name="componentes_planta" class="form-control form-control-sm" placeholder="Ex.: 12010877;12054352">
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="form-label small mb-1">Planta atual</label>
+                        <select name="planta_de" class="form-select form-select-sm">
+                            <option value="">— qualquer —</option>
+                            <option value="(vazia)">(vazia)</option>
+                            <?php foreach ($plantasDisponiveis as $opcaoPlantaDe): ?>
+                                <option value="<?php echo htmlspecialchars($opcaoPlantaDe); ?>"><?php echo htmlspecialchars($opcaoPlantaDe); ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="form-label small mb-1">Nova planta <span class="text-danger">*</span></label>
+                        <input type="text" name="planta_para" class="form-control form-control-sm" list="lista_bom_plantas" placeholder="Ex.: 2401" required>
+                    </div>
+                    <div class="col-12 col-md-auto">
+                        <button type="submit" class="btn btn-warning btn-sm">🏭 Mudar planta</button>
+                    </div>
+                    <div class="col-12">
+                        <small class="text-muted">Troca a planta de todas as linhas que batem com os filtros (projeto, componentes e planta atual). Precisa de pelo menos um projeto ou componente. Se a troca deixar linhas ativas repetidas (mesmo Material + Componente na planta nova), nada é alterado.</small>
+                    </div>
+                </form>
+                <script>
+                    document.getElementById('form-mudar-planta').addEventListener('submit', function (e) {
+                        const f = e.target;
+                        if (!f.projeto_planta.value && !f.componentes_planta.value.trim()) {
+                            e.preventDefault();
+                            alert('Escolha um projeto e/ou informe os componentes.');
+                            return;
+                        }
+                        const alvo = [f.projeto_planta.value ? 'projeto ' + f.projeto_planta.value : '', f.componentes_planta.value.trim() ? 'componentes ' + f.componentes_planta.value.trim() : '', f.planta_de.value ? 'planta atual ' + f.planta_de.value : ''].filter(Boolean).join(', ');
+                        if (!confirm('Mudar a planta para "' + f.planta_para.value + '" nas linhas da BOM de: ' + alvo + '?')) { e.preventDefault(); }
+                    });
+                </script>
+                <hr class="my-3">
+                <div class="small fw-bold text-danger">⚠️ Excluir projeto inteiro da BOM</div>
+
+                <div class="mt-3">
+                    <form method="POST" class="row g-2 align-items-end" id="form-excluir-projeto">
+                        <input type="hidden" name="acao" value="excluir_projeto_bomnova">
+                        <div class="col-12 col-md-5">
+                            <label class="form-label small mb-1">Projeto</label>
+                            <select name="projeto_excluir" id="select_projeto_excluir" class="form-select" required>
+                                <option value="">Selecione um projeto...</option>
+                                <?php foreach ($projetosDisponiveis as $opcaoProjetoExcluir): ?>
+                                    <?php $qtdProjetoExcluir = $contagemPorProjetoBomnova[$opcaoProjetoExcluir] ?? 0; ?>
+                                    <option value="<?php echo htmlspecialchars($opcaoProjetoExcluir); ?>" data-qtd="<?php echo (int) $qtdProjetoExcluir; ?>">
+                                        <?php echo htmlspecialchars($opcaoProjetoExcluir); ?> (<?php echo (int) $qtdProjetoExcluir; ?> linha<?php echo $qtdProjetoExcluir === 1 ? '' : 's'; ?>)
+                                    </option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                        <div class="col-12 col-md-auto">
+                            <button type="submit" class="btn btn-danger">🗑️ Excluir todas as linhas desse projeto</button>
+                        </div>
+                        <div class="col-12">
+                            <small class="text-muted">
+                                Apaga de uma vez <strong>todas</strong> as linhas da BOM com esse projeto — não tem volta.
+                                Não mexe em Programação, Estoque, EDI nem Pedido de Compra (não têm vínculo com a linha da BOM).
+                                Vai pedir confirmação digitando o nome do projeto antes de excluir.
+                            </small>
+                        </div>
+                    </form>
+                </div>
+                <script>
+                    (function () {
+                        const form = document.getElementById('form-excluir-projeto');
+                        form.addEventListener('submit', function (e) {
+                            const select = document.getElementById('select_projeto_excluir');
+                            const projeto = select.value;
+                            if (!projeto) { e.preventDefault(); return; }
+                            const opcao = select.options[select.selectedIndex];
+                            const qtd = opcao ? (opcao.dataset.qtd || '0') : '0';
+                            const confirmado = confirm(
+                                'Isso vai excluir ' + qtd + ' linha(s) da BOM do projeto "' + projeto + '" — ação sem volta. Confirma?'
+                            );
+                            if (!confirmado) { e.preventDefault(); }
+                        });
+                    })();
+                </script>
+            </div>
+        </div>
+        <script>
+            (function () {
+                const barra = document.querySelector('.barra-acoes-bom');
+                const abrir = (nome) => {
+                    barra.querySelectorAll('.painel-bom').forEach((p) => { p.hidden = p.dataset.painel !== nome; });
+                    barra.querySelectorAll('.btn-painel').forEach((b) => b.classList.toggle('active', b.dataset.painel === nome));
+                };
+                barra.querySelectorAll('.btn-painel').forEach((b) => b.addEventListener('click', () => {
+                    abrir(b.classList.contains('active') ? '' : b.dataset.painel);
+                }));
+                if (barra.dataset.aberto) abrir(barra.dataset.aberto);
+            })();
+        </script>
+        <div class="card p-2 mb-3">
+            <form method="GET" class="row g-2 align-items-end">
+                <div class="col-12 col-md flex-grow-1">
+                    <label class="form-label small text-muted mb-1">Busca livre</label>
+                    <input type="text" name="busca" class="form-control" placeholder="Buscar por qualquer coluna: material, componente, PN, descrição, fornecedor, projeto, modelo, comprador... (vários: separe com ;)" value="<?php echo htmlspecialchars($busca); ?>">
+                </div>
+                <div class="col-12 col-md-auto" style="min-width: 200px;">
+                    <label class="form-label small text-muted mb-1">Projeto</label>
+                    <select name="projeto" class="form-select" onchange="this.form.submit()" title="Ao trocar o projeto, a lista de Fornecedor e Modelo é atualizada">
+                        <option value="">Todos</option>
+                        <?php foreach ($projetosDisponiveis as $opcaoProjeto): ?>
+                            <option value="<?php echo htmlspecialchars($opcaoProjeto); ?>" <?php echo $projetoFiltro === $opcaoProjeto ? 'selected' : ''; ?>><?php echo htmlspecialchars($opcaoProjeto); ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div class="col-12 col-md-auto" style="min-width: 200px;">
+                    <label class="form-label small text-muted mb-1">Fornecedor</label>
+                    <select name="fornecedor" class="form-select">
+                        <option value="">Todos</option>
+                        <?php foreach ($fornecedoresFiltro as $opcaoFornecedor): ?>
+                            <option value="<?php echo htmlspecialchars($opcaoFornecedor); ?>" <?php echo $fornecedorFiltro === $opcaoFornecedor ? 'selected' : ''; ?>><?php echo htmlspecialchars($opcaoFornecedor); ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div class="col-12 col-md-auto" style="min-width: 180px;">
+                    <label class="form-label small text-muted mb-1">Modelo</label>
+                    <select name="modelo" class="form-select">
+                        <option value="">Todos</option>
+                        <?php foreach ($modelosDisponiveis as $opcaoModelo): ?>
+                            <option value="<?php echo htmlspecialchars($opcaoModelo); ?>" <?php echo $modeloFiltro === $opcaoModelo ? 'selected' : ''; ?>><?php echo htmlspecialchars($opcaoModelo); ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div class="col-12 col-md-auto">
+                    <button type="submit" class="btn btn-primary">Buscar</button>
+                    <a href="bomnova.php" class="btn btn-outline-secondary">Limpar</a>
+                    <a href="?busca=<?php echo urlencode($busca); ?>&projeto=<?php echo urlencode($projetoFiltro); ?>&fornecedor=<?php echo urlencode($fornecedorFiltro); ?>&modelo=<?php echo urlencode($modeloFiltro); ?>&exportar=csv" class="btn btn-outline-primary">Exportar CSV</a>
+                </div>
+            </form>
+        </div>
+
+        <div class="card">
+            <div class="card-body table-responsive">
+                <table class="table table-hover table-sm tabela-bom">
+                    <colgroup>
                         <col style="width: 80px"> <!-- Status -->
                         <col style="width: 70px"> <!-- Planta -->
                         <col style="width: 120px"> <!-- Projeto -->
