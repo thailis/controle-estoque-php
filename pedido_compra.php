@@ -330,6 +330,7 @@ if (componentesLiberadosCompradorBom() !== null && !empty($processosProgramacao)
         /* Description: texto alinhado à esquerda (o cabeçalho continua centralizado) */
         table.po-tabela tbody td.f-desc,
         table.po-tabela tbody td.f-desc input { text-align: left !important; }
+        table.po-tabela tbody td.f-desc { padding-left: 20px; }
         table.po-tabela th.w-part { width: 12%; }
         table.po-tabela th.w-desc { width: 23%; }
         table.po-tabela th.w-data { width: 13%; }
