@@ -1857,7 +1857,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_ed
         }
         $nomeFornNovo = '';
         if ($valor !== '') {
-            $stmtFc = mysqli_prepare($conn, "SELECT TRIM(sap) AS sap, TRIM(COALESCE(company, '')) AS company FROM fornecedores WHERE TRIM(sap) = ? LIMIT 1");
+            $stmtFc = mysqli_prepare($conn, "SELECT TRIM(sap) AS sap, COALESCE(NULLIF(TRIM(nome_bom), ''), TRIM(COALESCE(company, ''))) AS company FROM fornecedores WHERE TRIM(sap) = ? LIMIT 1");
             mysqli_stmt_bind_param($stmtFc, 's', $valor);
             mysqli_stmt_execute($stmtFc);
             $fornNovo = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtFc));
@@ -2646,9 +2646,10 @@ $opcoesFornecedor = [];              // componente => [sap => nome]
 $nomesSemCadastroFornecedor = [];    // componente => [nome da BOM sem cadastro => true]
 if ($temFornecedorSap && !empty($rows)) {
     $sapPorNomeBom = [];
-    $resFc = mysqli_query($conn, "SELECT TRIM(sap) AS sap, TRIM(COALESCE(company, '')) AS company, UPPER(TRIM(COALESCE(nome_bom, ''))) AS nome FROM fornecedores WHERE sap IS NOT NULL AND TRIM(sap) <> '' ORDER BY TRIM(COALESCE(company, '')), TRIM(sap)");
+    // Nome exibido: o Nome na BOM (curto, ex.: CARTONALE); sem ele, a razão social; sem ela, o SAP
+    $resFc = mysqli_query($conn, "SELECT TRIM(sap) AS sap, TRIM(COALESCE(company, '')) AS company, TRIM(COALESCE(nome_bom, '')) AS nome_txt, UPPER(TRIM(COALESCE(nome_bom, ''))) AS nome FROM fornecedores WHERE sap IS NOT NULL AND TRIM(sap) <> '' ORDER BY COALESCE(NULLIF(TRIM(nome_bom), ''), TRIM(COALESCE(company, ''))), TRIM(sap)");
     while ($resFc && ($fc = mysqli_fetch_assoc($resFc))) {
-        $fornecedoresCadastro[$fc['sap']] = $fc['company'] !== '' ? $fc['company'] : $fc['sap'];
+        $fornecedoresCadastro[$fc['sap']] = $fc['nome_txt'] !== '' ? $fc['nome_txt'] : ($fc['company'] !== '' ? $fc['company'] : $fc['sap']);
         if ($fc['nome'] !== '') {
             $sapPorNomeBom[$fc['nome']][] = $fc['sap'];
         }
