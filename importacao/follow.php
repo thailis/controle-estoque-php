@@ -563,7 +563,8 @@ if (($_GET['exportar'] ?? '') === 'csv') {
         SELECT f.*,
             (SELECT status FROM processos WHERE processo = f.processo LIMIT 1) AS status_processo,
             $sqlAgente AS agente,
-            $sqlTipo AS tipo
+            $sqlTipo AS tipo,
+            (SELECT MAX(categoria) FROM processos WHERE processo = f.processo) AS categoria_processo
         FROM follow f
         $where
         ORDER BY $ordemData IS NULL, $ordemData ASC, f.criado_em ASC
@@ -578,32 +579,28 @@ if (($_GET['exportar'] ?? '') === 'csv') {
     header('Content-Disposition: attachment; filename="follow-' . date('Y-m-d-His') . '.csv"');
     echo "\xEF\xBB\xBF";
     $saida = fopen('php://output', 'w');
-    fputcsv($saida, ['Status', 'Processo', 'Origem', 'Destino', 'Armador', 'Agente', 'Tipo', 'Rastreio (TRK)', 'FT (dias)', 'TT', 'Pickup', 'ETD', 'ETA', 'Prevista', 'Efetiva', 'Requerente', 'Condição', 'OBS'], ';', '"', '');
-    $dataCsv = fn($d) => ($d === null || $d === '') ? '' : dataBr($d);
+    fputcsv($saida, ['Status', 'Process', 'Agent', 'Transit (days)', 'ETD', 'ETA BR', 'Forecast (YAPP)', 'Remarks', 'Category'], ';', '"', '');
+    // Datas no formato americano (mm/dd/yyyy)
+    $dataCsv = fn($d) => ($d === null || $d === '' || substr((string) $d, 0, 10) === '0000-00-00') ? '' : date('m/d/Y', strtotime((string) $d));
     while ($r = mysqli_fetch_assoc($resExp)) {
-        // Mesmas regras de Status e Condição da tabela
+        // Mesmas regras de Status da tabela, em inglês
         $statusFollowCsv = $r['status'] ?: 'aberto';
         $temEfetivaCsv = !empty($r['efetiva']);
         if (strtolower(trim((string) ($r['status_processo'] ?? ''))) === 'cancelado') {
-            $statusCsv = 'Cancelado';
+            $statusCsv = 'Cancelled';
         } elseif ($statusFollowCsv === 'fechado') {
-            $statusCsv = 'Fechado';
+            $statusCsv = 'Closed';
         } elseif ($temEfetivaCsv) {
-            $statusCsv = 'Aguardando confirmação';
+            $statusCsv = 'Awaiting confirmation';
         } else {
-            $statusCsv = 'Aberto';
+            $statusCsv = 'Open';
         }
-        if ($statusFollowCsv === 'fechado' || $temEfetivaCsv) {
-            $condicaoCsv = 'Finalizada';
-        } else {
-            $condicaoCsv = ['em tempo' => 'Em tempo', 'atencao' => 'Atenção', 'atrasado' => 'Atrasado'][calcularCondicaoFollow($r['prevista'])] ?? '';
-        }
+        // Category: tooling = TOOLING; project/other/release = COMPONENT
+        $categoriaCsv = strtolower(trim((string) ($r['categoria_processo'] ?? ''))) === 'tooling' ? 'TOOLING' : 'COMPONENT';
         fputcsv($saida, [
-            $statusCsv, $r['processo'], $r['origem'] ?? '', $r['destino'] ?? '', $r['armador'] ?? '', $r['agente'] ?? '', $r['tipo'] ?? '', $r['trk'] ?? '',
-            $r['ft_dias'] ?? '', $r['transit_dias'] ?? '',
-            $dataCsv($r['pickup'] ?? null), $dataCsv($r['etd'] ?? null), $dataCsv($r['eta'] ?? null),
-            $dataCsv($r['prevista'] ?? null), $dataCsv($r['efetiva'] ?? null),
-            $r['requerente'] ?? '', $condicaoCsv, $r['obs'] ?? '',
+            $statusCsv, $r['processo'], $r['agente'] ?? '', $r['transit_dias'] ?? '',
+            $dataCsv($r['etd'] ?? null), $dataCsv($r['eta'] ?? null), $dataCsv($r['prevista'] ?? null),
+            $r['obs'] ?? '', $categoriaCsv,
         ], ';', '"', '');
     }
     fclose($saida);
