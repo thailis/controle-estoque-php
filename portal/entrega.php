@@ -395,15 +395,15 @@ if ($empresas) {
         <?php if ($envios && !$nf): ?>
             <h2 class="h6 mt-4">Seus últimos envios</h2>
             <div class="table-responsive">
-                <table class="table table-sm bg-white">
-                    <thead><tr><th>NF</th><th>Emissão</th><th>Entrega</th><th class="text-end">Quantidade</th><th>Situação</th><th>Enviado em</th></tr></thead>
+                <style>.tabela-envios{table-layout:fixed;width:100%;min-width:760px}.tabela-envios th,.tabela-envios td{text-align:center;vertical-align:middle;padding:8px 12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}</style><table class="table table-sm bg-white tabela-envios"><colgroup><col style="width:14%"><col style="width:16%"><col style="width:16%"><col style="width:16%"><col style="width:20%"><col style="width:18%"></colgroup>
+                    <thead><tr><th>NF</th><th>Emissão</th><th>Entrega</th><th>Quantidade</th><th>Situação</th><th>Enviado em</th></tr></thead>
                     <tbody>
                     <?php foreach ($envios as $e): ?>
                         <tr>
                             <td><?php echo ph($e['nf_numero']); ?><?php echo count($empresas) > 1 ? ' <span class="ref">' . ph($empresas[$e['fornecedor_sap']]['company'] ?? '') . '</span>' : ''; ?></td>
                             <td><?php echo pdata($e['nf_emissao']); ?></td>
                             <td><?php echo pdata($e['data_entrega']); ?></td>
-                            <td class="text-end"><?php echo pnum($e['q']); ?></td>
+                            <td><?php echo pnum($e['q']); ?></td>
                             <td><?php echo ['pendente' => '⏳ Aguardando Yapp', 'aprovado' => '✅ Confirmado', 'recusado' => '❌ Recusado'][$e['status']] ?? ph($e['status']); ?>
                                 <?php if ($e['status'] === 'recusado' && $e['motivo_recusa']): ?><div class="ref">Motivo: <?php echo ph($e['motivo_recusa']); ?></div><?php endif; ?></td>
                             <td class="small"><?php echo ph(date('d/m/Y H:i', strtotime($e['enviado_em']))); ?></td>
