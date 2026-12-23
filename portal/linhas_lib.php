@@ -47,5 +47,6 @@ function portalLinhasAbertas(mysqli $conn, string $sap): array
             mysqli_stmt_close($st);
         }
     }
-    return $linhas;
+    // Linha já toda recebida e sem aviso pendente não é oferecida pra nova entrega
+    return array_filter($linhas, fn($l) => $l['saldo'] > 0.0001 || $l['pendente'] > 0.0001);
 }

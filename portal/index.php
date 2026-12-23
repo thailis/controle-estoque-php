@@ -93,6 +93,19 @@ if ($saps) {
         }
         mysqli_stmt_close($st);
     }
+    // Pedidos em aberto: some a linha já entregue (recebido = quantidade da linha, ou nada mais
+    // a entregar do pedido) que não tem aviso aguardando a Yapp. Ela só falta ser finalizada
+    // (Atendido) pelo comprador e vai pra aba Entregas finalizadas.
+    if ($aba === 'aberto') {
+        $linhas = array_values(array_filter($linhas, function ($l) use ($grupos, $avisosPendentes) {
+            if (!empty($avisosPendentes[(int) $l['id']])) { return true; }
+            $g = $grupos[(int) $l['pedido_original']] ?? ['entregue' => 0];
+            $saldo = (float) $l['quantidade_pedida'] - (float) $g['entregue'];
+            $recebido = (float) ($l['quantidade_recebida'] ?? 0);
+            $linhaEntregue = $recebido > 0 && $recebido >= (float) $l['quantidade'] - 0.0001;
+            return !($saldo <= 0.0001 || $linhaEntregue);
+        }));
+    }
 }
 $variasEmpresas = count($empresas) > 1;
 ?>
