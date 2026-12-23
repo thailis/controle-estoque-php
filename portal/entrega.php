@@ -60,6 +60,28 @@ $nfJaEnviada = function (array $nfLida) use ($conn): ?array {
     return $r;
 };
 
+// Fornecedor cancela um envio que ainda aguarda a Yapp (ex.: NF cancelada)
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'cancelar_envio') {
+    portalConferirCsrf();
+    $idCanc = (int) ($_POST['aviso'] ?? 0);
+    $sapsCanc = array_map('strval', array_keys($empresas));
+    $okCanc = false;
+    if ($idCanc > 0 && $sapsCanc) {
+        $phCanc = implode(',', array_fill(0, count($sapsCanc), '?'));
+        $motivoCanc = 'Cancelado pelo fornecedor';
+        $quemCanc = mb_substr((string) $usuario['nome'], 0, 100);
+        $agoraCanc = (new DateTimeImmutable('now', new DateTimeZone('America/Sao_Paulo')))->format('Y-m-d H:i:s');
+        $st = mysqli_prepare($conn, "UPDATE portal_aviso SET status = 'cancelado', motivo_recusa = ?, analisado_por = ?, analisado_em = ?
+            WHERE id = ? AND status = 'pendente' AND fornecedor_sap IN ($phCanc)");
+        mysqli_stmt_bind_param($st, 'sssi' . str_repeat('s', count($sapsCanc)), $motivoCanc, $quemCanc, $agoraCanc, $idCanc, ...$sapsCanc);
+        mysqli_stmt_execute($st);
+        $okCanc = mysqli_stmt_affected_rows($st) > 0;
+        mysqli_stmt_close($st);
+    }
+    header('Location: entrega.php?' . ($okCanc ? 'cancelado=1' : 'cancelar_erro=1'));
+    exit;
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     portalConferirCsrf();
     $acao = (string) ($_POST['acao'] ?? '');
@@ -294,6 +316,8 @@ if ($empresas) {
         </div>
     </header>
     <main class="container-fluid px-4 pb-5">
+        <?php if (isset($_GET['cancelado'])): ?><div class="alert alert-secondary">🚫 Envio cancelado. Se for o caso, envie a NF substituta.</div><?php endif; ?>
+        <?php if (isset($_GET['cancelar_erro'])): ?><div class="alert alert-warning">Não foi possível cancelar: o envio já foi analisado pela Yapp. Fale com o comprador.</div><?php endif; ?>
         <?php if (isset($_GET['enviado'])): ?>
             <div class="alert alert-success">✅ NF <?php echo ph($_GET['enviado']); ?> enviada. Ela fica <strong>aguardando a confirmação da Yapp</strong> (⏳ na lista de pedidos).</div>
         <?php endif; ?>
@@ -406,8 +430,14 @@ if ($empresas) {
                             <td><?php echo pdata($e['nf_emissao']); ?></td>
                             <td><?php echo pdata($e['data_entrega']); ?></td>
                             <td><?php echo pnum($e['q']); ?></td>
-                            <td><?php echo ['pendente' => '⏳ Aguardando Yapp', 'aprovado' => '✅ Confirmado', 'recusado' => '❌ Recusado'][$e['status']] ?? ph($e['status']); ?>
-                                <?php if ($e['status'] === 'recusado' && $e['motivo_recusa']): ?><div class="ref">Motivo: <?php echo ph($e['motivo_recusa']); ?></div><?php endif; ?></td>
+                            <td><?php echo ['pendente' => '⏳ Aguardando Yapp', 'aprovado' => '✅ Confirmado', 'recusado' => '❌ Recusado', 'cancelado' => '🚫 Cancelado'][$e['status']] ?? ph($e['status']); ?>
+                                <?php if ($e['status'] === 'pendente'): ?>
+                                    <form method="POST" class="m-0" onsubmit="return confirm('Cancelar o envio da NF <?php echo ph($e['nf_numero']); ?>? Use se a NF foi cancelada ou enviada errada.');">
+                                        <input type="hidden" name="csrf" value="<?php echo ph($csrf); ?>"><input type="hidden" name="acao" value="cancelar_envio"><input type="hidden" name="aviso" value="<?php echo (int) $e['id']; ?>">
+                                        <button class="btn btn-link btn-sm text-danger p-0">cancelar envio</button>
+                                    </form>
+                                <?php endif; ?>
+                                <?php if (in_array($e['status'], ['recusado', 'cancelado'], true) && $e['motivo_recusa']): ?><div class="ref">Motivo: <?php echo ph($e['motivo_recusa']); ?></div><?php endif; ?></td>
                             <td class="small"><?php echo ph(date('d/m/Y H:i', strtotime($e['enviado_em']))); ?></td>
                         </tr>
                     <?php endforeach; ?>

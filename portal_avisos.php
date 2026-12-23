@@ -49,8 +49,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $acao = (string) ($_POST['acao'] ?? '');
     mysqli_begin_transaction($conn);
     try {
-        $st = mysqli_prepare($conn, "SELECT * FROM portal_aviso WHERE id = ? AND status = 'pendente' FOR UPDATE");
-        mysqli_stmt_bind_param($st, 'i', $idA);
+        $statusEsperado = $acao === 'estornar' ? 'aprovado' : 'pendente';
+        $st = mysqli_prepare($conn, "SELECT * FROM portal_aviso WHERE id = ? AND status = ? FOR UPDATE");
+        mysqli_stmt_bind_param($st, 'is', $idA, $statusEsperado);
         mysqli_stmt_execute($st);
         $aviso = mysqli_fetch_assoc(mysqli_stmt_get_result($st));
         mysqli_stmt_close($st);
@@ -158,6 +159,73 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             mysqli_stmt_close($st);
             $msg = 'NF ' . $aviso['nf_numero'] . ' aprovada: Quantidade/Data Recebida preenchidas em ' . count($porLinha) . ' linha(s)'
                 . ($criadas ? ', ' . $criadas . ' linha(s) de restante criada(s)' : '') . '. Confira e finalize na Programação.';
+        } elseif ($acao === 'estornar') {
+            // Desfaz a aprovação (ex.: NF cancelada): tira o recebido da NF das linhas, devolve o
+            // saldo da linha de restante pra linha original e exclui o restante. Linha Atendida
+            // (já no estoque) ou restante que já teve recebimento: bloqueia — ajustar à mão.
+            $motivo = mb_substr(trim((string) ($_POST['motivo'] ?? '')), 0, 255);
+            if ($motivo === '') {
+                throw new RuntimeException('Informe o motivo do estorno (o fornecedor vê).');
+            }
+            $st = mysqli_prepare($conn, "SELECT programacao_id, SUM(quantidade) AS q, MAX(linha_restante_id) AS rest_id
+                FROM portal_aviso_item WHERE aviso_id = ? GROUP BY programacao_id");
+            mysqli_stmt_bind_param($st, 'i', $idA);
+            mysqli_stmt_execute($st);
+            $porLinha = mysqli_fetch_all(mysqli_stmt_get_result($st), MYSQLI_ASSOC);
+            mysqli_stmt_close($st);
+            $stLinha = mysqli_prepare($conn, "SELECT * FROM programacao WHERE id = ? FOR UPDATE");
+            $plano = [];
+            foreach ($porLinha as $pl) {
+                $idL = (int) $pl['programacao_id'];
+                mysqli_stmt_bind_param($stLinha, 'i', $idL);
+                mysqli_stmt_execute($stLinha);
+                $l = mysqli_fetch_assoc(mysqli_stmt_get_result($stLinha));
+                if (!$l) {
+                    throw new RuntimeException('A linha ' . $idL . ' não existe mais na Programação — ajuste à mão.');
+                }
+                if ((int) ($l['atendido'] ?? 0) === 1) {
+                    throw new RuntimeException('A linha do ' . $l['codigo_componente'] . ' (PO ' . $l['po'] . ') já está Atendida (no estoque). Um Administrador precisa voltar ela para Pendente na Programação; depois estorne.');
+                }
+                $resto = null;
+                $idRest = (int) ($pl['rest_id'] ?? 0);
+                if ($idRest > 0) {
+                    mysqli_stmt_bind_param($stLinha, 'i', $idRest);
+                    mysqli_stmt_execute($stLinha);
+                    $resto = mysqli_fetch_assoc(mysqli_stmt_get_result($stLinha)) ?: null;
+                    if ($resto && ((int) ($resto['atendido'] ?? 0) === 1 || (float) ($resto['quantidade_recebida'] ?? 0) > 0)) {
+                        throw new RuntimeException('A linha de restante do ' . $l['codigo_componente'] . ' (PO ' . $l['po'] . ') já teve recebimento — ajuste à mão na Programação.');
+                    }
+                }
+                $plano[] = [$l, (float) $pl['q'], $resto];
+            }
+            $stZera = mysqli_prepare($conn, "UPDATE programacao SET quantidade = ?, quantidade_recebida = NULL, data_recebida = NULL WHERE id = ?");
+            $stRec = mysqli_prepare($conn, "UPDATE programacao SET quantidade = ?, quantidade_recebida = ? WHERE id = ?");
+            $stDel = mysqli_prepare($conn, "DELETE FROM programacao WHERE id = ? AND COALESCE(atendido, 0) = 0");
+            $excluidas = 0;
+            foreach ($plano as [$l, $q, $resto]) {
+                $idL = (int) $l['id'];
+                $novaQtd = round((float) $l['quantidade'] + ($resto ? (float) $resto['quantidade'] : 0), 4);
+                $novoRec = round((float) ($l['quantidade_recebida'] ?? 0) - $q, 4);
+                if ($novoRec <= 0.0001) {
+                    mysqli_stmt_bind_param($stZera, 'di', $novaQtd, $idL);
+                    mysqli_stmt_execute($stZera);
+                } else {
+                    mysqli_stmt_bind_param($stRec, 'ddi', $novaQtd, $novoRec, $idL);
+                    mysqli_stmt_execute($stRec);
+                }
+                if ($resto) {
+                    $idRest = (int) $resto['id'];
+                    mysqli_stmt_bind_param($stDel, 'i', $idRest);
+                    mysqli_stmt_execute($stDel);
+                    $excluidas += mysqli_stmt_affected_rows($stDel) > 0 ? 1 : 0;
+                }
+            }
+            $st = mysqli_prepare($conn, "UPDATE portal_aviso SET status = 'cancelado', motivo_recusa = ?, analisado_por = ?, analisado_em = ? WHERE id = ?");
+            mysqli_stmt_bind_param($st, 'sssi', $motivo, $quem, $agora, $idA);
+            mysqli_stmt_execute($st);
+            mysqli_stmt_close($st);
+            $msg = 'NF ' . $aviso['nf_numero'] . ' estornada: recebido retirado de ' . count($plano) . ' linha(s)'
+                . ($excluidas ? ', ' . $excluidas . ' linha(s) de restante excluída(s) (saldo voltou pra linha original)' : '') . '. O fornecedor vê como Cancelado.';
         }
         mysqli_commit($conn);
     } catch (Throwable $e) {
@@ -172,7 +240,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 if (isset($_GET['msg']) && $_GET['msg'] !== '') { $msg = (string) $_GET['msg']; }
 
-$filtro = in_array($_GET['status'] ?? '', ['aprovado', 'recusado'], true) ? $_GET['status'] : 'pendente';
+$filtro = in_array($_GET['status'] ?? '', ['aprovado', 'recusado', 'cancelado'], true) ? $_GET['status'] : 'pendente';
 $avisos = [];
 $itens = [];
 $st = mysqli_prepare($conn, "SELECT a.*, f.company, u.nome AS usuario_nome FROM portal_aviso a
@@ -231,7 +299,7 @@ while ($res && ($c = mysqli_fetch_assoc($res))) { $contagem[$c['status']] = (int
         <?php if ($msg): ?><div class="alert alert-success py-2"><?php echo ha($msg); ?></div><?php endif; ?>
         <?php if ($erro): ?><div class="alert alert-danger py-2">❌ <?php echo ha($erro); ?></div><?php endif; ?>
         <div class="btn-group mb-3">
-            <?php foreach (['pendente' => '⏳ Aguardando', 'aprovado' => '✅ Aprovados', 'recusado' => '❌ Recusados'] as $s => $rot): ?>
+            <?php foreach (['pendente' => '⏳ Aguardando', 'aprovado' => '✅ Aprovados', 'recusado' => '❌ Recusados', 'cancelado' => '🚫 Cancelados'] as $s => $rot): ?>
                 <a class="btn btn-sm <?php echo $filtro === $s ? 'btn-dark' : 'btn-outline-dark'; ?>" href="?status=<?php echo $s; ?>"><?php echo $rot; ?> (<?php echo (int) ($contagem[$s] ?? 0); ?>)</a>
             <?php endforeach; ?>
         </div>
@@ -269,6 +337,13 @@ while ($res && ($c = mysqli_fetch_assoc($res))) { $contagem[$c['status']] = (int
                                 <button class="btn btn-outline-danger btn-sm">Recusar</button>
                             </form>
                         </div>
+                    <?php endif; ?>
+                    <?php if ($filtro === 'aprovado' && $podeAgir): ?>
+                        <form method="POST" class="d-flex gap-1 align-items-start" onsubmit="return confirm('Estornar a NF <?php echo ha($a['nf_numero']); ?>? Tira o recebido dela da Programação e exclui as linhas de restante criadas (se ainda não tiveram recebimento). Linha já Atendida bloqueia.');">
+                            <input type="hidden" name="id" value="<?php echo $idA; ?>"><input type="hidden" name="acao" value="estornar">
+                            <input name="motivo" class="form-control form-control-sm" placeholder="motivo (ex.: NF cancelada)" required style="width:220px">
+                            <button class="btn btn-outline-danger btn-sm" title="Desfaz a aprovação (ex.: NF cancelada)">↩️ Estornar</button>
+                        </form>
                     <?php endif; ?>
                 </div>
                 <?php if ($a['alertas']): ?><div class="alert alert-warning py-1 px-2 small mb-2">⚠️ <?php echo ha($a['alertas']); ?></div><?php endif; ?>
