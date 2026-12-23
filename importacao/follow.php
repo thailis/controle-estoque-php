@@ -599,7 +599,7 @@ if (($_GET['exportar'] ?? '') === 'csv') {
         $categoriaCsv = strtolower(trim((string) ($r['categoria_processo'] ?? ''))) === 'tooling' ? 'TOOLING' : 'COMPONENT';
         fputcsv($saida, [
             $statusCsv, $r['processo'], $r['agente'] ?? '', $r['transit_dias'] ?? '',
-            $dataCsv($r['etd'] ?? null), $dataCsv($r['eta'] ?? null), $dataCsv($r['prevista'] ?? null),
+            $dataCsv($r['etd'] ?? null), $dataCsv($r['eta'] ?? null), $dataCsv($r['efetiva'] ?? null),
             $r['obs'] ?? '', $categoriaCsv,
         ], ';', '"', '');
     }
