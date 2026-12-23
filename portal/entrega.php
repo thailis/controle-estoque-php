@@ -473,6 +473,16 @@ if ($empresas) {
             if (lista.length === 1 && !sel.value) { sel.selectedIndex = 1; }
             sel.dataset.sel = '';
         }
+        // Dividir: a ÚLTIMA divisão recebe sozinha o que falta (total do item − as de cima)
+        function preencherRestante(bloco) {
+            const alos = Array.from(bloco.querySelectorAll('.alo'));
+            if (alos.length < 2) return;
+            const total = parseFloat(bloco.dataset.qtd);
+            let acima = 0;
+            alos.slice(0, -1).forEach((a) => { acima += parseFloat(a.querySelector('.js-qtd').value || '0') || 0; });
+            const resto = Math.round((total - acima) * 10000) / 10000;
+            alos[alos.length - 1].querySelector('.js-qtd').value = resto > 0 ? String(resto) : '';
+        }
         function atualizar(bloco) {
             const ignorado = false;
             const total = parseFloat(bloco.dataset.qtd);
@@ -505,6 +515,10 @@ if ($empresas) {
                         montarOpcoes(alo);
                     });
                 }
+                if (ev.target.classList.contains('js-qtd')) {
+                    const alos = Array.from(bloco.querySelectorAll('.alo'));
+                    if (ev.target.closest('.alo') !== alos[alos.length - 1]) preencherRestante(bloco);
+                }
                 atualizar(bloco);
             });
             bloco.addEventListener('change', () => atualizar(bloco));
@@ -522,6 +536,7 @@ if ($empresas) {
                 novo.querySelector('.js-prev .js-data-br').value = '';
                 montarOpcoes(novo);
                 bloco.querySelector('.js-alos').appendChild(novo);
+                preencherRestante(bloco);
                 atualizar(bloco);
             });
             bloco.querySelector('.js-alos').addEventListener('click', (ev) => {
