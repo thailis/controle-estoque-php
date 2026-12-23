@@ -582,6 +582,27 @@ if (($_GET['exportar'] ?? '') === 'csv') {
     fputcsv($saida, ['Status', 'Process', 'Agent', 'Transit (days)', 'ETD', 'ETA BR', 'Forecast (YAPP)', 'Remarks', 'Category'], ';', '"', '');
     // Datas no formato americano (mm/dd/yyyy)
     $dataCsv = fn($d) => ($d === null || $d === '' || substr((string) $d, 0, 10) === '0000-00-00') ? '' : date('m/d/Y', strtotime((string) $d));
+    // Remarks: traduz as frases mais comuns da OBS pro inglês (o resto fica como foi digitado)
+    $traduzirObs = function (string $t): string {
+        $mapa = [
+            '/\baguardando\s+confirma[cç][aã]o\s+de\s+chegada\b/iu' => 'Awaiting arrival confirmation',
+            '/\bchegada\s+confirmada\b/iu' => 'Arrival confirmed',
+            '/\baguardando\s+(nf|nota\s+fiscal)\b/iu' => 'Awaiting invoice (Nota Fiscal)',
+            '/\baguardando\s+embarque\b/iu' => 'Awaiting shipment',
+            '/\baguardando\s+(coleta|retirada|pick\s*up)\b/iu' => 'Awaiting pickup',
+            '/\baguardando\s+retorno\s+d[oae]s?\b/iu' => 'awaiting feedback from',
+            '/\baguardando\s+retorno\b/iu' => 'awaiting feedback',
+            '/\bdesembara[cç]o(\s+aduaneiro)?\b/iu' => 'Customs clearance',
+            '/\bem\s+tr[aâ]nsito\b/iu' => 'In transit',
+            '/\bem\s+cota[cç][aã]o\b/iu' => 'Under quotation',
+            '/\bem\s+produ[cç][aã]o\b/iu' => 'In production',
+            '/\bno\s+mar\b/iu' => 'On sea',
+            '/\bentregue\b/iu' => 'Delivered',
+            '/\bchegou\b/iu' => 'Arrived',
+            '/\baguardando\b/iu' => 'Awaiting',
+        ];
+        return trim((string) preg_replace(array_keys($mapa), array_values($mapa), $t));
+    };
     while ($r = mysqli_fetch_assoc($resExp)) {
         // Mesmas regras de Status da tabela, em inglês
         $statusFollowCsv = $r['status'] ?: 'aberto';
@@ -600,7 +621,7 @@ if (($_GET['exportar'] ?? '') === 'csv') {
         fputcsv($saida, [
             $statusCsv, $r['processo'], $r['agente'] ?? '', $r['transit_dias'] ?? '',
             $dataCsv($r['etd'] ?? null), $dataCsv($r['eta'] ?? null), $dataCsv($r['efetiva'] ?? null),
-            $r['obs'] ?? '', $categoriaCsv,
+            $traduzirObs((string) ($r['obs'] ?? '')), $categoriaCsv,
         ], ';', '"', '');
     }
     fclose($saida);
