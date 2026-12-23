@@ -14,6 +14,9 @@ if (!isset($empresas[$empresaFiltro])) {
     $empresaFiltro = '';
 }
 $busca = trim((string) ($_GET['busca'] ?? ''));
+// Filtro de mês (AAAA-MM): Pedidos em aberto = pela Data; Finalizadas = pela data de recebimento
+$mes = trim((string) ($_GET['mes'] ?? ''));
+if (!preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $mes)) { $mes = ''; }
 $saps = $empresaFiltro !== '' ? [$empresaFiltro] : array_map('strval', array_keys($empresas));
 $hoje = new DateTimeImmutable('today', new DateTimeZone('America/Sao_Paulo'));
 
@@ -33,6 +36,12 @@ if ($saps) {
         $t = '%' . mb_strtoupper($busca, 'UTF-8') . '%';
         array_push($params, $t, $t, $t, $t);
         $tipos .= 'ssss';
+    }
+    if ($mes !== '') {
+        $colMes = $aba === 'aberto' ? 'p.data' : 'COALESCE(p.data_recebida, p.data)';
+        $condBusca .= " AND $colMes >= ? AND $colMes < ?";
+        array_push($params, $mes . '-01', date('Y-m-d', strtotime($mes . '-01 +1 month')));
+        $tipos .= 'ss';
     }
     $sql = "SELECT p.id, COALESCE(p.pedido_original_id, p.id) AS pedido_original, TRIM(p.po) AS po,
                    TRIM(COALESCE(p.planta, '')) AS planta, TRIM(p.codigo_componente) AS componente,
@@ -164,6 +173,7 @@ $variasEmpresas = count($empresas) > 1;
                         <?php foreach ($empresas as $sap => $e): ?><option value="<?php echo ph($sap); ?>" <?php echo $empresaFiltro === (string) $sap ? 'selected' : ''; ?>><?php echo ph($e['company']); ?></option><?php endforeach; ?>
                     </select>
                 <?php endif; ?>
+                <input type="month" name="mes" value="<?php echo ph($mes); ?>" class="form-control form-control-sm" style="width:auto" title="Mês (Pedidos em aberto: pela Data · Finalizadas: pela data de recebimento). Vazio = todos" onchange="this.form.submit()">
                 <input name="busca" value="<?php echo ph($busca); ?>" class="form-control form-control-sm" placeholder="PO, componente, PN ou descrição" style="width:260px">
                 <button class="btn btn-sm btn-primary">Buscar</button>
                 <?php if ($aba === 'aberto' && is_file(__DIR__ . '/entrega.php')): ?>
