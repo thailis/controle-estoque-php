@@ -455,6 +455,16 @@ if ($empresas) {
             const atual = sel.value || sel.dataset.sel || '';
             let lista = comp === '' ? [] : LINHAS.filter((l) => l.c.toUpperCase() === comp);
             if (comp !== '' && !lista.length) { lista = LINHAS.filter((l) => l.c.toUpperCase().startsWith(comp)); }
+            const blocoAlo = alo.closest('.item-nf');
+            if (blocoAlo) {
+                const usados = new Set();
+                blocoAlo.querySelectorAll('.alo').forEach((outro) => {
+                    if (outro === alo) return;
+                    const v = outro.querySelector('.js-linha').value;
+                    if (v) usados.add(String(v));
+                });
+                lista = lista.filter((l) => !usados.has(String(l.id)) || String(l.id) === String(atual));
+            }
             sel.innerHTML = '';
             const ph = document.createElement('option');
             ph.value = '';
@@ -521,7 +531,12 @@ if ($empresas) {
                 }
                 atualizar(bloco);
             });
-            bloco.addEventListener('change', () => atualizar(bloco));
+            bloco.addEventListener('change', (ev) => {
+                if (ev.target.classList && ev.target.classList.contains('js-linha')) {
+                    bloco.querySelectorAll('.alo').forEach((alo) => { if (!alo.contains(ev.target)) montarOpcoes(alo); });
+                }
+                atualizar(bloco);
+            });
             bloco.querySelector('.js-dividir').addEventListener('click', () => {
                 const base = bloco.querySelector('.alo');
                 const novo = base.cloneNode(true);
