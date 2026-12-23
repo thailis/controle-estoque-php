@@ -63,8 +63,10 @@ $nfJaEnviada = function (array $nfLida) use ($conn): ?array {
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     portalConferirCsrf();
     $acao = (string) ($_POST['acao'] ?? '');
-    if (!empty($_FILES['xml']['tmp_name']) && is_uploaded_file($_FILES['xml']['tmp_name'])) {
-        $xml = (string) file_get_contents($_FILES['xml']['tmp_name']);
+    $tmpXml = $_FILES['xml']['tmp_name'] ?? '';
+    if (is_array($tmpXml)) { $tmpXml = (string) ($tmpXml[0] ?? ''); } // vários arquivos: a fila (JS) manda um por vez
+    if ($tmpXml !== '' && is_uploaded_file($tmpXml)) {
+        $xml = (string) file_get_contents($tmpXml);
     } else {
         $xml = (string) base64_decode((string) ($_POST['xml_b64'] ?? ''), true);
     }
@@ -303,10 +305,10 @@ if ($empresas) {
                 <form method="POST" enctype="multipart/form-data" class="d-flex flex-wrap gap-2 align-items-end">
                     <input type="hidden" name="csrf" value="<?php echo ph($csrf); ?>">
                     <input type="hidden" name="acao" value="ler">
-                    <input type="file" name="xml" accept=".xml" class="form-control" style="max-width:420px" required>
-                    <button class="btn btn-primary">Ler a NF</button>
+                    <input type="file" name="xml" id="xml-arquivos" accept=".xml" multiple class="form-control" style="max-width:420px" required>
+                    <button class="btn btn-primary">Ler a(s) NF(s)</button>
                 </form>
-                <p class="ref mt-2 mb-0">O portal lê os itens da NF. Depois você indica, item por item, a qual pedido e componente ele se refere (todos os itens precisam de um pedido). NF só de vasilhame ou retorno de material não precisa ser enviada.</p>
+                <p class="ref mt-2 mb-0">Pode selecionar <strong>várias NFs de uma vez</strong> (Ctrl ou Shift): elas abrem uma de cada vez, na ordem, e depois de enviar uma a próxima abre sozinha. O portal lê os itens da NF. Depois você indica, item por item, a qual pedido e componente ele se refere (todos os itens precisam de um pedido). NF só de vasilhame ou retorno de material não precisa ser enviada.</p>
             </section>
         <?php elseif ($empresaSap === ''): ?>
             <section class="item-nf">
@@ -563,6 +565,98 @@ if ($empresas) {
         form.addEventListener('submit', (ev) => {
             if (!confirm('Enviar esta NF para a Yapp? Ela fica aguardando confirmação.')) ev.preventDefault();
         });
+    })();
+    </script>
+    <script>
+    // ---------- Fila de NFs: várias NFs selecionadas abrem uma de cada vez ----------
+    // A fila fica no navegador (sessionStorage): pf_fila = NFs que faltam, pf_total, pf_pos.
+    (function () {
+        const K = { fila: 'pf_fila', total: 'pf_total', pos: 'pf_pos' };
+        const ler = () => { try { return JSON.parse(sessionStorage.getItem(K.fila) || '[]'); } catch (e) { return []; } };
+        const limpar = () => { Object.values(K).forEach((k) => sessionStorage.removeItem(k)); };
+        const csrf = () => (document.querySelector('input[name=csrf]') || {}).value || '';
+        async function paraBase64(arquivo) {
+            const buf = new Uint8Array(await arquivo.arrayBuffer());
+            let bin = '';
+            for (let i = 0; i < buf.length; i += 0x8000) { bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000)); }
+            return btoa(bin);
+        }
+        function abrirXml(b64) {
+            const f = document.createElement('form');
+            f.method = 'POST'; f.action = 'entrega.php'; f.style.display = 'none';
+            [['csrf', csrf()], ['acao', 'ler'], ['xml_b64', b64]].forEach(([n, v]) => {
+                const i = document.createElement('input'); i.type = 'hidden'; i.name = n; i.value = v; f.appendChild(i);
+            });
+            document.body.appendChild(f);
+            f.submit();
+        }
+        function proxima() {
+            const fila = ler();
+            if (!fila.length) { limpar(); window.location.href = 'entrega.php'; return; }
+            const nf = fila.shift();
+            sessionStorage.setItem(K.fila, JSON.stringify(fila));
+            sessionStorage.setItem(K.pos, String((parseInt(sessionStorage.getItem(K.pos) || '0', 10) || 0) + 1));
+            abrirXml(nf.b);
+        }
+
+        // 1) Escolheu várias NFs: guarda a fila e abre a primeira
+        const campo = document.getElementById('xml-arquivos');
+        if (campo) {
+            campo.form.addEventListener('submit', async (ev) => {
+                limpar();
+                if (campo.files.length <= 1) return; // uma NF só: segue normal
+                ev.preventDefault();
+                const botao = campo.form.querySelector('button');
+                if (botao) { botao.disabled = true; botao.textContent = 'Lendo ' + campo.files.length + ' NFs...'; }
+                const fila = [];
+                for (const arq of campo.files) { fila.push({ n: arq.name, b: await paraBase64(arq) }); }
+                const primeira = fila.shift();
+                try {
+                    sessionStorage.setItem(K.fila, JSON.stringify(fila));
+                    sessionStorage.setItem(K.total, String(fila.length + 1));
+                    sessionStorage.setItem(K.pos, '1');
+                } catch (e) {
+                    alert('São muitas NFs de uma vez para o navegador guardar. Selecione menos arquivos.');
+                    limpar(); if (botao) { botao.disabled = false; botao.textContent = 'Ler a(s) NF(s)'; }
+                    return;
+                }
+                abrirXml(primeira.b);
+            });
+        }
+
+        // 2) Fila em andamento: mostra a barra e anda sozinha depois de cada envio
+        const total = parseInt(sessionStorage.getItem(K.total) || '0', 10);
+        if (!total) return;
+        const pos = parseInt(sessionStorage.getItem(K.pos) || '1', 10);
+        const restantes = ler().length;
+        const main = document.querySelector('main');
+        const barra = document.createElement('div');
+        barra.className = 'alert alert-primary d-flex flex-wrap align-items-center gap-2 py-2';
+        const btn = (txt, cls, fn) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'btn btn-sm ' + cls; b.textContent = txt; b.addEventListener('click', fn); return b; };
+        const cancelar = () => { if (confirm('Cancelar a fila? As NFs que ainda não foram enviadas ficam de fora.')) { limpar(); window.location.href = 'entrega.php'; } };
+        const naNf = document.getElementById('form-entrega') || document.querySelector('select[name=empresa]');
+        const enviado = new URLSearchParams(window.location.search).has('enviado');
+        const teveErro = !!document.querySelector('.alert-danger');
+
+        if (naNf) {
+            barra.innerHTML = '<span>📑 <strong>NF ' + pos + ' de ' + total + '</strong> na fila' + (restantes ? ' · depois desta: ' + restantes : ' · esta é a última') + '</span>';
+            if (restantes) barra.appendChild(btn('Pular esta NF ⏭', 'btn-outline-primary', () => { if (confirm('Pular esta NF sem enviar?')) proxima(); }));
+            barra.appendChild(btn('Cancelar fila', 'btn-outline-secondary', cancelar));
+            // "Cancelar" desta NF também encerra a fila
+            document.querySelectorAll('a[href="entrega.php"]').forEach((a) => a.addEventListener('click', limpar));
+        } else if (!restantes) {
+            barra.className = 'alert alert-success py-2';
+            barra.textContent = '✅ Fila concluída: ' + total + ' NF(s) processada(s). Confira abaixo em "Seus últimos envios".';
+            limpar();
+        } else if (enviado && !teveErro) {
+            barra.textContent = '⏳ Abrindo a próxima NF (' + (pos + 1) + ' de ' + total + ')...';
+            setTimeout(proxima, 1200);
+        } else {
+            barra.innerHTML = '<span>⚠️ A NF ' + pos + ' de ' + total + ' não pôde seguir (veja a mensagem). Faltam ' + restantes + '.</span>';
+            barra.appendChild(btn('Ir para a próxima NF ⏭', 'btn-primary', proxima));
+            barra.appendChild(btn('Cancelar fila', 'btn-outline-secondary', cancelar));
+        }
+        if (main) main.prepend(barra);
     })();
     </script>
 </body>
