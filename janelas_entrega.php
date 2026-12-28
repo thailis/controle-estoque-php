@@ -227,7 +227,7 @@ $nomePlanta = ['2401' => 'GVT', '2402' => 'GRU', '2403' => 'AMC', '2404' => 'CMC
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Janelas de entrega</title>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="assets/bootstrap.min.css" rel="stylesheet">
     <link href="assets/dashboard.css" rel="stylesheet">
     <style>
         .dashboard-container { max-width: 98vw !important; }
@@ -235,6 +235,11 @@ $nomePlanta = ['2401' => 'GVT', '2402' => 'GRU', '2403' => 'AMC', '2404' => 'CMC
         .tabela-janelas td.text-start, .tabela-janelas th.text-start { text-align: left; }
         .jan { display: inline-block; padding: 2px 6px; margin: 1px; border-radius: 6px; font-size: .74rem; background: #e7f0ff; color: #1d3f72; }
         .jan.proj { background: #f3f4f6; color: #6b7280; border: 1px dashed #c3c8cf; }
+        /* "Próximas janelas" e o ✕ ocupam só o necessário: o espaço que sobra vai pras
+           primeiras colunas, então tudo anda pra direita e não fica buraco antes do ✕ */
+        .tabela-janelas th:nth-last-child(-n+2):not(:only-child),
+        .tabela-janelas td:nth-last-child(-n+2):not(:only-child) { width: 1%; }
+        .tabela-janelas td:last-child:not(:only-child) { padding-left: 16px; }
     </style>
 </head>
 <body>

@@ -1902,7 +1902,7 @@ aplicarNomesPorModeloEdi($conn, $rows);
 <head>
     <meta charset="UTF-8">
     <title>📋 EDI</title>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="assets/bootstrap.min.css" rel="stylesheet">
     <style>
         body { background: #f4f6f9; padding: 20px; }
         .card { border-radius: 15px; box-shadow: 0 2px 20px rgba(0,0,0,0.08); }

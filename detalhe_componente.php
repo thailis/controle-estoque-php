@@ -82,7 +82,7 @@ if ($codigo === '') {
     // Sem componente informado: mostra só o campo de busca
     ?><!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Evolução do estoque</title>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="assets/bootstrap.min.css" rel="stylesheet">
     <link href="assets/dashboard.css" rel="stylesheet"></head><body>
     <main class="container py-5" style="max-width:640px">
         <h1 class="h4 mb-3">Evolução do estoque</h1>
@@ -444,7 +444,7 @@ if ($erroDetalhe === null) {
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Evolução do estoque | <?php echo h($codigo); ?></title>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="assets/bootstrap.min.css" rel="stylesheet">
     <link href="assets/dashboard.css" rel="stylesheet">
     <style>
         .evolucao-table { border-collapse: separate; border-spacing: 0; font-size: .8rem; }

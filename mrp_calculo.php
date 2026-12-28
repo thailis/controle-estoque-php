@@ -798,6 +798,56 @@ if (!function_exists('diasDoHorizonteMrp')) {
     }
 }
 
+// DESEMPENHO: dias de $inicio até $fim (inclusive) como [objetos de data, textos 'Y-m-d'].
+// Montado uma vez por requisição e reaproveitado (os objetos são imutáveis, dá pra dividir).
+if (!function_exists('diasDoHorizonteMrp')) {
+    function diasDoHorizonteMrp(DateTimeImmutable $inicio, DateTimeImmutable $fim): array
+    {
+        static $cache = [];
+        $chaveIni = $inicio->format('Y-m-d H:i:s e');
+        if (!isset($cache[$chaveIni])) {
+            $cache[$chaveIni] = ['dias' => [], 'chaves' => [], 'proximo' => $inicio];
+        }
+        $c = &$cache[$chaveIni];
+        while ($c['proximo'] <= $fim) {
+            $c['dias'][] = $c['proximo'];
+            $c['chaves'][] = $c['proximo']->format('Y-m-d');
+            $c['proximo'] = $c['proximo']->modify('+1 day');
+        }
+        $fimChave = $fim->format('Y-m-d');
+        $n = count($c['chaves']);
+        while ($n > 0 && ($c['chaves'][$n - 1] > $fimChave || $c['dias'][$n - 1] > $fim)) {
+            $n--;
+        }
+        return [array_slice($c['dias'], 0, $n), array_slice($c['chaves'], 0, $n)];
+    }
+}
+
+// DESEMPENHO: dias de $inicio até $fim (inclusive) como [objetos de data, textos 'Y-m-d'].
+// Montado uma vez por requisição e reaproveitado (os objetos são imutáveis, dá pra dividir).
+if (!function_exists('diasDoHorizonteMrp')) {
+    function diasDoHorizonteMrp(DateTimeImmutable $inicio, DateTimeImmutable $fim): array
+    {
+        static $cache = [];
+        $chaveIni = $inicio->format('Y-m-d H:i:s e');
+        if (!isset($cache[$chaveIni])) {
+            $cache[$chaveIni] = ['dias' => [], 'chaves' => [], 'proximo' => $inicio];
+        }
+        $c = &$cache[$chaveIni];
+        while ($c['proximo'] <= $fim) {
+            $c['dias'][] = $c['proximo'];
+            $c['chaves'][] = $c['proximo']->format('Y-m-d');
+            $c['proximo'] = $c['proximo']->modify('+1 day');
+        }
+        $fimChave = $fim->format('Y-m-d');
+        $n = count($c['chaves']);
+        while ($n > 0 && ($c['chaves'][$n - 1] > $fimChave || $c['dias'][$n - 1] > $fim)) {
+            $n--;
+        }
+        return [array_slice($c['dias'], 0, $n), array_slice($c['chaves'], 0, $n)];
+    }
+}
+
 // Funções de cálculo do MRP compartilhadas entre telas (Planejamento de Compras e
 // Evolução do Estoque). Ficam num arquivo só pra qualquer ajuste na lógica (piso,
 // MOQ, Estoque Máximo, timing de disponibilização etc.) valer pras duas telas ao

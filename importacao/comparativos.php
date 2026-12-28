@@ -445,7 +445,7 @@ $ultimosComparativos = array_slice(array_reverse($comparativos, true), 0, 30, tr
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Comparativos | Controle de Importação</title>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="assets/bootstrap.min.css" rel="stylesheet">
     <link href="assets/dashboard.css" rel="stylesheet">
     <style>
         /* Mesma largura de Processos (o dashboard.css trava em 1780px) */
