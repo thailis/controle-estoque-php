@@ -425,7 +425,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'cadastr
             $liquidacaoOr, $despachante, $numerarioInicial, $valorInicial, $numerarioFinal, $valorFinal,
             $diferenca, $liquidacaoNa, $rb, $oa
         );
-        if (mysqli_stmt_execute($stmt)) {
+        // Trava de duplicidade (igual ao CSV): mesmo processo + Cod. Twin + Vencimento + Valor
+        $stmtDupMan = mysqli_prepare($conn, "SELECT id FROM pagamento WHERE processo = ? AND COALESCE(cod_twin, '') = ? AND COALESCE(numerario_inicial, '') = ? AND COALESCE(valor_inicial, -999999999) = COALESCE(?, -999999999) LIMIT 1");
+        $codChaveMan = (string) ($codTwin ?? '');
+        $vencChaveMan = (string) ($numerarioInicial ?? '');
+        mysqli_stmt_bind_param($stmtDupMan, 'sssd', $processo, $codChaveMan, $vencChaveMan, $valorInicial);
+        mysqli_stmt_execute($stmtDupMan);
+        $jaExisteMan = (bool) mysqli_fetch_assoc(mysqli_stmt_get_result($stmtDupMan));
+        mysqli_stmt_close($stmtDupMan);
+        if ($jaExisteMan) {
+            $mensagens[] = "⚠️ Esse pagamento do processo \"$processo\" já está cadastrado (mesmo Cod. Twin, vencimento e valor) — não foi incluído de novo.";
+        } elseif (mysqli_stmt_execute($stmt)) {
             $mensagens[] = "✅ Pagamento do processo \"$processo\" cadastrado.";
         } else {
             $mensagens[] = '❌ Erro ao cadastrar: ' . mysqli_stmt_error($stmt);
@@ -915,6 +925,10 @@ $totais = mysqli_fetch_assoc(mysqli_query($conn, "
 
         <footer class="dashboard-footer">Controle de Importação — site independente do MRP, integração via processo controlado.</footer>
     </main>
+    <script>
+        // Depois de salvar, F5 só recarrega a página (não reenvia o formulário)
+        if (window.history.replaceState) { history.replaceState(null, '', location.href); }
+    </script>
     <script>
         // Processos cadastrados (chave em maiúsculas → busca sem diferenciar maiúscula/minúscula)
         const PROCESSOS_PAG = <?php
