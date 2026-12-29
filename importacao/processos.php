@@ -204,7 +204,7 @@ function gerarCodigoProcesso(mysqli $conn, string $modal, string $planta, string
     ];
     $modalChave = mb_strtolower(trim($modal), 'UTF-8');
     if (!isset($modalMapa[$modalChave])) {
-        return ['codigo' => null, 'erro' => "Modal \"$modal\" não reconhecido. Use: aereo, sea/maritimo, road ou courrier."];
+        return ['codigo' => null, 'erro' => "Modal \"$modal\" não reconhecido. Use: aereo, sea/maritimo, road ou courier."];
     }
     $modalLetra = $modalMapa[$modalChave];
 
@@ -919,7 +919,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_ed
             $plantaR = $campo === 'planta' ? trim((string) $valor) : '';
             $digitoPlantaR = $campo === 'planta' ? (($plantaR !== '' && ctype_digit(substr($plantaR, -1))) ? substr($plantaR, -1) : null) : substr($codigoAtual, 4, 1);
             if ($letraModalR === null) {
-                echo json_encode(['ok' => false, 'erro' => 'Modal não reconhecido. Use: aereo/air, sea/maritimo, road ou courrier.']);
+                echo json_encode(['ok' => false, 'erro' => 'Modal não reconhecido. Use: aereo/air, sea/maritimo, road ou courier.']);
                 exit;
             }
             if ($digitoPlantaR === null) {
@@ -945,7 +945,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_ed
             $digitoPlanta = ($plantaTrim !== '' && ctype_digit(substr($plantaTrim, -1))) ? substr($plantaTrim, -1) : null;
 
             if ($campo === 'modal' && $letraModal === null) {
-                echo json_encode(['ok' => false, 'erro' => 'Modal não reconhecido. Use: aereo/air, sea/maritimo, road ou courrier.']);
+                echo json_encode(['ok' => false, 'erro' => 'Modal não reconhecido. Use: aereo/air, sea/maritimo, road ou courier.']);
                 exit;
             }
             if ($campo === 'categoria' && $letraCategoria === null) {
@@ -2195,7 +2195,7 @@ if (!empty($codigosPagina)) {
                     </div>
                     <div class="col-md-2">
                         <label class="form-label">Modal *</label>
-                        <input type="text" name="modal_manual" id="modal_manual" class="form-control" placeholder="aereo / sea / road / courrier" required oninput="atualizarPreviewCodigoProcesso()">
+                        <input type="text" name="modal_manual" id="modal_manual" class="form-control" placeholder="aereo / sea / road / courier" required oninput="atualizarPreviewCodigoProcesso()">
                     </div>
                     <div class="col-md-2">
                         <label class="form-label">Projeto</label>
