@@ -274,10 +274,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_csv_pagament
                         continue;
                     }
 
-                    $dataTwinBruta = $pegar('data_twin');
+                    $dataTwinBruta = ''; // Data = data do lançamento (automática): a coluna do CSV é ignorada
                     $vencBruto = $pegar('numerario_inicial');
                     $valorBruto = $pegar('valor_inicial');
-                    $dataTwinCsv = $dataTwinBruta !== '' ? parseDataPagamento($dataTwinBruta) : null;
+                    $dataTwinCsv = (new DateTimeImmutable('now', new DateTimeZone('America/Sao_Paulo')))->format('Y-m-d');
                     $vencCsv = $vencBruto !== '' ? parseDataPagamento($vencBruto) : null;
                     $valorCsv = $valorBruto !== '' ? parseNumeroBrPagamento($valorBruto) : null;
                     if (($dataTwinBruta !== '' && $dataTwinCsv === null) || ($vencBruto !== '' && $vencCsv === null)) {
@@ -400,7 +400,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'cadastr
         $moeda = $dadosProcesso['moeda'];
         $total = $dadosProcesso['total'];
         $codTwin = trim($_POST['cod_twin_manual'] ?? '') ?: null;
-        $dataTwin = parseDataPagamento(trim($_POST['data_twin_manual'] ?? ''));
+        $dataTwin = (new DateTimeImmutable('now', new DateTimeZone('America/Sao_Paulo')))->format('Y-m-d'); // Data = data do lançamento (automática)
         // Advanced1/Advanced2/Balance/Despachante/Numerário final/Valor
         // final/Diferença saíram do cadastro manual — ficam null aqui (a
         // coluna continua existindo no banco, só não é mais preenchida por
@@ -448,7 +448,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'ajax_ed
     $valor = trim((string) ($_POST['valor'] ?? ''));
 
     $camposTexto = ['rb', 'oa', 'cod_twin'];
-    $camposData = ['numerario_inicial', 'data_twin'];
+    $camposData = ['numerario_inicial'];
     $camposNumericos = ['valor_inicial'];
     $todosCampos = array_merge($camposTexto, $camposData, $camposNumericos);
 
@@ -541,7 +541,7 @@ if (isset($_GET['exportar'])) {
         fputcsv($saida, [
             $linha['processo'],
             $linha['cod_twin'],
-            $linha['data_twin'] ? dataBr($linha['data_twin']) : '',
+            $linha['numerario_inicial'] ? dataBr($linha['numerario_inicial']) : '',
             $linha['valor_inicial'] !== null ? number_format((float) $linha['valor_inicial'], 2, ',', '') : '',
             $linha['rb'],
             $linha['oa'],
@@ -726,10 +726,6 @@ $totais = mysqli_fetch_assoc(mysqli_query($conn, "
                         <input type="text" name="cod_twin_manual" class="form-control">
                     </div>
                     <div class="col-md-2">
-                        <label class="form-label">Data</label>
-                        <input type="text" name="data_twin_manual" class="form-control" placeholder="dd/mm/aaaa">
-                    </div>
-                    <div class="col-md-2">
                         <label class="form-label">Vencimento</label>
                         <input type="text" name="numerario_inicial_manual" class="form-control" placeholder="dd/mm/aaaa">
                     </div>
@@ -772,11 +768,11 @@ $totais = mysqli_fetch_assoc(mysqli_query($conn, "
                     </div>
                 </form>
                 <small class="text-muted d-block mt-2">
-                    Colunas (qualquer ordem): <code>processo, cod_twin, data_twin, numerario_inicial, valor_inicial, rb, oa</code> —
-                    também aceita os nomes da tela: <code>Cod. Twin., Data, Vencimento, Valor, RB, OA</code>. Só <code>processo</code> é obrigatório
+                    Colunas (qualquer ordem): <code>processo, cod_twin, numerario_inicial, valor_inicial, rb, oa</code> —
+                    também aceita os nomes da tela: <code>Cod. Twin., Vencimento, Valor, RB, OA</code>. Só <code>processo</code> é obrigatório
                     e ele precisa existir em Processos (Status, PO, Fornecedor, Moeda e Total vêm de lá). Opcional: <code>situacao</code> (aberto ou finalizado).
                     <strong>Avulso</strong> (não está em Processos): preencha <code>avulso</code> = sim e, se quiser, <code>po, fornecedor, moeda, total</code> — entra como aberto.
-                    Datas em dd/mm/aaaa; valores como 1.234,56. <strong>Processo que já tem pagamento cadastrado é ignorado</strong> (várias linhas de um processo novo no mesmo arquivo entram todas).
+                    A <strong>Data</strong> é sempre a do dia da importação (automática). Datas em dd/mm/aaaa; valores como 1.234,56. <strong>Processo que já tem pagamento cadastrado é ignorado</strong> (várias linhas de um processo novo no mesmo arquivo entram todas).
                     <strong>Limpar tabela</strong>: apaga os pagamentos em aberto e substitui pelo arquivo — os <strong>Finalizados são mantidos</strong> (se nenhuma linha for importada, a limpeza é desfeita).
                     Separador vírgula ou ponto e vírgula. O "Exportar CSV" desta tela serve de modelo.
                 </small>
@@ -830,7 +826,7 @@ $totais = mysqli_fetch_assoc(mysqli_query($conn, "
                             <th>Fornecedor</th>
                             <th class="col-num" title="Soma do total de todos os componentes do processo (sem os cancelados)">Total processo</th>
                             <th class="col-centro">Cod. Twin.</th>
-                            <th class="col-centro">Data</th>
+                            <th class="col-centro" title="Data do lançamento — preenchida automaticamente">Data</th>
                             <th class="col-centro">Vencimento</th>
                             <th class="col-num">Valor</th>
                             <th class="col-centro">RB</th>
@@ -874,7 +870,7 @@ $totais = mysqli_fetch_assoc(mysqli_query($conn, "
                                     <td title="<?php echo h($r['fornecedor'] ?? ''); ?>"><?php echo h($r['fornecedor'] ?: '—'); ?></td>
                                     <td class="col-num" title="<?php echo (int) ($r['componentes_vivo'] ?? 0); ?> componente(s) no processo"><?php echo h($r['moeda'] ?: ''); ?> <?php echo numeroBr($r['total']); ?></td>
                                     <td class="celula-editavel col-centro" data-id="<?php echo $id; ?>" data-campo="cod_twin" data-valor-bruto="<?php echo h($r['cod_twin'] ?? ''); ?>"><?php echo h($r['cod_twin'] ?: '—'); ?></td>
-                                    <td class="celula-editavel col-centro" data-id="<?php echo $id; ?>" data-campo="data_twin" data-valor-bruto="<?php echo $r['data_twin'] ? h(dataBr($r['data_twin'])) : ''; ?>"><?php echo dataBr($r['data_twin']); ?></td>
+                                    <td class="col-centro" title="Data do lançamento (automática)"><?php echo dataBr($r['data_twin']); ?></td>
                                     <td class="celula-editavel col-centro" data-id="<?php echo $id; ?>" data-campo="numerario_inicial" data-valor-bruto="<?php echo $r['numerario_inicial'] ? h(dataBr($r['numerario_inicial'])) : ''; ?>"><?php echo dataBr($r['numerario_inicial']); ?></td>
                                     <td class="celula-editavel col-num" data-id="<?php echo $id; ?>" data-campo="valor_inicial" data-valor-bruto="<?php echo $r['valor_inicial'] !== null ? numeroBr($r['valor_inicial']) : ''; ?>"><?php echo numeroBr($r['valor_inicial']); ?></td>
                                     <td class="celula-editavel col-centro" data-id="<?php echo $id; ?>" data-campo="rb" data-valor-bruto="<?php echo h($r['rb'] ?? ''); ?>"><?php echo h($r['rb'] ?: '—'); ?></td>
