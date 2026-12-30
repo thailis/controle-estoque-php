@@ -98,6 +98,7 @@ function preencherProcessosComParametro(mysqli $conn, string $codigo): int
         SET pr.total = CASE WHEN (pr.preco IS NULL OR pr.preco = 0) AND pa.u_price IS NOT NULL AND pr.quantidade IS NOT NULL
                             THEN pa.u_price * pr.quantidade ELSE pr.total END,
             pr.preco = CASE WHEN (pr.preco IS NULL OR pr.preco = 0) AND pa.u_price IS NOT NULL THEN pa.u_price ELSE pr.preco END,
+            pr.moeda = CASE WHEN (pr.moeda IS NULL OR TRIM(pr.moeda) = '') AND pa.moeda IS NOT NULL AND TRIM(pa.moeda) <> '' THEN pa.moeda ELSE pr.moeda END,
             pr.ncm   = CASE WHEN (pr.ncm IS NULL OR TRIM(pr.ncm) = '') AND pa.ncm IS NOT NULL AND TRIM(pa.ncm) <> '' THEN pa.ncm ELSE pr.ncm END
         WHERE TRIM(pr.codigo_componente) = TRIM(?)
           AND LOWER(TRIM(COALESCE(pr.status, ''))) NOT IN ('finalizado', 'cancelado')
@@ -182,10 +183,10 @@ if ($tabelaExiste && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ??
     $campo = (string) ($_POST['campo'] ?? '');
     $valorTxt = trim((string) ($_POST['valor'] ?? ''));
     // NCM é texto (ex.: 3926.90.90), não número
-    if ($codigo !== '' && $campo === 'ncm') {
+    if ($codigo !== '' && in_array($campo, ['ncm', 'moeda'], true)) {
         try {
-            $ncmGravar = $valorTxt !== '' ? mb_substr($valorTxt, 0, 20) : null;
-            $stmtNcm = mysqli_prepare($conn, 'INSERT INTO parametros_importacao (codigo_componente, ncm) VALUES (?, ?) ON DUPLICATE KEY UPDATE ncm = VALUES(ncm)');
+            $ncmGravar = $valorTxt !== '' ? mb_substr($campo === 'moeda' ? strtoupper($valorTxt) : $valorTxt, 0, $campo === 'moeda' ? 10 : 20) : null;
+            $stmtNcm = mysqli_prepare($conn, "INSERT INTO parametros_importacao (codigo_componente, $campo) VALUES (?, ?) ON DUPLICATE KEY UPDATE $campo = VALUES($campo)");
             mysqli_stmt_bind_param($stmtNcm, 'ss', $codigo, $ncmGravar);
             mysqli_stmt_execute($stmtNcm);
             mysqli_stmt_close($stmtNcm);
@@ -231,6 +232,8 @@ if ($tabelaExiste && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ??
         }
         $ncmManual = trim((string) ($_POST['ncm'] ?? ''));
         $valores['ncm'] = $ncmManual !== '' ? mb_substr($ncmManual, 0, 20) : null;
+        $moedaManual = strtoupper(trim((string) ($_POST['moeda'] ?? '')));
+        $valores['moeda'] = $moedaManual !== '' ? mb_substr($moedaManual, 0, 10) : null;
         if ($erro) {
             $mensagens[] = '❌ ' . $erro;
         } else {
@@ -283,6 +286,7 @@ if ($tabelaExiste && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ??
             'peso_unitario' => ['weight', 'weight of component', 'weight of component (kg)', 'weight of component（kg）', 'weight un', 'weight un (kg)', 'peso_unitario', 'peso'],
             'g_weight' => ['g weight', 'g_weight', 'gross weight'],
             'ncm' => ['ncm', 'hs code', 'hscode', 'hs_code'],
+            'moeda' => ['moeda', 'currency', 'curr'],
         ];
         $indices = [];
         foreach ($apelidos as $campo => $nomes) {
@@ -331,6 +335,10 @@ if ($tabelaExiste && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ??
                         $ncmCsv = trim((string) ($cols[$indices['ncm']] ?? ''));
                         $valores['ncm'] = $ncmCsv !== '' ? mb_substr($ncmCsv, 0, 20) : null;
                     }
+                    if (isset($indices['moeda'])) {
+                        $moedaCsv = strtoupper(trim((string) ($cols[$indices['moeda']] ?? '')));
+                        $valores['moeda'] = $moedaCsv !== '' ? mb_substr($moedaCsv, 0, 10) : null;
+                    }
                     if ($valores) {
                         salvarParametroImportacao($conn, $codigo, $valores);
                         $gravados++;
@@ -355,12 +363,13 @@ if ($tabelaExiste && ($_GET['exportar'] ?? '') === 'csv') {
     header('Content-Disposition: attachment; filename="parametros_importacao.csv"');
     $saida = fopen('php://output', 'w');
     fwrite($saida, "\xEF\xBB\xBF");
-    fputcsv($saida, ['componente', 'ncm', 'unit pack', 'u price', 'length', 'width', 'height', 'weight', 'g weight'], ';', '"', '');
+    fputcsv($saida, ['componente', 'ncm', 'unit pack', 'u price', 'moeda', 'length', 'width', 'height', 'weight', 'g weight'], ';', '"', '');
     $res = mysqli_query($conn, 'SELECT * FROM parametros_importacao ORDER BY codigo_componente');
     while ($r = mysqli_fetch_assoc($res)) {
         $linha = [$r['codigo_componente'], (string) ($r['ncm'] ?? '')];
         foreach (array_keys(CAMPOS_PARAM_IMPORTACAO) as $campo) {
             $linha[] = $r[$campo] === null ? '' : str_replace('.', ',', rtrim(rtrim((string) $r[$campo], '0'), '.'));
+            if ($campo === 'u_price') { $linha[] = (string) ($r['moeda'] ?? ''); }
         }
         fputcsv($saida, $linha, ';', '"', '');
     }
@@ -565,6 +574,12 @@ if ($tabelaExiste) {
                             <label class="form-label small mb-1"><?php echo h($rotulo); ?></label>
                             <input type="text" name="<?php echo $campo; ?>" class="form-control form-control-sm">
                         </div>
+                        <?php if ($campo === 'u_price'): ?>
+                        <div class="col-md-1" style="min-width:100px">
+                            <label class="form-label small mb-1">Moeda</label>
+                            <input type="text" name="moeda" maxlength="10" class="form-control form-control-sm text-uppercase" placeholder="USD">
+                        </div>
+                        <?php endif; ?>
                     <?php endforeach; ?>
                     <div class="col-auto"><button type="submit" class="btn btn-primary btn-sm">Salvar</button></div>
                 </form>
@@ -632,7 +647,7 @@ if ($tabelaExiste) {
                         <col style="width:8%">
                         <col style="width:8%">
                         <col style="width:7%">
-                        <?php foreach (CAMPOS_PARAM_IMPORTACAO as $rotulo): ?><col style="width:7%"><?php endforeach; ?>
+                        <?php foreach (CAMPOS_PARAM_IMPORTACAO as $campoCol => $rotulo): ?><col style="width:7%"><?php if ($campoCol === 'u_price'): ?><col style="width:6%"><?php endif; ?><?php endforeach; ?>
                         <col style="width:6%">
                     </colgroup>
                     <thead>
@@ -642,13 +657,13 @@ if ($tabelaExiste) {
                             <th title="Da BOM do MRP">Fornecedor</th>
                             <th title="Da BOM do MRP">Projeto</th>
                             <th title="Preenche sozinho o NCM em branco nas linhas abertas de Processos">NCM</th>
-                            <?php foreach (CAMPOS_PARAM_IMPORTACAO as $rotulo): ?><th class="num"><?php echo h($rotulo); ?></th><?php endforeach; ?>
+                            <?php foreach (CAMPOS_PARAM_IMPORTACAO as $campoTh => $rotulo): ?><th class="num"><?php echo h($rotulo); ?></th><?php if ($campoTh === 'u_price'): ?><th>Moeda</th><?php endif; ?><?php endforeach; ?>
                             <th class="text-center">Excluir</th>
                         </tr>
                     </thead>
                     <tbody>
                         <?php if (!$registros): ?>
-                            <tr><td colspan="<?php echo count(CAMPOS_PARAM_IMPORTACAO) + 6; ?>" class="empty-state">Nenhum componente cadastrado.</td></tr>
+                            <tr><td colspan="<?php echo count(CAMPOS_PARAM_IMPORTACAO) + 7; ?>" class="empty-state">Nenhum componente cadastrado.</td></tr>
                         <?php endif; ?>
                         <?php foreach ($registros as $r): ?>
                             <tr>
@@ -660,6 +675,7 @@ if ($tabelaExiste) {
                                 <td class="celula-editavel cel-texto" data-codigo="<?php echo h($r['codigo_componente']); ?>" data-campo="ncm" data-valor-bruto="<?php echo h($r['ncm'] ?? ''); ?>"><?php echo h(($r['ncm'] ?? '') !== '' ? $r['ncm'] : '—'); ?></td>
                                 <?php foreach (array_keys(CAMPOS_PARAM_IMPORTACAO) as $campo): ?>
                                     <td class="num celula-editavel" data-codigo="<?php echo h($r['codigo_componente']); ?>" data-campo="<?php echo $campo; ?>" data-valor-bruto="<?php echo $r[$campo] === null ? '' : h(numeroBrParam($r[$campo], 6)); ?>"><?php echo numeroBrParam($r[$campo], 6); ?></td>
+                                    <?php if ($campo === 'u_price'): ?><td class="celula-editavel cel-texto" data-codigo="<?php echo h($r['codigo_componente']); ?>" data-campo="moeda" data-valor-bruto="<?php echo h($r['moeda'] ?? ''); ?>"><?php echo h(($r['moeda'] ?? '') !== '' ? $r['moeda'] : '—'); ?></td><?php endif; ?>
                                 <?php endforeach; ?>
                                 <td class="text-center">
                                     <form method="POST" onsubmit="return confirm('Excluir os parâmetros de <?php echo h($r['codigo_componente']); ?>?');">
