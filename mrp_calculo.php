@@ -494,7 +494,9 @@ if (!function_exists('loteCompraMrp')) {
     function loteCompraMrp(float $moq, ?array $paramImp): array
     {
         $up = (float) ($paramImp['unit_pack'] ?? 0);
-        if ($up > 0) {
+        // Unit pack MAIOR que o MOQ (ex.: MOQ 12.000, pack 120.000): o fornecedor aceita
+        // pedido de MOQ, sem fechar o pack — vale o MOQ como mínimo e múltiplo.
+        if ($up > 0 && !($moq > 0 && $up > $moq + 0.0001)) {
             $min = $moq > 0 ? ceil(round($moq / $up, 6)) * $up : $up;
             return ['multiplo' => $up, 'minimo' => $min, 'origem' => 'unit_pack'];
         }
