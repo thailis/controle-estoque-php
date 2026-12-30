@@ -85,6 +85,28 @@ function salvarParametroImportacao(mysqli $conn, string $codigo, array $valores)
     mysqli_stmt_bind_param($stmt, str_repeat('s', count($params)), ...array_map(fn($v) => $v === null ? null : (string) $v, $params));
     mysqli_stmt_execute($stmt);
     mysqli_stmt_close($stmt);
+    preencherProcessosComParametro($conn, $codigo);
+}
+
+// Preenche em Processos (linhas não finalizadas/canceladas) o que está EM BRANCO:
+// Preço (com o U PRICE, recalculando o Total) e NCM. Nunca sobrescreve valor já preenchido.
+function preencherProcessosComParametro(mysqli $conn, string $codigo): int
+{
+    $stmt = mysqli_prepare($conn, "
+        UPDATE processos pr
+        JOIN parametros_importacao pa ON TRIM(pa.codigo_componente) = TRIM(pr.codigo_componente)
+        SET pr.total = CASE WHEN (pr.preco IS NULL OR pr.preco = 0) AND pa.u_price IS NOT NULL AND pr.quantidade IS NOT NULL
+                            THEN pa.u_price * pr.quantidade ELSE pr.total END,
+            pr.preco = CASE WHEN (pr.preco IS NULL OR pr.preco = 0) AND pa.u_price IS NOT NULL THEN pa.u_price ELSE pr.preco END,
+            pr.ncm   = CASE WHEN (pr.ncm IS NULL OR TRIM(pr.ncm) = '') AND pa.ncm IS NOT NULL AND TRIM(pa.ncm) <> '' THEN pa.ncm ELSE pr.ncm END
+        WHERE TRIM(pr.codigo_componente) = TRIM(?)
+          AND LOWER(TRIM(COALESCE(pr.status, ''))) NOT IN ('finalizado', 'cancelado')
+    ");
+    mysqli_stmt_bind_param($stmt, 's', $codigo);
+    mysqli_stmt_execute($stmt);
+    $n = mysqli_stmt_affected_rows($stmt);
+    mysqli_stmt_close($stmt);
+    return max(0, $n);
 }
 
 $mensagens = [];
@@ -167,6 +189,7 @@ if ($tabelaExiste && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ??
             mysqli_stmt_bind_param($stmtNcm, 'ss', $codigo, $ncmGravar);
             mysqli_stmt_execute($stmtNcm);
             mysqli_stmt_close($stmtNcm);
+            preencherProcessosComParametro($conn, $codigo);
             echo json_encode(['ok' => true, 'exibido' => $ncmGravar ?? '—', 'bruto' => $ncmGravar ?? '']);
         } catch (Throwable $e) {
             echo json_encode(['ok' => false, 'erro' => 'Erro ao salvar: ' . $e->getMessage()]);
