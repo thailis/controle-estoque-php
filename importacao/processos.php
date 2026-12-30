@@ -2038,6 +2038,8 @@ if (!empty($codigosPagina)) {
         #tabela-processos th:nth-child(1), #tabela-processos th:nth-child(2), #tabela-processos th:last-child,
         #tabela-processos td:nth-child(1):not(:only-child), #tabela-processos td:nth-child(2),
         #tabela-processos td:last-child:not(:only-child) { text-align: center; }
+        /* Fornecedor longo: uma linha só, corta com reticências (nome completo no title) */
+        td.col-fornecedor { max-width: 160px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     </style>
 </head>
 <body>
@@ -2505,7 +2507,7 @@ if (!empty($codigosPagina)) {
                                     <td class="celula-editavel description-cell" data-id="<?php echo $id; ?>" data-campo="descricao" data-valor-bruto="<?php echo h($r['descricao'] ?? ''); ?>" title="<?php echo h($r['descricao'] ?? ''); ?>"><?php echo h($r['descricao'] ?: '—'); ?></td>
                                     <td class="celula-editavel col-quantidade" data-id="<?php echo $id; ?>" data-campo="quantidade" data-valor-bruto="<?php echo $r['quantidade'] !== null ? numeroBr($r['quantidade'], 0) : ''; ?>"><?php echo numeroBr($r['quantidade'], 0); ?></td>
                                     <td class="celula-editavel" data-id="<?php echo $id; ?>" data-campo="ncm" data-valor-bruto="<?php echo h($r['ncm'] ?? ''); ?>"><?php echo h($r['ncm'] ?: '—'); ?></td>
-                                    <td class="celula-editavel" data-id="<?php echo $id; ?>" data-campo="fornecedor" data-valor-bruto="<?php echo h($r['fornecedor'] ?? ''); ?>"><?php echo h($r['fornecedor'] ?: '—'); ?></td>
+                                    <td class="celula-editavel col-fornecedor" data-id="<?php echo $id; ?>" data-campo="fornecedor" data-valor-bruto="<?php echo h($r['fornecedor'] ?? ''); ?>" title="<?php echo h($r['fornecedor'] ?? ''); ?>"><?php echo h($r['fornecedor'] ?: '—'); ?></td>
                                     <td class="celula-editavel col-preco" data-id="<?php echo $id; ?>" data-campo="preco" data-valor-bruto="<?php echo $r['preco'] !== null ? numeroBr($r['preco']) : ''; ?>"><?php echo numeroBr($r['preco']); ?></td>
                                     <td class="col-total"><?php echo numeroBr($r['total']); ?></td>
                                     <td class="celula-editavel" data-id="<?php echo $id; ?>" data-campo="moeda" data-valor-bruto="<?php echo h($r['moeda'] ?? ''); ?>"><?php echo h($r['moeda'] ?: '—'); ?></td>
