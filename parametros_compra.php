@@ -882,7 +882,7 @@ if (!empty($rows)) {
                             <th>Fornecedor</th>
                             <th title="Da BOM">Projeto</th>
                             <th class="text-end">MOQ</th>
-                            <th class="text-end" title="Dos Parâmetros de Importação (edite lá). Com unit pack, a compra sai em múltiplos dele e o MOQ vira o pedido mínimo.">Unit pack (Import.)</th>
+                            <th class="text-end" title="Dos Parâmetros de Importação (edite lá). A compra sai em múltiplos do MOQ; o unit pack é usado no PACK/CBM (e como lote só quando não há MOQ).">Unit pack (Import.)</th>
                             <th class="text-end" title="Volume de 1 pack = L × W × H ÷ 1.000.000 (Parâmetros de Importação)">CBM / pack</th>
                             <th class="text-end">Lead Time (dias)</th>
                             <th class="text-end">Transit Time (dias)</th>
@@ -915,9 +915,9 @@ if (!empty($rows)) {
                                         $piLinha = $paramImpTela[$codigoLinha] ?? null;
                                         $upLinha = (float) ($piLinha['unit_pack'] ?? 0);
                                         $moqLinha = (float) ($row['moq'] ?? 0);
-                                        $moqForaPack = $upLinha > 0 && $moqLinha > 0 && abs($moqLinha / $upLinha - round($moqLinha / $upLinha)) > 0.0001;
+                                        $moqForaPack = false; // unit pack maior que o MOQ é o normal: sem aviso
                                     ?>
-                                    <td class="text-end<?php echo $moqForaPack ? ' text-warning fw-bold' : ''; ?>" title="<?php echo h($upLinha > 0 ? ('Compra em múltiplos de ' . number_format($upLinha, 0, ',', '.') . ($moqLinha > 0 ? ', mínimo ' . number_format(ceil(round($moqLinha / $upLinha, 6)) * $upLinha, 0, ',', '.') : '') . ($moqForaPack ? ' — o MOQ não é múltiplo do unit pack: o mínimo foi arredondado pra pack fechado' : '')) : 'Sem unit pack nos Parâmetros de Importação: o MOQ é o múltiplo'); ?>"><?php echo $upLinha > 0 ? number_format($upLinha, 0, ',', '.') . ($moqForaPack ? ' ⚠' : '') : '—'; ?></td>
+                                    <td class="text-end<?php echo $moqForaPack ? ' text-warning fw-bold' : ''; ?>" title="<?php echo h($upLinha > 0 ? (($moqLinha > 0 ? 'Compra em múltiplos do MOQ (' . number_format($moqLinha, 0, ',', '.') . ') — unit pack só para PACK/CBM' : 'Sem MOQ: compra em múltiplos do unit pack (' . number_format($upLinha, 0, ',', '.') . ')') . ($moqForaPack ? ' — o MOQ não é múltiplo do unit pack: o mínimo foi arredondado pra pack fechado' : '')) : 'Sem unit pack nos Parâmetros de Importação: o MOQ é o múltiplo'); ?>"><?php echo $upLinha > 0 ? number_format($upLinha, 0, ',', '.') . ($moqForaPack ? ' ⚠' : '') : '—'; ?></td>
                                     <td class="text-end"><?php echo !empty($piLinha['cbm_pack']) ? number_format($piLinha['cbm_pack'], 4, ',', '.') : '—'; ?></td>
                                     <td class="text-end celula-editavel" data-id="<?php echo h($codigoLinha); ?>" data-campo="frozen" data-valor-bruto="<?php echo h($row['frozen_zone_dias'] ?? '0'); ?>" title="Duplo clique para editar"><?php echo $row['frozen_zone_dias'] ?? '—'; ?></td>
                                     <td class="text-end celula-editavel" data-id="<?php echo h($codigoLinha); ?>" data-campo="transit" data-valor-bruto="<?php echo h($row['transit_time_dias'] ?? '0'); ?>" title="Duplo clique para editar"><?php echo $row['transit_time_dias'] ?? '—'; ?></td>
