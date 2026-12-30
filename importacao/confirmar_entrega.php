@@ -391,93 +391,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'confirm
     }
 }
 
-// ---------- Confirmação em massa (por Processo ou PO) ----------
-// Confirma de uma vez todos os embarques PRONTOS (com Efetiva, ainda não
-// confirmados, processo não cancelado) do Processo ou da PO
-// escolhida. Cada embarque passa pela mesma validação da confirmação
-// individual — se um falhar (ex.: componente fora da BOM), só ele fica de
-// fora e aparece na lista de erros; os outros seguem.
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['acao'] ?? '') === 'confirmar_em_massa') {
-    [$tipoMassa, $valorMassa] = array_pad(explode('|', (string) ($_POST['alvo_massa'] ?? ''), 2), 2, '');
-    $valorMassa = trim($valorMassa);
-    if (!in_array($tipoMassa, ['processo', 'po'], true) || $valorMassa === '') {
-        $erro = 'Escolha um Processo ou uma PO para confirmar em massa.';
-    } else {
-        $colunaMassa = $tipoMassa === 'processo' ? 'processo' : 'po';
-        $stmtMassa = mysqli_prepare($conn, "
-            SELECT DISTINCT f.id, f.efetiva, f.processo
-            FROM follow f
-            JOIN processos p ON p.processo = f.processo
-            WHERE f.integrado_mrp = 0
-              AND f.efetiva IS NOT NULL
-              AND TRIM(p.`$colunaMassa`) = ?
-              AND NOT EXISTS (
-                  SELECT 1 FROM processos pc
-                  WHERE pc.processo = f.processo AND LOWER(TRIM(pc.status)) = 'cancelado'
-              )
-            ORDER BY f.efetiva ASC
-        ");
-        mysqli_stmt_bind_param($stmtMassa, 's', $valorMassa);
-        mysqli_stmt_execute($stmtMassa);
-        $embarquesMassa = mysqli_fetch_all(mysqli_stmt_get_result($stmtMassa), MYSQLI_ASSOC);
-        mysqli_stmt_close($stmtMassa);
-
-        if (empty($embarquesMassa)) {
-            $erro = 'Nenhum embarque pronto para confirmar (com Efetiva preenchida) para ' . ($tipoMassa === 'processo' ? 'o Processo' : 'a PO') . " \"$valorMassa\".";
-        } else {
-            $confirmados = [];
-            $falhas = [];
-            $avisosMassa = [];
-            foreach ($embarquesMassa as $emb) {
-                $res = confirmarEmbarque($conn, (int) $emb['id'], (string) $emb['efetiva']);
-                if ($res['ok']) {
-                    $confirmados[] = trim((string) $emb['processo']);
-                    if (!empty($res['aviso'])) {
-                        $avisosMassa[] = $res['aviso'];
-                    }
-                } else {
-                    $falhas[] = $res['mensagem'];
-                }
-            }
-            $rotuloMassa = ($tipoMassa === 'processo' ? 'Processo' : 'PO') . " \"$valorMassa\"";
-            if (!empty($confirmados)) {
-                $mensagem = "✅ Confirmação em massa — $rotuloMassa: " . count($confirmados) . ' embarque(s) confirmado(s): ' . implode(', ', $confirmados) . '.';
-            }
-            if (!empty($falhas)) {
-                $erro = '⚠️ ' . count($falhas) . ' embarque(s) não confirmado(s): ' . implode(' | ', $falhas);
-            }
-            if (!empty($avisosMassa)) {
-                $aviso = implode(' | ', $avisosMassa);
-            }
-        }
-    }
-}
-
-// Opções da confirmação em massa: Processos e POs que têm embarques prontos
-// (com Efetiva, não confirmados, não cancelados), com a quantidade de cada.
-$opcoesMassa = ['processo' => [], 'po' => []];
-foreach (['processo', 'po'] as $colunaOpcao) {
-    $resOpcao = mysqli_query($conn, "
-        SELECT TRIM(p.`$colunaOpcao`) AS valor, COUNT(DISTINCT f.id) AS qtd
-        FROM follow f
-        JOIN processos p ON p.processo = f.processo
-        WHERE f.integrado_mrp = 0
-          AND f.efetiva IS NOT NULL
-          AND p.`$colunaOpcao` IS NOT NULL AND TRIM(p.`$colunaOpcao`) <> ''
-          AND NOT EXISTS (
-              SELECT 1 FROM processos pc
-              WHERE pc.processo = f.processo AND LOWER(TRIM(pc.status)) = 'cancelado'
-          )
-        GROUP BY TRIM(p.`$colunaOpcao`)
-        ORDER BY valor
-    ");
-    if ($resOpcao) {
-        while ($o = mysqli_fetch_assoc($resOpcao)) {
-            $opcoesMassa[$colunaOpcao][] = $o;
-        }
-    }
-}
-
 // ---------- Sincronizar com o MRP ----------
 // Reenvia TODOS os embarques já confirmados (Follow fechado, processo não
 // cancelado) pra Programação do MRP, usando exatamente a mesma gravação da
@@ -726,41 +639,6 @@ if ($resultContagem) {
                 <input type="hidden" name="acao" value="sincronizar_mrp">
                 <button type="submit" class="btn btn-outline-primary btn-sm">🔄 Sincronizar com o MRP</button>
                 <small class="text-muted ms-2">Reenvia todos os confirmados (todos os componentes de cada processo). Pode rodar mais de uma vez — substitui, não duplica.</small>
-            </form>
-        </section>
-
-        <section class="filter-panel mb-4">
-            <div class="section-heading">
-                <div>
-                    <span class="eyebrow text-primary">Ação em massa</span>
-                    <h2>Confirmar vários embarques de uma vez</h2>
-                </div>
-            </div>
-            <form method="POST" class="row g-2 align-items-end" onsubmit="const s=this.alvo_massa; if(!s.value){alert('Escolha um Processo ou PO.');return false;} return confirm('Confirmar a entrega de TODOS os embarques prontos de ' + s.options[s.selectedIndex].text + '? Cada um será lançado no MRP com a sua data Efetiva.');">
-                <input type="hidden" name="acao" value="confirmar_em_massa">
-                <div class="col-12 col-md-6">
-                    <label class="form-label small mb-1">Processo ou PO <small class="text-muted">(só aparecem os que têm embarques com Efetiva, prontos pra confirmar)</small></label>
-                    <select name="alvo_massa" class="form-select form-select-sm">
-                        <option value="">Selecione...</option>
-                        <?php if (!empty($opcoesMassa['processo'])): ?>
-                            <optgroup label="Processo">
-                                <?php foreach ($opcoesMassa['processo'] as $o): ?>
-                                    <option value="processo|<?php echo h($o['valor']); ?>">Processo <?php echo h($o['valor']); ?> (<?php echo (int) $o['qtd']; ?> embarque(s))</option>
-                                <?php endforeach; ?>
-                            </optgroup>
-                        <?php endif; ?>
-                        <?php if (!empty($opcoesMassa['po'])): ?>
-                            <optgroup label="PO">
-                                <?php foreach ($opcoesMassa['po'] as $o): ?>
-                                    <option value="po|<?php echo h($o['valor']); ?>">PO <?php echo h($o['valor']); ?> (<?php echo (int) $o['qtd']; ?> embarque(s))</option>
-                                <?php endforeach; ?>
-                            </optgroup>
-                        <?php endif; ?>
-                    </select>
-                </div>
-                <div class="col-12 col-md-3">
-                    <button type="submit" class="btn btn-success btn-sm w-100">✅ Confirmar em massa</button>
-                </div>
             </form>
         </section>
 
